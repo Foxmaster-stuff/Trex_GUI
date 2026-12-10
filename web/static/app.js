@@ -1,0 +1,706 @@
+'use strict';
+/* TRex Traffic Tester – front end. Polls /api/status once a second and draws everything from it. */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
+const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs
+const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
+const MIX_PRESETS = {
+  imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
+  jumbo: [[64, 50], [594, 25], [1518, 15], [9000, 10]],
+  small: [[64, 60], [128, 20], [256, 10], [1518, 10]],
+};
+const MIN_FRAME = 64, MAX_FRAME = 9216, MAX_MIX_ROWS = 10;
+
+let S = null;                 // last status from server
+let tab = null;               // 'stl' | 'astf'
+let samples = [];             // samples of the current/last test
+let since = 0;                // next sample index to ask for
+let testId = null;            // started timestamp of the test the samples belong to
+let editingPorts = false;
+
+// ------------------------------------------------------------------ formatting
+const nf = new Intl.NumberFormat();
+const int = (n) => nf.format(Math.round(n || 0));
+const gbps = (b) => ((b || 0) / 1e9).toFixed((b || 0) >= 1e10 ? 1 : 2);
+const pct = (p) => p === 0 ? '0 %' : p < 0.001 ? '< 0.001 %' : (p < 1 ? p.toFixed(3) : p.toFixed(2)) + ' %';
+const usec = (u) => u == null ? '–' : (u >= 1000 ? (u / 1000).toFixed(2) + ' ms' : Math.round(u) + ' µs');
+const secs = (s) => s >= 120 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (r.status === 401) { location.reload(); throw new Error('Signed out'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Server error ${r.status}`);
+  return j;
+}
+
+// ------------------------------------------------------------------ port pairs
+const npairs = () => (S && S.pairs) || 1;
+const allPairs = () => [...Array(npairs()).keys()];
+const pairSel = {stl: null, sweep: null, astf: null};          // null = all pairs
+const selectedPairs = (form) => (pairSel[form] || allPairs()).filter((k) => k < npairs());
+const pairUp = (k) => S && S.ports[2 * k] && S.ports[2 * k + 1] && S.ports[2 * k].info.link && S.ports[2 * k + 1].info.link;
+function dirsOf(direction, pairs) {
+  direction = {'0to1': 'ab', '1to0': 'ba'}[direction] || direction;
+  const out = [];
+  pairs.forEach((k) => { const a = 2 * k, b = a + 1; if (direction !== 'ba') out.push([a, b]); if (direction !== 'ab') out.push([b, a]); });
+  return out;
+}
+function dirText(direction, pairs) {
+  direction = {'0to1': 'ab', '1to0': 'ba'}[direction] || direction;
+  if (direction === 'both') return pairs.length > 1 ? `both ways on ${pairs.length} port pairs` : 'both ways';
+  return dirsOf(direction, pairs).map(([t, r]) => `port ${t} → ${r}`).join(', ');
+}
+let pairSig = '';
+function renderPairChips() {
+  const sig = JSON.stringify([npairs(), allPairs().map(pairUp), pairSel]);
+  if (sig === pairSig) return;
+  pairSig = sig;
+  $$('.pairchips').forEach((box) => {
+    const form = box.dataset.form;
+    box.closest('.pairfield').hidden = npairs() <= 1;
+    const sel = selectedPairs(form);
+    box.innerHTML = allPairs().map((k) => `<label title="${pairUp(k) ? 'Both ports have link' : 'No link on one or both ports'}">
+      <input type="checkbox" data-k="${k}" ${sel.includes(k) ? 'checked' : ''}><span class="led ${pairUp(k) ? 'up' : ''}"></span>
+      Pair ${k + 1} <small>ports ${2 * k} ↔ ${2 * k + 1}</small></label>`).join('');
+  });
+  syncDirLabels();
+}
+document.addEventListener('change', (e) => {
+  const box = e.target.closest && e.target.closest('.pairchips'); if (!box) return;
+  const ks = $$('input:checked', box).map((i) => +i.dataset.k);
+  pairSel[box.dataset.form] = ks.length === npairs() ? null : ks;
+  pairSig = ''; renderPairChips(); updateEstimate(); updateRateHelp(); render();
+});
+function syncDirLabels() {
+  for (const [form, name] of [['stl', 'direction'], ['sweep', 'sdirection']]) {
+    const sel = selectedPairs(form), g = $(`[data-name="${name}"]`);
+    const ex = (d) => dirsOf(d, sel).slice(0, 3).map(([t, r]) => `${t}→${r}`).join(', ') + (sel.length > 3 ? ' …' : '');
+    if (npairs() <= 1) { $('.dir-ab', g).textContent = 'Port 0 → Port 1'; $('.dir-ba', g).textContent = 'Port 1 → Port 0'; }
+    else { $('.dir-ab', g).innerHTML = `First → second <small>(${ex('ab')})</small>`; $('.dir-ba', g).innerHTML = `Second → first <small>(${ex('ba')})</small>`; }
+  }
+}
+
+// ------------------------------------------------------------------ segmented controls
+function segValue(name) { const b = $(`[data-name="${name}"] .on`); return b ? b.dataset.v : null; }
+$$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  $$('button', g).forEach((x) => x.classList.toggle('on', x === b));
+  if (g.dataset.name === 'method') syncMethod();
+  if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
+  if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
+  updateRateHelp();
+}));
+$$('#stlForm .chips button[data-d]').forEach((b) => b.onclick = () => { $('#duration').value = b.dataset.d; });
+$$('#astfForm .chips button[data-d]').forEach((b) => b.onclick = () => { $('#aDuration').value = b.dataset.d; });
+$$('#astfForm .chips button[data-c]').forEach((b) => b.onclick = () => { $('#cps').value = b.dataset.c; });
+
+// ------------------------------------------------------------------ tabs
+function setTab(t) {
+  tab = t;
+  $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
+  $('#panel-stl').hidden = t !== 'stl';
+  $('#panel-astf').hidden = t !== 'astf';
+  $('#panel-sweep').hidden = t !== 'sweep';
+  localStorage.setItem('tab', t);
+  render();
+}
+$$('.tabs button').forEach((b) => b.onclick = () => setTab(b.dataset.tab));
+
+// ------------------------------------------------------------------ rate help text
+function frameMix() {
+  const v = segValue('frame_size');
+  if (v === 'mix') { const m = mixRows().filter(([s, w]) => s >= MIN_FRAME && w > 0); return m.length ? m : [[64, 1]]; }
+  if (v === 'custom') return [[+$('#customSize').value || 64, 1]];
+  return [[+v, 1]];
+}
+function lineGbps() {
+  const sp = S && S.ports.map((p) => p.speed).filter(Boolean);
+  return sp && sp.length ? Math.min(...sp) : (S && S.line_gbps) || 10;
+}
+function updateRateHelp() {
+  const mix = frameMix(), w = mix.reduce((a, [, x]) => a + x, 0);
+  const l1 = mix.reduce((a, [s, x]) => a + (s + 20) * x, 0) / w, l2 = mix.reduce((a, [s, x]) => a + s * x, 0) / w;
+  const unit = $('#rateUnit').value, v = +$('#rateValue').value || 0, line = lineGbps();
+  let pps;
+  if (unit === 'percent') pps = v / 100 * line * 1e9 / (8 * l1);
+  else if (unit === 'gbps') pps = v * 1e9 / (8 * l2);
+  else pps = v * 1e6;
+  const g = pps * 8 * l2 / 1e9, pc = pps * 8 * l1 / (line * 1e9) * 100;
+  const max = line * 1e9 / (8 * l1);
+  let t = `= <b>${g.toFixed(2)} Gbit/s</b> = <b>${(pps / 1e6).toFixed(2)} million packets/s</b> = ${pc.toFixed(1)} % of the ${line}G line.`;
+  t += ` At this packet size a ${line}G port can send at most ${(max / 1e6).toFixed(2)} million packets/s.`;
+  if (pc > 100.01) t = `<span style="color:var(--bad)">Too fast: that is ${pc.toFixed(0)} % of the line. ${t}</span>`;
+  $('#rateHelp').innerHTML = t;
+}
+['#rateValue', '#rateUnit', '#customSize'].forEach((s) => $(s).addEventListener('input', updateRateHelp));
+
+// ------------------------------------------------------------------ packet mix (IMIX) editor
+function mixRows() {
+  return $$('#mixRows tr').map((tr) => [+$('.sz', tr).value || 0, +$('.wt', tr).value || 0]);
+}
+function setMixRows(rows) {
+  $('#mixRows').innerHTML = rows.map(([s, w]) => `<tr>
+      <td><div class="pctcell"><input class="sz" type="number" min="${MIN_FRAME}" max="${MAX_FRAME}" value="${s}" aria-label="Packet size in bytes"> B</div></td>
+      <td><div class="pctcell"><input class="wt" type="number" min="0" max="100" step="any" value="${w}" aria-label="Share of packets in percent"> %</div></td>
+      <td class="bytes"></td>
+      <td><button type="button" class="del" title="Remove this size" aria-label="Remove this size">×</button></td></tr>`).join('');
+  updateMix();
+}
+function updateMix() {
+  const rows = mixRows(), tot = rows.reduce((a, [, w]) => a + Math.max(0, w), 0);
+  const bytes = rows.reduce((a, [s, w]) => a + s * Math.max(0, w), 0);
+  $$('#mixRows tr').forEach((tr, i) => {
+    const [s, w] = rows[i];
+    $('.bytes', tr).textContent = bytes ? (100 * s * Math.max(0, w) / bytes).toFixed(1) + ' %' : '–';
+    $('.sz', tr).style.borderColor = s < MIN_FRAME || s > MAX_FRAME ? 'var(--bad)' : '';
+  });
+  $('#mixAdd').disabled = rows.length >= MAX_MIX_ROWS;
+  $$('#mixRows .del').forEach((b) => b.disabled = rows.length <= 1);
+  let t = tot ? `Average packet: <b>${Math.round(bytes / tot)} B</b>` : '<span style="color:var(--bad)">Give at least one size a share above 0 %</span>';
+  if (tot && Math.abs(tot - 100) > 0.05) t += ` · shares add up to ${+tot.toFixed(2)} %, so they are scaled to 100 %`;
+  if (rows.some(([s]) => s < MIN_FRAME || s > MAX_FRAME)) t += ` · <span style="color:var(--bad)">sizes must be ${MIN_FRAME}–${MAX_FRAME} B</span>`;
+  $('#mixSummary').innerHTML = t;
+  updateRateHelp();
+}
+const MIX_HELP = {
+  imix: 'The classic "simple IMIX" used by most test tools: 7 small, 4 medium and 1 large packet in every 12.',
+  jumbo: 'An example mix for data-center networks that use jumbo frames. Change the shares to match your network.',
+  small: 'An example mix of mostly small packets, like voice, gaming and TCP acknowledgements. Hard work for routers and firewalls.',
+  custom: 'Your own mix. Enter up to 10 sizes and the share of packets for each.',
+};
+function syncMixHelp() { $('#mixPresetHelp').textContent = MIX_HELP[$('#mixPreset').value] || ''; }
+$('#mixPreset').onchange = () => { const p = MIX_PRESETS[$('#mixPreset').value]; if (p) setMixRows(p); syncMixHelp(); };
+$('#mixRows').addEventListener('input', () => { $('#mixPreset').value = 'custom'; syncMixHelp(); updateMix(); });
+$('#mixRows').addEventListener('click', (e) => {
+  const b = e.target.closest('.del'); if (!b || b.disabled) return;
+  b.closest('tr').remove(); $('#mixPreset').value = 'custom'; syncMixHelp(); updateMix();
+});
+$('#mixAdd').onclick = () => { const r = mixRows(); r.push([1024, 0]); $('#mixPreset').value = 'custom'; syncMixHelp(); setMixRows(r); };
+setMixRows(MIX_PRESETS.imix); syncMixHelp();
+
+// ------------------------------------------------------------------ ports
+function portBox(p) {
+  const {cfg, info, warning} = S.ports[p];
+  const up = info && info.link;
+  const rows = [];
+  rows.push(['Link', up ? `Connected, ${info.speed} Gbit/s` : 'No link – check the cable']);
+  if (info && (info.hw || info.pci)) rows.push(['Hardware', [info.pci, info.hw].filter(Boolean).join(' · ')]);
+  if (cfg.mode === 'L3') {
+    const res = info && info.arp && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(info.arp);
+    rows.push(['Device type', 'Router / firewall (L3)']);
+    rows.push(['Port IP', cfg.ip]);
+    rows.push(['Gateway', `${cfg.gw} ${res ? '<span style="color:var(--ok)">✓ answering</span>' : up ? '<span style="color:var(--warn)">not answering</span>' : ''}`]);
+  } else {
+    rows.push(['Device type', 'Switch / bridge (L2)']);
+    rows.push(['Test IP', cfg.ip]);
+    rows.push(['Sends to', cfg.dst_mac ? cfg.dst_mac : `TRex port ${p ^ 1}`]);
+  }
+  return `<h3><span class="led ${up ? 'up' : ''}"></span>TRex port ${p}</h3>
+    <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${k === 'Gateway' ? v : esc(v)}</dd>`).join('')}</dl>
+    ${warning ? `<div class="warn">${esc(warning)}</div>` : ''}`;
+}
+
+const DUT_SVG = '<svg viewBox="0 0 48 32" aria-hidden="true"><rect x="2" y="6" width="44" height="20" rx="3" fill="#eef2f8" stroke="#8a94a6" stroke-width="2"/><circle cx="10" cy="16" r="2.4" fill="#3aa65a"/><circle cx="17" cy="16" r="2.4" fill="#3aa65a"/><rect x="26" y="12" width="14" height="8" rx="1.5" fill="#c9d0dc"/></svg>';
+function renderLinks() {
+  const el = $('#links');
+  el.classList.toggle('single', npairs() <= 1);
+  el.innerHTML = allPairs().map((k) => `<div class="link"><h3>Link ${k + 1} · ports ${2 * k} ↔ ${2 * k + 1}</h3>
+    <div class="topo"><div class="port">${portBox(2 * k)}</div><div class="wire"><span>cable</span></div>
+    <div class="dut">${DUT_SVG}<b>Device under test</b><small>switch, router or firewall</small></div>
+    <div class="wire"><span>cable</span></div><div class="port">${portBox(2 * k + 1)}</div></div></div>`).join('');
+}
+
+function buildPortForm() {
+  $('#pfPairs').innerHTML = allPairs().map((k) => `<div class="${npairs() > 1 ? 'pfpair' : ''}">
+    ${npairs() > 1 ? `<h3>Link ${k + 1}</h3>` : ''}<div class="pf-grid"><fieldset data-port="${2 * k}"></fieldset><fieldset data-port="${2 * k + 1}"></fieldset></div></div>`).join('');
+  $$('#portForm fieldset').forEach((fs) => {
+    const p = +fs.dataset.port, c = S.ports[p].cfg;
+    fs.innerHTML = `<legend>TRex port ${p}</legend>
+      <label class="radio"><input type="radio" name="mode${p}" value="L2" ${c.mode !== 'L3' ? 'checked' : ''}>
+        <span><b>Switch or bridge</b> (Layer 2)<small>The device forwards by MAC address. Nothing else is needed.</small></span></label>
+      <label class="radio"><input type="radio" name="mode${p}" value="L3" ${c.mode === 'L3' ? 'checked' : ''}>
+        <span><b>Router or firewall</b> (Layer 3)<small>The device forwards by IP address. TRex needs an IP and a gateway.</small></span></label>
+      <div class="f"><label>${c.mode === 'L3' ? 'TRex port IP address' : 'IP address used in test packets'}
+        <input name="ip" value="${esc(c.ip)}" required></label>
+        <p class="help l3only">An unused address on the same network as the device's interface on this cable.</p></div>
+      <div class="f l3only"><label>Gateway (the device's IP on this cable)<input name="gw" value="${esc(c.gw)}"></label></div>
+      <div class="f l2only"><label>Send to MAC address <span class="muted">(optional)</span>
+        <input name="dst_mac" value="${esc(c.dst_mac)}" placeholder="empty = TRex port ${p ^ 1}"></label>
+        <p class="help">Leave empty when the device is a normal switch.</p></div>`;
+    const sync = () => {
+      const l3 = $(`input[name=mode${p}]:checked`, fs).value === 'L3';
+      $$('.l3only', fs).forEach((e) => e.hidden = !l3);
+      $$('.l2only', fs).forEach((e) => e.hidden = l3);
+      $('.f label', fs).firstChild.textContent = l3 ? 'TRex port IP address' : 'IP address used in test packets';
+    };
+    $$(`input[name=mode${p}]`, fs).forEach((r) => r.onchange = sync);
+    sync();
+  });
+}
+$('#btnEditPorts').onclick = () => {
+  if (!S) return;
+  editingPorts = !$('#portForm').hidden ? false : true;
+  if (editingPorts) buildPortForm();
+  $('#portForm').hidden = !editingPorts;
+  $('#portMsg').textContent = '';
+};
+$('#btnCancelPorts').onclick = () => { editingPorts = false; $('#portForm').hidden = true; };
+$('#portForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const ports = $$('#portForm fieldset').map((fs) => {
+    const p = +fs.dataset.port;
+    return {mode: $(`input[name=mode${p}]:checked`, fs).value, ip: $('[name=ip]', fs).value.trim(),
+            gw: $('[name=gw]', fs).value.trim(), dst_mac: $('[name=dst_mac]', fs).value.trim()};
+  });
+  const msg = $('#portMsg'); msg.className = 'formmsg'; msg.textContent = 'Saving…';
+  try {
+    const r = await api('/api/ports', {ports});
+    const w = (r.warnings || []).filter(Boolean);
+    msg.className = w.length ? 'formmsg' : 'formmsg ok';
+    msg.textContent = w.length ? 'Saved, but: ' + w.join(' ') : 'Saved.';
+    if (!w.length) setTimeout(() => { editingPorts = false; $('#portForm').hidden = true; }, 700);
+    poll();
+  } catch (x) { msg.textContent = x.message; }
+};
+
+// ------------------------------------------------------------------ start / stop
+$('#stlForm').onsubmit = async (e) => {
+  e.preventDefault();
+  let fs = segValue('frame_size');
+  if (fs === 'custom') fs = +$('#customSize').value;
+  else if (fs !== 'mix') fs = +fs;
+  const params = {pairs: selectedPairs('stl'), direction: segValue('direction'), frame_size: fs, mix: fs === 'mix' ? mixRows() : undefined, rate_value: +$('#rateValue').value,
+    rate_unit: $('#rateUnit').value, duration: +$('#duration').value, flows: +$('#flows').value,
+    latency: $('#latency').checked};
+  await startTest('stl', params, $('#stlMsg'));
+};
+$('#astfForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const params = {pairs: selectedPairs('astf'), profile: segValue('profile'), cps: +$('#cps').value, duration: +$('#aDuration').value,
+    client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()};
+  await startTest('astf', params, $('#astfMsg'));
+};
+async function startTest(kind, params, msg) {
+  msg.textContent = '';
+  try { await api('/api/start', {kind, params}); samples = []; testId = null; poll(); }
+  catch (x) { msg.textContent = x.message; }
+}
+$('#stlStop').onclick = $('#astfStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
+
+// ------------------------------------------------------------------ header actions
+$('#btnLogout').onclick = () => api('/api/logout', {}).finally(() => location.reload());
+$('#btnHelp').onclick = () => $('#dlgHelp').showModal();
+$('#btnPw').onclick = () => { $('#pwForm').reset(); $('#pwMsg').textContent = ''; $('#dlgPw').showModal(); };
+$('#pwForm').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  try {
+    await api('/api/password', {current: $('#pwCur').value, new: $('#pwNew').value});
+    $('#dlgPw').close(); alert('Password changed. Tell the other users the new password.');
+  } catch (x) { $('#pwMsg').textContent = x.message; }
+});
+
+// ------------------------------------------------------------------ chart
+function drawChart(canvas, series, xmax) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const L = 52, R = 12, T = 12, B = 30, w = W - L - R, h = H - T - B;
+  let ymax = 0;
+  series.forEach((s) => s.pts.forEach(([, y]) => { if (y > ymax) ymax = y; }));
+  const step = niceStep((ymax || 1) * 1.1 / 4); const top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
+  xmax = Math.max(xmax || 0, 10, ...series.flatMap((s) => s.pts.map(([x]) => x)));
+  const X = (x) => L + x / xmax * w, Y = (y) => T + h - y / top * h;
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.lineWidth = 1;
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let v = 0; v <= top + 1e-9; v += step) {
+    g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke();
+    g.fillText(fmtAxis(v), L - 8, Y(v));
+  }
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('Gbit/s', 0, 0); g.restore();
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  const xs = niceStep(xmax / 6);
+  for (let v = 0; v <= xmax + 1e-9; v += xs) g.fillText(v >= 120 && xs % 60 === 0 ? `${v / 60} min` : `${v} s`, X(v), T + h + 8);
+  series.forEach((s) => {
+    if (!s.pts.length) return;
+    g.strokeStyle = s.color; g.lineWidth = s.dash ? 2 : 2.4; g.setLineDash(s.dash ? [6, 4] : []);
+    g.beginPath(); s.pts.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
+  });
+  g.setLineDash([]);
+  if (!series.some((s) => s.pts.length)) {
+    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillText('The graph fills in when a test is running', L + w / 2, T + h / 2);
+  }
+}
+function niceStep(x) {
+  const p = Math.pow(10, Math.floor(Math.log10(x || 1))), f = x / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+const fmtAxis = (v) => v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(2).replace(/0$/, '');
+function legend(el, items) {
+  el.innerHTML = items.map((i) => `<span style="color:${i.color}"><i class="${i.dash ? 'dash' : ''}" style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}</span></span>`).join('');
+}
+
+// ------------------------------------------------------------------ render
+function render() {
+  if (!S) return;
+  // engine pill
+  const pill = $('#engine'), st = S.state;
+  pill.className = 'pill ' + st;
+  let txt = {ready: 'Ready', running: 'Test running', switching: 'Starting engine…', stopping: 'Stopping…',
+    offline: 'Engine offline', error: 'Engine problem'}[st] || st;
+  if (st === 'ready' && S.mode) txt += ` · ${MODE_NAME[S.mode]} mode`;
+  $('span', pill).textContent = txt;
+  pill.title = S.message;
+
+  // things that depend on this server
+  const lg = lineGbps();
+  $('#rateUnit option[value=percent]').textContent = `% of the ${lg}G line`;
+  if (S.host) { $('#hostName').textContent = S.host; document.title = `TRex Traffic Tester – ${S.host}`; }
+
+  // ports
+  if (S.ports[0] && S.ports[0].cfg) renderLinks();
+  renderPairChips();
+  renderAstfHelp();
+  $('#btnEditPorts').disabled = st !== 'ready';
+
+  // mode note
+  const busy = ['running', 'switching', 'stopping'].includes(st);
+  const note = $('#modeNote');
+  if (st === 'error' || st === 'offline') { note.hidden = false; note.textContent = S.message; }
+  else if (!busy && S.mode && S.mode !== TAB_MODE[tab]) {
+    note.hidden = false;
+    note.textContent = `The traffic engine is set up for "${MODE_NAME[S.mode]}". Pressing Start here switches it over first, which takes about 15 seconds.`;
+  } else note.hidden = true;
+
+  const T = S.test, running = busy && T;
+  for (const k of ['stl', 'sweep', 'astf']) {
+    const mine = running && T.kind === k;
+    $(`#${k}Start`).disabled = busy;
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : '▶ Start test';
+    $(`#${k}Stop`).hidden = !mine;
+    $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
+    if (!busy && k === 'stl') updateMix();
+  }
+  renderLive('stl'); renderLive('astf'); renderSweep();
+}
+
+function progress(el, T) {
+  if (!T || T.phase === 'done' || T.phase === 'failed') { el.hidden = true; return; }
+  el.hidden = false;
+  const e = T.elapsed || 0, d = T.duration || 1;
+  let label;
+  if (S.state === 'switching') label = 'Starting the traffic engine… (about 15 seconds)';
+  else if (T.phase === 'preparing') label = 'Preparing…';
+  else if (T.phase === 'finishing') label = 'Collecting the final numbers…';
+  else label = `${secs(Math.min(e, d))} of ${secs(d)} · ${secs(Math.max(0, d - e))} left`;
+  $('div', el).style.width = (T.phase === 'running' ? Math.min(100, e / d * 100) : T.phase === 'finishing' ? 100 : 0) + '%';
+  $('span', el).textContent = label;
+}
+
+function renderLive(kind) {
+  const T = S.test && S.test.kind === kind ? S.test : null;
+  const sm = T ? samples : [];
+  const last = sm[sm.length - 1];
+  progress($(`#${kind}Prog`), T);
+  if (kind === 'stl') {
+    const pairs = T ? dirsOf(T.params.direction, T.params.pairs || [0]) : dirsOf(segValue('direction'), selectedPairs('stl'));
+    const live = T && T.phase !== 'done' && T.phase !== 'failed' && last;
+    $('#stlSent').textContent = live ? gbps(pairs.reduce((a, [t]) => a + last['tx' + t], 0)) : '–';
+    $('#stlRecv').textContent = live ? gbps(pairs.reduce((a, [, r]) => a + last['rx' + r], 0)) : '–';
+    let lost = 0, sent = 0;
+    if (last) pairs.forEach(([t, r]) => { sent += last['opk' + t]; lost += Math.max(0, last['opk' + t] - last['ipk' + r]); });
+    if (T && T.result) { lost = 0; sent = 0; T.result.directions.forEach((d) => { lost += d.lost; sent += d.sent; }); }
+    const lt = $('#stlLoss').parentElement;
+    $('#stlLoss').textContent = last || (T && T.result) ? int(lost) : '–';
+    $('#stlLossSub').textContent = sent ? pct(100 * lost / sent) + ' of sent' : 'since start';
+    lt.className = 'tile ' + (!sent ? '' : lost === 0 ? 'good' : lost / sent > 1e-5 ? 'bad' : '');
+    const lats = last ? pairs.map(([t]) => last['lat' + t]).filter((v) => v != null) : [];
+    $('#stlLat').textContent = lats.length ? Math.round(Math.max(...lats)) : '–';
+    const ser = [], leg = [];
+    const name = (t, r) => `Port ${t} → ${r}`;
+    if (pairs.length <= 2) {
+      pairs.forEach(([t, r], i) => {
+        const cc = i === 0 ? '#2b5fd9' : '#e07b00';
+        ser.push({color: cc, pts: sm.map((s) => [s.t, s['tx' + t] / 1e9])});
+        ser.push({color: cc, dash: true, pts: sm.map((s) => [s.t, s['rx' + r] / 1e9])});
+        leg.push({color: cc, label: `${name(t, r)}: sent`}, {color: cc, dash: true, label: `${name(t, r)}: received`});
+      });
+    } else {                                        // many directions: show the totals
+      ser.push({color: '#2b5fd9', pts: sm.map((s) => [s.t, pairs.reduce((a, [t]) => a + s['tx' + t], 0) / 1e9])});
+      ser.push({color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, pairs.reduce((a, [, r]) => a + s['rx' + r], 0) / 1e9])});
+      leg.push({color: '#2b5fd9', label: `Sent, all ${pairs.length} directions`}, {color: '#2b5fd9', dash: true, label: 'Received, all directions'});
+    }
+    drawChart($('#stlChart'), ser, T ? T.duration : 30);
+    legend($('#stlLegend'), leg);
+    renderStlResult(T);
+  } else {
+    const live = T && T.phase !== 'done' && T.phase !== 'failed' && last;
+    $('#aCps').textContent = live ? int(last.cps) : '–';
+    $('#aFlows').textContent = live ? int(last.flows) : '–';
+    const ap = T ? (T.params.pairs || [0]) : selectedPairs('astf');
+    const cl = ap.map((k) => 2 * k), sv = ap.map((k) => 2 * k + 1), sum = (s, ps) => ps.reduce((a, p) => a + (s['tx' + p] || 0), 0);
+    $('#aTput').textContent = live ? gbps(sum(last, cl) + sum(last, sv)) : '–';
+    const drops = T && T.result ? T.result.dropped : last ? last.drops : null;
+    $('#aDrops').textContent = drops == null ? '–' : int(drops);
+    $('#aDrops').parentElement.className = 'tile ' + (drops == null ? '' : drops ? 'bad' : 'good');
+    drawChart($('#astfChart'), [
+      {color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, cl) / 1e9])},
+      {color: '#e07b00', pts: sm.map((s) => [s.t, sum(s, sv) / 1e9])},
+    ], T ? T.duration : 60);
+    legend($('#astfLegend'), [{color: 'var(--c0)', label: `Clients → servers (port ${cl.join(', ')} → ${sv.join(', ')})`}, {color: 'var(--c1)', label: 'Servers → clients'}]);
+    renderAstfResult(T);
+  }
+}
+
+function verdict(cls, icon, title, sub) {
+  return `<div class="verdict ${cls}"><span>${icon}</span><div>${title}${sub ? `<br><small>${sub}</small>` : ''}</div></div>`;
+}
+function mixLine(p) {
+  if (!p.mix || p.mix.length < 2) return '';
+  const tot = p.mix.reduce((a, [, w]) => a + w, 0);
+  return `<div class="explain"><b>Packet mix used:</b> ${p.mix.map(([sz, w]) => `${sz} B: ${(100 * w / tot).toFixed(1)} %`).join(' · ')} (share of packets)</div>`;
+}
+function describeStl(p) {
+  const isMix = p.frame_size === 'mix' || p.frame_size === 'imix';
+  const size = isMix ? `IMIX packets (average ${Math.round(p.avg_size)} B)` : `${p.frame_size}-byte packets`;
+  const rate = p.rate_unit === 'percent' ? `${p.rate_value} % of line rate` : p.rate_unit === 'gbps' ? `${p.rate_value} Gbit/s` : `${p.rate_value} million packets/s`;
+  const dir = dirText(p.direction, p.pairs || [0]);
+  return `${size} at ${rate}, ${dir}, for ${secs(p.duration)}`;
+}
+
+function renderStlResult(T) {
+  const el = $('#stlResult');
+  if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) {
+    el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error));
+    return;
+  }
+  const ds = T.result.directions;
+  const lost = ds.reduce((a, d) => a + d.lost, 0), sent = ds.reduce((a, d) => a + d.sent, 0), got = ds.reduce((a, d) => a + d.received, 0);
+  let v;
+  if (!sent) v = verdict('warn', '!', 'No packets were sent', 'The test was stopped before traffic started.');
+  else if (!got) v = verdict('bad', '✖', 'Nothing came back', 'No packets reached the other port. Check the cables, the port settings and the device configuration.');
+  else if (!lost) v = verdict('ok', '✔', 'No packets lost', `The device forwarded every packet: ${describeStl(T.params)}.`);
+  else if (lost / sent < 1e-5) v = verdict('warn', '!', `Almost no loss: ${int(lost)} packets lost (${pct(100 * lost / sent)})`, `Tiny loss. Often caused by the device's control traffic or a short burst. ${describeStl(T.params)}.`);
+  else v = verdict('bad', '✖', `${int(lost)} packets lost (${pct(100 * lost / sent)})`, `The device could not keep up with ${describeStl(T.params)}. Lower the speed to find where it stops losing packets.`);
+  if (T.stopped_by_user) v += `<div class="explain">You stopped this test early, after ${secs(T.elapsed || 0)}.</div>`;
+  const hasLat = ds.some((d) => d.latency);
+  const tot = {sent, received: got, lost, tx: ds.reduce((a, d) => a + d.avg_tx_bps, 0), rx: ds.reduce((a, d) => a + d.avg_rx_bps, 0)};
+  el.innerHTML = v + `<table>
+    <thead><tr><th>Direction</th><th>Sent</th><th>Received</th><th>Lost</th><th>Avg speed sent / received</th>
+      ${hasLat ? '<th>Delay low / avg / high</th><th>Jitter</th>' : ''}</tr></thead>
+    <tbody>${ds.map((d) => `<tr><th>Port ${d.from} → ${d.to}</th><td>${int(d.sent)}</td><td>${int(d.received)}</td>
+        <td>${int(d.lost)} (${pct(d.loss_pct)})</td><td>${gbps(d.avg_tx_bps)} / ${gbps(d.avg_rx_bps)} Gbit/s</td>
+        ${hasLat ? `<td>${d.latency ? `${usec(d.latency.min)} / ${usec(d.latency.avg)} / ${usec(d.latency.max)}` : '–'}</td><td>${d.latency ? usec(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
+      ${ds.length > 1 ? `<tr><th><b>Total</b></th><td><b>${int(tot.sent)}</b></td><td><b>${int(tot.received)}</b></td>
+        <td><b>${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</b></td><td><b>${gbps(tot.tx)} / ${gbps(tot.rx)} Gbit/s</b></td>${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
+    </tbody></table>
+    ${mixLine(T.params)}
+    <div class="explain"><b>What the numbers mean:</b><ul>
+      <li><b>Lost</b> = sent minus received. Any loss means the device dropped packets at this speed.</li>
+      ${hasLat ? '<li><b>Delay</b> is how long a packet takes from one TRex port, through the device, to the other port. It usually rises sharply just before a device starts losing packets.</li>' : ''}
+    </ul></div>`;
+}
+
+function renderAstfResult(T) {
+  const el = $('#astfResult');
+  if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const r = T.result, p = T.params;
+  let v;
+  const ok = r.completed >= r.attempted * 0.999 && !r.dropped && !r.errors.length;
+  if (!r.attempted) v = verdict('warn', '!', 'No connections were started', 'The test was stopped before traffic started.');
+  else if (!r.completed) v = verdict('bad', '✖', 'No connection could be made', 'The servers never answered. Check the cables, the port settings and (for a router or firewall) the routes and rules for the client and server address ranges.');
+  else if (ok) v = verdict('ok', '✔', 'All connections worked', `${p.profile_name} at ${int(p.cps)} new connections/s for ${secs(p.duration)}.`);
+  else v = verdict('bad', '✖', `${int(r.attempted - r.completed)} of ${int(r.attempted)} connections did not complete`, `The device could not handle ${int(p.cps)} new connections/s. Lower the rate to find its limit.`);
+  if (T.stopped_by_user) v += `<div class="explain">You stopped this test early, after ${secs(T.elapsed || 0)}.</div>`;
+  el.innerHTML = v + `<table><tbody>
+    <tr><th>Connections started</th><td>${int(r.attempted)}</td></tr>
+    <tr><th>Connections completed</th><td>${int(r.completed)}</td></tr>
+    <tr><th>Connections failed or dropped</th><td>${int(r.dropped)}</td></tr>
+    <tr><th>New connections per second (average reached / asked)</th><td>${int(r.avg_cps)} / ${int(p.cps)}</td></tr>
+    <tr><th>Most open connections at once</th><td>${int(r.peak_flows)}</td></tr>
+    <tr><th>Average speed, clients → servers</th><td>${gbps(r.avg_up_bps)} Gbit/s</td></tr>
+    <tr><th>Average speed, servers → clients</th><td>${gbps(r.avg_down_bps)} Gbit/s</td></tr>
+    <tr><th>Resent TCP packets</th><td>${int(r.retransmits)}</td></tr>
+    <tr><th>TCP timeouts</th><td>${int(r.timeouts)}</td></tr>
+    </tbody></table>
+    ${(r.per_pair || []).length > 1 ? `<table><thead><tr><th>Port pair</th><th>Clients → servers</th><th>Servers → clients</th></tr></thead><tbody>
+      ${r.per_pair.map((x) => `<tr><th>Pair ${x.pair + 1} (ports ${2 * x.pair} ↔ ${2 * x.pair + 1})</th><td>${gbps(x.up_bps)} Gbit/s</td><td>${gbps(x.down_bps)} Gbit/s</td></tr>`).join('')}</tbody></table>` : ''}
+    ${r.errors.length ? `<div class="explain"><b>Problems reported by TRex:</b><ul>${r.errors.map((e) => `<li>${esc(e.name)} (${e.side}): ${int(e.count)}</li>`).join('')}</ul></div>` : ''}
+    <div class="explain"><b>What the numbers mean:</b><ul>
+      <li><b>Resent TCP packets</b> and <b>timeouts</b> mean packets were lost or delayed on the way; a few are normal, many mean the device is overloaded.</li>
+      <li>Connections still open when the test time ends are not counted as failed.</li></ul></div>`;
+}
+
+function shiftIp(ip, k) { const a = ip.split('.'); a[0] = String((+a[0] + k) % 256); return a.join('.'); }
+function renderAstfHelp() {
+  const multi = npairs() > 1, sel = selectedPairs('astf');
+  $('#astfIntro').innerHTML = multi
+    ? `The first port of every selected pair acts as <b>clients</b> (like users' PCs) and the second as <b>servers</b>. Every connection does a real TCP handshake, transfers data and closes, so the device has to track each one, just like real users.`
+    : `Port 0 acts as <b>clients</b> (like users' PCs) and port 1 as <b>servers</b>. Every connection does a real TCP handshake, transfers data and closes, so the device has to track each one, just like real users.`;
+  $('#cpsTotal').textContent = multi && sel.length > 1 ? '(total for all selected pairs)' : '';
+  const cr = $('#crange').value.split('-').map((x) => x.trim()), sr = $('#srange').value.split('-').map((x) => x.trim());
+  $('#rangeHelp').innerHTML = multi && cr.length === 2 && sr.length === 2
+    ? 'Each further pair uses the same ranges shifted by 1 in the first number:<br>' + sel.map((k) =>
+      `Pair ${k + 1}: clients ${shiftIp(cr[0], k)}–${shiftIp(cr[1], k)}, servers ${shiftIp(sr[0], k)}–${shiftIp(sr[1], k)}`).join('<br>')
+    : '';
+}
+['#crange', '#srange'].forEach((q) => $(q).addEventListener('input', renderAstfHelp));
+
+// ------------------------------------------------------------------ packet size sweep
+let sweepSizes = SWEEP_SIZES.map((v) => ({v, on: v <= 1518}));
+function drawSizeChips() {
+  $('#sweepSizes').innerHTML = sweepSizes.map((x, i) => `<label><input type="checkbox" data-i="${i}" ${x.on ? 'checked' : ''}>
+    ${x.v} B${x.v >= 9000 ? ' <small>jumbo</small>' : ''}</label>`).join('');
+  updateEstimate();
+}
+$('#sweepSizes').addEventListener('change', (e) => { const i = e.target.dataset.i; if (i != null) { sweepSizes[i].on = e.target.checked; updateEstimate(); } });
+$('#sweepAddBtn').onclick = () => {
+  const v = Math.round(+$('#sweepAddSize').value), msg = $('#sweepMsg');
+  if (!(v >= 64 && v <= 9216)) { msg.textContent = 'Packet sizes must be between 64 and 9216 bytes'; return; }
+  msg.textContent = '';
+  const f = sweepSizes.find((x) => x.v === v);
+  if (f) f.on = true; else sweepSizes.push({v, on: true});
+  sweepSizes.sort((a, b) => a.v - b.v); $('#sweepAddSize').value = ''; drawSizeChips();
+};
+$('#sweepAddSize').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#sweepAddBtn').click(); } });
+$$('#sweepForm .chips button[data-t]').forEach((b) => b.onclick = () => { $('#sweepTrial').value = b.dataset.t; updateEstimate(); });
+['#sweepTrial', '#sweepPrec', '#sweepRate'].forEach((q) => $(q).addEventListener('input', updateEstimate));
+function syncMethod() {
+  const fixed = segValue('method') === 'fixed';
+  $('#fixedRateField').hidden = !fixed;
+  $$('#sweepForm .searchonly').forEach((e) => e.hidden = fixed);
+}
+function sweepSteps() {
+  return segValue('method') === 'fixed' ? 1 : 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1))));
+}
+function updateEstimate() {
+  const n = sweepSizes.filter((x) => x.on).length, steps = sweepSteps(), trial = +$('#sweepTrial').value || 10;
+  const total = n * steps * (trial + 4);
+  $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
+    : `${n} packet size${n > 1 ? 's' : ''} × ${steps === 1 ? '1 step' : `up to ${steps} steps`} of ${trial} s · <b>about ${secs(total)}</b> in total`;
+}
+$('#sweepForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const params = {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
+    method: segValue('method'), rate: +$('#sweepRate').value, trial: +$('#sweepTrial').value,
+    tolerance: +$('#sweepTol').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value,
+    latency: $('#sweepLatency').checked};
+  await startTest('sweep', params, $('#sweepMsg'));
+};
+drawSizeChips(); syncMethod();
+
+function drawBars(canvas, rows) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const L = 52, R = 12, T = 22, B = 34, w = W - L - R, h = H - T - B;
+  g.font = '12px system-ui, sans-serif';
+  if (!rows.length) {
+    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillText('A bar appears here for each packet size as the sweep runs', L + w / 2, T + h / 2); return;
+  }
+  const ymax = Math.max(...rows.map((r) => r.line_gbps)), step = niceStep(ymax * 1.05 / 4), top = step * Math.ceil(ymax * 1.05 / step);
+  const Y = (v) => T + h - v / top * h;
+  g.strokeStyle = '#e8ebf0'; g.fillStyle = '#5b6475'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('Gbit/s', 0, 0); g.restore();
+  const slot = w / rows.length, bw = Math.min(56, slot * 0.6);
+  rows.forEach((r, i) => {
+    const x = L + slot * i + (slot - bw) / 2;
+    g.fillStyle = '#eef1f6'; g.fillRect(x, Y(r.line_gbps), bw, Y(0) - Y(r.line_gbps));                 // what the line allows
+    g.strokeStyle = '#c9d0dc'; g.strokeRect(x + .5, Y(r.line_gbps) + .5, bw - 1, Y(0) - Y(r.line_gbps) - 1);
+    const val = r.best ? r.best.rate / 100 * r.line_gbps : 0;
+    g.fillStyle = r.status === 'pass' && r.best && r.best.rate >= 99.99 ? '#1f8a46' : r.status === 'running' ? '#9db5ee' : '#2b5fd9';
+    if (val) g.fillRect(x, Y(val), bw, Y(0) - Y(val));
+    g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillStyle = '#1d2433';
+    const lab = r.status === 'blocked' ? 'blocked' : r.status === 'running' ? '…' : r.best ? `${+r.best.rate.toFixed(1)} %` : '0 %';
+    g.fillText(lab, x + bw / 2, Math.min(Y(val), Y(r.line_gbps)) - 3);
+    g.textBaseline = 'top'; g.fillStyle = '#5b6475'; g.fillText(`${r.size} B`, x + bw / 2, T + h + 8);
+  });
+}
+
+const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
+  running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
+function renderSweep() {
+  const T = S.test && S.test.kind === 'sweep' ? S.test : null;
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left (estimate)`;
+  const cur = T && T.sweep && T.sweep.current, last = T && samples[samples.length - 1];
+  const live = T && T.phase === 'running';
+  const pairs = T ? dirsOf(T.params.direction, T.params.pairs || [0]) : dirsOf(segValue('sdirection'), selectedPairs('sweep'));
+  $('#swSize').textContent = live && cur ? `${cur.size} B` : '–';
+  $('#swRate').textContent = live && cur ? `${+cur.rate.toFixed(2)} %` : '–';
+  $('#swStep').textContent = live && cur && T.params.method === 'search' ? `of the line · step ${cur.step} of up to ${T.params.max_steps}` : '% of the line';
+  $('#swSent').textContent = live && last ? gbps(pairs.reduce((a, [t]) => a + last['tx' + t], 0)) : '–';
+  $('#swRecv').textContent = live && last ? gbps(pairs.reduce((a, [, r]) => a + last['rx' + r], 0)) : '–';
+  const rows = T && T.sweep ? T.sweep.rows : [];
+  drawBars($('#sweepChart'), rows);
+  legend($('#sweepLegend'), [{color: '#2b5fd9', label: 'Highest speed without loss'}, {color: '#1f8a46', label: 'Full line rate, no loss'},
+    {color: '#c9d0dc', label: pairs.length > 1 ? `Most the ${pairs.length} sending ports can carry together` : `Most the ${lineGbps()}G line can carry at this size`}]);
+
+  const el = $('#sweepResult');
+  if (!T || (!rows.length && !T.error)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The sweep could not run', esc(T.error)); return; }
+  const p = T.params, fixed = p.method === 'fixed', done = T.phase === 'done';
+  let v = '';
+  if (done) {
+    const fin = rows.filter((r) => r.status !== 'stopped');
+    const full = fin.filter((r) => r.status === 'pass' && r.best && r.best.rate >= 100 - p.precision);
+    if (!fin.length) v = verdict('warn', '!', 'The sweep was stopped before any size finished', '');
+    else if (fin.some((r) => r.status === 'blocked')) v = verdict('bad', '✖', 'Some packet sizes did not get through at all',
+      'Usually this means jumbo frames are not enabled on the device (or on a switch on the path) for the large sizes.');
+    else if (fixed) v = fin.every((r) => r.status === 'pass') ? verdict('ok', '✔', `No packet loss at ${p.rate} % for any packet size`, '')
+      : verdict('bad', '✖', `Some packet sizes lose packets at ${p.rate} %`, 'See the table for which ones.');
+    else if (full.length === fin.length) v = verdict('ok', '✔', 'Full line rate for every packet size', 'The device forwarded every size at full speed without losing packets.');
+    else v = verdict('warn', '!', `Full line rate for ${full.length} of ${fin.length} packet sizes`,
+      'The table shows the highest speed without packet loss for each size. Small packets are usually the hardest for a device.');
+    if (T.stopped_by_user) v += `<div class="explain">You stopped this sweep early. Sizes that were not tested are not shown.</div>`;
+  }
+  const hasLat = rows.some((r) => r.best && r.best.lat_avg != null);
+  el.innerHTML = v + `<table>
+    <thead><tr><th>Packet size</th><th>${fixed ? 'Speed' : 'Highest speed without loss'}</th><th>Gbit/s</th><th>Million packets/s</th>
+      ${fixed ? '<th>Lost</th>' : ''}${hasLat ? '<th>Delay avg / max</th>' : ''}<th class="l">Result</th></tr></thead>
+    <tbody>${rows.map((r) => { const b = r.best; let [cls, txt] = SW_STATUS[r.status] || ['waiting', r.status];
+      if (r.status === 'pass') [cls, txt] = fixed ? ['pass', '✓ No loss'] : b && b.rate >= 100 - p.precision ? ['pass', '✓ Full line rate'] : ['running', 'Limit found'];
+      return `<tr><th>${r.size} B</th><td>${b ? +b.rate.toFixed(2) + ' %' : '–'}</td><td>${b ? gbps(b.gbps) : '–'}</td>
+        <td>${b ? b.mpps.toFixed(2) : '–'} <span class="muted">/ ${r.line_mpps.toFixed(2)}</span></td>
+        ${fixed ? `<td>${b ? pct(b.loss_pct) : '–'}</td>` : ''}
+        ${hasLat ? `<td>${b && b.lat_avg != null ? `${usec(b.lat_avg)} / ${usec(b.lat_max)}` : '–'}</td>` : ''}
+        <td class="l"><span class="badge ${cls}">${txt}</span></td></tr>`; }).join('')}</tbody></table>
+    <div class="explain"><b>What the numbers mean:</b><ul>
+      <li>${fixed ? '<b>Speed</b> is the speed each size was sent at.' : `<b>Highest speed without loss</b> is the fastest speed where ${p.tolerance ? `no more than ${p.tolerance} % of packets were` : 'not a single packet was'} lost, found to within ${p.precision} % of the line.`}
+        Speeds are per sending port${pairs.length > 1 ? `, with all ${pairs.length} directions sending at once; Gbit/s and packets/s are totals` : ''}.</li>
+      <li><b>Million packets/s</b> shows what the device reached / the most a ${lineGbps()}G line can carry at that size.</li>
+      <li>Each step lasted ${p.trial} s, with ${p.flows} flows.</li></ul></div>`;
+}
+
+// ------------------------------------------------------------------ polling
+let polling = false;
+async function poll() {
+  if (polling) return; polling = true;
+  try {
+    const st = await api('/api/status?since=' + since);
+    const id = st.test ? st.test.started : null;
+    if (id !== testId) { samples = []; testId = id; }
+    if (st.samples.length) samples = samples.concat(st.samples);
+    since = st.next;
+    const first = !S; S = st;
+    if (first) { setTab(localStorage.getItem('tab') || (st.test ? st.test.kind : null) || st.mode || 'stl'); updateRateHelp(); }
+    else render();
+  } catch (x) {
+    if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }
+  } finally { polling = false; }
+}
+window.addEventListener('resize', render);
+poll(); setInterval(poll, 1000);

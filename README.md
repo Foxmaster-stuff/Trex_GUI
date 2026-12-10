@@ -1,0 +1,97 @@
+# TRex Traffic Tester
+
+A simple web page for running network tests with [Cisco TRex](https://trex-tgn.cisco.com):
+
+- **Traffic blast**: send packets of any size (64 B to 9216 B jumbo) or a packet mix (IMIX) at a chosen speed. Shows throughput, packet loss and delay.
+- **Packet size sweep**: finds the highest speed without packet loss for each packet size (RFC 2544 throughput).
+- **Realistic traffic**: real TCP connections (web browsing or an enterprise mix) between simulated clients and servers.
+
+TRex uses network ports in **pairs**: port 0 + 1, port 2 + 3, and so on. Each pair is one link: both ports are cabled to a device under test. With several pairs you pick on the page which pairs take part in a test; they send at the same time and the results are shown per direction plus a total. The page has a shared password.
+
+## Install on a server
+
+You need:
+- Linux with systemd, Ubuntu 22.04/24.04 or similar
+- Python 3.8+, `ethtool`, `pciutils`
+- At least 6 GB RAM and 3 free CPU cores
+- TRex unpacked in `/opt/trex/<version>`, or internet access so the installer can download it
+- Two free network ports per pair for TRex. Never use the port you log in through.
+
+```sh
+tar xzf trex-traffic-tester-1.0.0.tar.gz
+cd trex-traffic-tester-1.0.0
+sudo ./install.sh --list           # see the network ports
+sudo ./install.sh                  # asks how many pairs, which ports, and a password
+```
+
+The installer:
+
+1. Finds TRex: the newest `/opt/trex/v*`, `--trex-dir PATH`, or `--download-trex v3.08`.
+2. Lists the Ethernet ports. You choose how many pairs, then the ports in order (port 0, port 1, port 2, ...). Ports with an IP address, the default route or a bridge are refused, unless you add `--force`.
+3. Writes `/etc/trex_cfg.yaml` for those ports (the old file is backed up next to it). It sets:
+   - the line speed
+   - `port_mtu: 9600`, so frames up to 9216 B work
+   - CPU cores: 1 control and 1 latency core, plus the same number of traffic cores for every pair (up to 16, TRex requires an equal count), taken from the NUMA node that pair's ports are on
+4. Reserves hugepages (2–8 GB, depending on RAM).
+5. Installs the web app in `/opt/trex-web`, which runs as the `trexweb` user, plus these services:
+   - `trex-web`: the web page, started at boot
+   - `trex-stl` / `trex-astf`: TRex in each mode. The web page switches between them.
+6. Starts TRex once to check that it works. If it fails, it explains why.
+
+Non-interactive example:
+
+```sh
+sudo ./install.sh --ports 0000:3b:00.0,0000:3b:00.1 --yes                            # one pair
+sudo ./install.sh --ports 41:00.0,41:00.1,c1:00.0,c1:00.1 --yes                     # two pairs
+```
+
+Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 100` (if the speed can't be detected), `--web-port 8080`, `--keep-trex-cfg`. See `./install.sh --help`.
+
+### Moving to another server, or other ports
+
+- **Other ports on the same server:** run `sudo ./install.sh` again. Saved port settings (L2/L3, IPs) and the password are kept.
+- **New server:** copy the package there and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
+- **Update the web interface:** unpack the new package and run `sudo ./install.sh --keep-trex-cfg`.
+
+### Uninstall
+
+```sh
+sudo ./uninstall.sh            # keeps settings and password in /opt/trex-web/data
+sudo ./uninstall.sh --purge    # removes everything except TRex and /etc/trex_cfg.yaml
+```
+
+## NIC notes
+
+- **Mellanox / NVIDIA ConnectX (mlx5).** The ports stay on the kernel driver; TRex works alongside it. The installer adds `--no-ofed-check`, so the Mellanox OFED package is not needed.
+  - ConnectX-5 needs firmware **16.35 or newer**. Older firmware fails with "Failed to register unique umem for all SQs". To update it:
+    ```sh
+    sudo apt install mstflint
+    sudo mstflint -d <pci> q                              # shows the PSID and current version
+    # download the matching .bin for your card and PSID from NVIDIA's firmware page, then:
+    sudo mstflint -d <pci> -i fw.bin burn
+    sudo mstfwreset -d <pci> -l 3 reset                   # or reboot. In a VM, run this on the host.
+    ```
+  - ConnectX-6 / ConnectX-7 use the same mlx5 path. Keep their firmware current too. At 100–400G, TRex needs many traffic cores per pair (`--cores`) to reach line rate with small packets, and the card should sit in a PCIe slot wide enough for its speed.
+- **Realistic traffic with several pairs:** each pair uses the client/server ranges shifted by 1 in the first number (pair 2: 17.x clients, 49.x servers by default). The page lists the exact ranges, so you can add routes on the device.
+- **Intel (ixgbe, i40e, ice) and others.** TRex takes these ports away from Linux while it runs. Turn on the IOMMU first: add `intel_iommu=on iommu=pt` (or `amd_iommu=on`) to the kernel command line.
+- **Virtual machines.** Pass the NICs through as PCI devices. Pinning the VM's CPUs and using 1 GB hugepages on the host helps reach full speed.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| Page says "Engine problem" | `journalctl -u trex-stl -n 50` (or `trex-astf`) |
+| "Ports 0 and 1 have no link" | Check the cables and SFP modules. The green dots on the page show link. |
+| L3: "Gateway did not answer" | Check the device's IP on that cable, and the TRex port IP / gateway in *Change port settings* |
+| Forgot the password | `sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password`, then `sudo systemctl restart trex-web` |
+
+## Files
+
+```
+install.sh / install.py   installer
+uninstall.sh              remove
+make-package.sh           build dist/trex-traffic-tester-<version>.tar.gz
+web/server.py             web server: login, API, static files (Python standard library only)
+web/engine.py             talks to TRex: mode switching, port setup, tests, statistics
+web/static/               the page (HTML, CSS, JavaScript, no external downloads)
+```

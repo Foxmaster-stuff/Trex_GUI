@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""
+TRex web UI - a small, dependency-free web server.
+
+    python3 server.py                  # run (port from config, default 80)
+    python3 server.py --set-password   # change the shared password
+"""
+import os
+import sys
+import json
+import hmac
+import time
+import hashlib
+import secrets
+import getpass
+import mimetypes
+import threading
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+DATA = os.environ.get("TREX_WEB_DATA", os.path.join(HERE, "data"))
+CONF_FILE = os.path.join(DATA, "config.json")
+COOKIE = "trexweb"
+SESSION_DAYS = 30
+
+
+# ----------------------------------------------------------------------------- config / auth
+def _hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def load_conf():
+    os.makedirs(DATA, exist_ok=True)
+    try:
+        with open(CONF_FILE) as f:
+            conf = json.load(f)
+    except FileNotFoundError:
+        conf = {}
+    changed = False
+    if "secret" not in conf:
+        conf["secret"] = secrets.token_hex(32)
+        changed = True
+    if "pw_hash" not in conf:
+        conf["salt"] = secrets.token_hex(16)
+        conf["pw_hash"] = _hash("trex", conf["salt"])     # initial password; change it in the UI
+        changed = True
+    conf.setdefault("listen", "0.0.0.0")
+    conf.setdefault("port", 80)
+    if changed:
+        save_conf(conf)
+    return conf
+
+
+def save_conf(conf):
+    tmp = CONF_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(conf, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONF_FILE)
+
+
+def check_password(conf, pw):
+    return hmac.compare_digest(_hash(pw, conf["salt"]), conf["pw_hash"])
+
+
+def set_password(conf, pw):
+    conf["salt"] = secrets.token_hex(16)
+    conf["pw_hash"] = _hash(pw, conf["salt"])
+    conf["secret"] = secrets.token_hex(32)     # log everyone out
+    save_conf(conf)
+
+
+def make_token(conf):
+    exp = str(int(time.time()) + SESSION_DAYS * 86400)
+    sig = hmac.new(conf["secret"].encode(), exp.encode(), hashlib.sha256).hexdigest()
+    return exp + "." + sig
+
+
+def token_ok(conf, tok):
+    try:
+        exp, sig = tok.split(".", 1)
+        good = hmac.new(conf["secret"].encode(), exp.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+    except Exception:
+        return False
+
+
+# ----------------------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "TRexWeb/1.0"
+    conf = None
+    engine = None
+    fails = {}                      # ip -> [count, first_ts]  (simple login throttle)
+    fails_lock = threading.Lock()
+
+    def log_message(self, fmt, *args):     # keep the journal quiet: log only errors
+        pass
+
+    # --- helpers
+    def _authed(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE and token_ok(self.conf, v):
+                return True
+        return False
+
+    def _send(self, code, body, ctype="application/json", headers=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json_body(self):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if n > 100_000:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        return json.loads(raw or b"{}")
+
+    def _static(self, name):
+        path = os.path.normpath(os.path.join(STATIC, name))
+        if not path.startswith(STATIC + os.sep) or not os.path.isfile(path):
+            return self._send(404, {"error": "not found"})
+        with open(path, "rb") as f:
+            data = f.read()
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        self._send(200, data, ctype)
+
+    # --- routes
+    def do_GET(self):
+        url = urlparse(self.path)
+        p = url.path
+        if p in ("/", "/index.html"):
+            return self._static("index.html" if self._authed() else "login.html")
+        if p.startswith("/static/"):
+            name = p[len("/static/"):]
+            if name in ("login.css", "app.css", "favicon.svg") or self._authed():
+                return self._static(name)
+            return self._send(401, {"error": "login required"})
+        if p == "/api/status":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            since = parse_qs(url.query).get("since", ["0"])[0]
+            try:
+                since = int(since)
+            except ValueError:
+                since = 0
+            return self._send(200, self.engine.status(since))
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        p = urlparse(self.path).path
+        # basic CSRF protection: require JSON content-type and same-origin requests
+        if "application/json" not in self.headers.get("Content-Type", ""):
+            return self._send(415, {"error": "JSON required"})
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+            return self._send(403, {"error": "cross-origin request refused"})
+        try:
+            body = self._json_body()
+        except Exception:
+            return self._send(400, {"error": "bad request"})
+
+        if p == "/api/login":
+            ip = self.client_address[0]
+            with self.fails_lock:
+                cnt, first = self.fails.get(ip, [0, time.time()])
+                if time.time() - first > 300:
+                    cnt, first = 0, time.time()
+                if cnt >= 10:
+                    return self._send(429, {"error": "Too many wrong passwords. Try again in 5 minutes."})
+            if check_password(self.conf, str(body.get("password", ""))):
+                with self.fails_lock:
+                    self.fails.pop(ip, None)
+                cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
+                    COOKIE, make_token(self.conf), SESSION_DAYS * 86400)
+                return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+            with self.fails_lock:
+                self.fails[ip] = [cnt + 1, first]
+            time.sleep(1)
+            return self._send(403, {"error": "Wrong password"})
+
+        if p == "/api/logout":
+            # Logging out only clears this browser's cookie; other sessions stay valid.
+            return self._send(200, {"ok": True},
+                              headers={"Set-Cookie": "%s=; Path=/; Max-Age=0" % COOKIE})
+
+        if not self._authed():
+            return self._send(401, {"error": "login required"})
+
+        try:
+            if p == "/api/ports":
+                warns = self.engine.set_ports(body.get("ports", []))
+                return self._send(200, {"ok": True, "warnings": warns})
+            if p == "/api/start":
+                self.engine.start(body.get("kind"), body.get("params", {}))
+                return self._send(200, {"ok": True})
+            if p == "/api/stop":
+                self.engine.stop()
+                return self._send(200, {"ok": True})
+            if p == "/api/password":
+                if not check_password(self.conf, str(body.get("current", ""))):
+                    return self._send(403, {"error": "The current password is wrong"})
+                new = str(body.get("new", ""))
+                if len(new) < 4:
+                    return self._send(400, {"error": "Use at least 4 characters"})
+                set_password(self.conf, new)
+                cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
+                    COOKIE, make_token(self.conf), SESSION_DAYS * 86400)
+                return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
+        except Exception as e:
+            return self._send(500, {"error": "Unexpected problem: %s" % e})
+        self._send(404, {"error": "not found"})
+
+
+def main():
+    conf = load_conf()
+    if "--set-password" in sys.argv:
+        pw = getpass.getpass("New password for the TRex web page: ")
+        if len(pw) < 4 or pw != getpass.getpass("Repeat: "):
+            sys.exit("Passwords did not match or were shorter than 4 characters.")
+        set_password(conf, pw)
+        print("Password changed. Apply it with: sudo systemctl restart trex-web")
+        return
+    from engine import Engine
+    Handler.conf = conf
+    Handler.engine = Engine(DATA)
+    port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])
+    srv = ThreadingHTTPServer((conf["listen"], port), Handler)
+    srv.daemon_threads = True
+    print("TRex web UI on http://%s:%s" % (conf["listen"], port), flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

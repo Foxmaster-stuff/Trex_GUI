@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""
+TRex Traffic Tester - installer.
+
+Installs the web interface on a Linux server that has TRex, picks the two network ports TRex
+will use, writes /etc/trex_cfg.yaml for them and sets up the services.
+
+    sudo ./install.sh                       # interactive: shows the ports and asks which two to use
+    sudo ./install.sh --list                # only list the network ports
+    sudo ./install.sh --ports 07:00.0,08:00.0 --yes
+    sudo ./install.sh --download-trex v3.08 # also download TRex into /opt/trex/v3.08
+
+Run it again at any time to move TRex to other ports or to update the web interface.
+Settings and the password in /opt/trex-web/data are kept.
+"""
+import argparse
+import glob
+import os
+import pwd
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP_SRC = os.path.join(HERE, "web")
+APP_DIR = "/opt/trex-web"
+DATA_DIR = os.path.join(APP_DIR, "data")
+TREX_CFG = "/etc/trex_cfg.yaml"
+SYSCTL_FILE = "/etc/sysctl.d/80-trex-hugepages.conf"
+SUDOERS_FILE = "/etc/sudoers.d/trex-web"
+UNIT_DIR = "/etc/systemd/system"
+TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
+
+# Lowest ConnectX firmware known to work with the DPDK in TRex 3.x (older CX-5 firmware fails with
+# "Failed to register unique umem for all SQs").
+MLX_MIN_FW = {"ConnectX-5": (16, 35)}
+DPDK_DRIVERS = ("vfio-pci", "igb_uio", "uio_pci_generic")
+
+B, R, G, Y, D, N = "\033[1m", "\033[31m", "\033[32m", "\033[33m", "\033[2m", "\033[0m"
+if not sys.stdout.isatty():
+    B = R = G = Y = D = N = ""
+
+
+def step(msg):
+    print("\n%s==> %s%s" % (B, msg, N))
+
+
+def info(msg):
+    print("    " + msg)
+
+
+def warn(msg):
+    print("    %sWARNING:%s %s" % (Y, N, msg))
+
+
+def die(msg):
+    print("\n%sERROR:%s %s" % (R, N, msg), file=sys.stderr)
+    sys.exit(1)
+
+
+def run(cmd, check=True, **kw):
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if check and r.returncode != 0:
+        die("command failed: %s\n%s" % (" ".join(cmd), (r.stderr or r.stdout).strip()))
+    return r
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, text, mode=0o644):
+    tmp = path + ".tmp-install"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ----------------------------------------------------------------------------- hardware discovery
+def cpulist(text):
+    cpus = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-")
+            cpus.extend(range(int(a), int(b) + 1))
+        else:
+            cpus.append(int(part))
+    return cpus
+
+
+def short_pci(addr):
+    return addr[5:] if addr.startswith("0000:") else addr
+
+
+def default_route_devs():
+    devs = set()
+    for line in read("/proc/net/route").splitlines()[1:]:
+        f = line.split()
+        if len(f) > 2 and f[1] == "00000000":
+            devs.add(f[0])
+    return devs
+
+
+def max_link_gbps(ifname):
+    out = run(["ethtool", ifname], check=False).stdout if shutil.which("ethtool") else ""
+    m = re.search(r"Supported link modes:(.*?)(?:\n\s*[A-Z][\w ]+:)", out, re.S)
+    speeds = [int(x) for x in re.findall(r"(\d+)base", m.group(1))] if m else []
+    if speeds:
+        return max(speeds) / 1000.0
+    sp = read("/sys/class/net/%s/speed" % ifname)
+    return int(sp) / 1000.0 if sp.lstrip("-").isdigit() and int(sp) > 0 else None
+
+
+def nic_list():
+    """All Ethernet PCI functions with what we know about them."""
+    routed = default_route_devs()
+    ipv4 = {}
+    for line in run(["ip", "-4", "-o", "addr"], check=False).stdout.splitlines():
+        f = line.split()
+        if len(f) > 3:
+            ipv4.setdefault(f[1], []).append(f[3])
+    masters = {}
+    for line in run(["ip", "-o", "link"], check=False).stdout.splitlines():
+        m = re.search(r"^\d+: ([^:@]+).*? master (\S+)", line)
+        if m:
+            masters[m.group(1)] = m.group(2)
+    lspci = {}
+    for line in run(["lspci", "-D", "-mm"], check=False).stdout.splitlines():
+        f = re.findall(r'"([^"]*)"', line)
+        if len(f) >= 3:
+            lspci[line.split()[0]] = f[2]
+    # map PCI address -> interface names, also for NICs whose netdev sits below a child device (virtio)
+    pci_names = {}
+    for net in glob.glob("/sys/class/net/*"):
+        real = os.path.realpath(net + "/device") if os.path.exists(net + "/device") else ""
+        pcis = re.findall(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]", real)
+        if pcis:
+            pci_names.setdefault(pcis[-1], []).append(os.path.basename(net))
+    nics = []
+    for dev in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        if not read(dev + "/class").startswith("0x0200"):
+            continue
+        pci = os.path.basename(dev)
+        drv = os.path.basename(os.path.realpath(dev + "/driver")) if os.path.exists(dev + "/driver") else ""
+        names = sorted(pci_names.get(pci, []))
+        name = names[0] if names else ""
+        numa = read(dev + "/numa_node", "-1")
+        n = {"pci": pci, "short": short_pci(pci), "driver": drv, "name": name,
+             "model": lspci.get(pci, read(dev + "/device")), "numa": max(0, int(numa)) if numa.lstrip("-").isdigit() else 0,
+             "mac": read("/sys/class/net/%s/address" % name) if name else "",
+             "link": read("/sys/class/net/%s/carrier" % name) == "1" if name else None,
+             "gbps": max_link_gbps(name) if name else None, "fw": "", "in_use": ""}
+        if name:
+            reasons = []
+            if name in routed:
+                reasons.append("default route")
+            if ipv4.get(name):
+                reasons.append("has IP " + ipv4[name][0])
+            if name in masters:
+                reasons.append("member of " + masters[name])
+            n["in_use"] = ", ".join(reasons)
+            if shutil.which("ethtool"):
+                m = re.search(r"firmware-version:\s*(\S+)", run(["ethtool", "-i", name], check=False).stdout)
+                n["fw"] = m.group(1) if m else ""
+        elif drv in DPDK_DRIVERS:
+            n["in_use"] = ""                 # already bound for DPDK - fine for TRex
+        nics.append(n)
+    return nics
+
+
+def print_nics(nics):
+    print("\n    %s#   PCI           Interface      Driver       Speed   Link  NUMA  Model%s" % (B, N))
+    for i, n in enumerate(nics, 1):
+        speed = ("%gG" % n["gbps"]) if n["gbps"] else "?"
+        link = "-" if n["link"] is None else ("up" if n["link"] else "down")
+        line = "    %-3d %-13s %-14s %-12s %-7s %-5s %-5s %s" % (
+            i, n["short"], n["name"] or ("(DPDK)" if n["driver"] in DPDK_DRIVERS else "(none)"), n["driver"] or "-",
+            speed, link, n["numa"], n["model"][:46])
+        if n["in_use"]:
+            line = D + line + "   <- in use: " + n["in_use"] + N
+        print(line)
+
+
+def mlx_family(model):
+    m = re.search(r"ConnectX-\d+( Dx| Lx)?", model)
+    return m.group(0) if m else ""
+
+
+def check_firmware(n):
+    fam = mlx_family(n["model"])
+    need = MLX_MIN_FW.get(fam)
+    m = re.match(r"(\d+)\.(\d+)", n["fw"] or "")
+    if need and m and (int(m.group(1)), int(m.group(2))) < need:
+        warn("%s (%s) runs firmware %s. TRex needs %d.%d or newer on %s cards, otherwise it fails with\n"
+             "             'Failed to register unique umem for all SQs'. Update it with mstflint first (see README)."
+             % (n["short"], fam, n["fw"], need[0], need[1], fam))
+        return False
+    return True
+
+
+# ----------------------------------------------------------------------------- CPU / memory planning
+def node_cpus_ordered(numa):
+    """CPUs of a NUMA node, one hyperthread per physical core first, then the siblings."""
+    cpus = cpulist(read("/sys/devices/system/node/node%d/cpulist" % numa)) or \
+        cpulist(read("/sys/devices/system/cpu/online"))
+    seen, primary, secondary = set(), [], []
+    for c in cpus:
+        sib = cpulist(read("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list" % c)) or [c]
+        key = tuple(sorted(sib))
+        (secondary if key in seen else primary).append(c)
+        seen.add(key)
+    return primary + secondary
+
+
+def plan_cores(pair_nodes, want):
+    """
+    pair_nodes: NUMA node of every port pair. Returns (master, latency, [threads of pair 0], [pair 1] ...).
+    TRex needs the same number of traffic threads for every pair; each pair gets CPUs on its own node.
+    """
+    pools = {n: node_cpus_ordered(n) for n in set(pair_nodes)}
+    first = pools[pair_nodes[0]]
+    if len(first) < 3:
+        die("NUMA node %d has only %d CPUs. TRex needs at least 3." % (pair_nodes[0], len(first)))
+    master, latency = first[0], first[1]
+    pools[pair_nodes[0]] = first[2:]
+    per_pair = []
+    for n, pool in pools.items():
+        users = pair_nodes.count(n)
+        spare = 2 if len(pool) > 4 * users else 0          # leave a little for the OS on big machines
+        per_pair.append((len(pool) - spare) // users)
+    n = min(per_pair)
+    if want:
+        n = min(n, want)
+    else:
+        n = min(n, 16)
+    if n < 1:
+        die("Not enough CPUs for %d port pairs. Use fewer pairs." % len(pair_nodes))
+    out = []
+    for node in pair_nodes:
+        out.append(sorted(pools[node][:n]))
+        pools[node] = pools[node][n:]
+    return master, latency, out
+
+
+def plan_hugepages(want):
+    if want:
+        return want
+    mem_gb = int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo")).group(1)) / 1024 / 1024
+    if mem_gb >= 64:
+        return 4096          # 8 GB
+    if mem_gb >= 10:
+        return 2048          # 4 GB
+    if mem_gb >= 6:
+        return 1024          # 2 GB
+    die("This machine has %.1f GB RAM. TRex needs at least 6 GB." % mem_gb)
+
+
+# ----------------------------------------------------------------------------- steps
+def find_trex(args):
+    if args.download_trex:
+        ver = args.download_trex if args.download_trex.startswith("v") else "v" + args.download_trex
+        dest = os.path.join("/opt/trex", ver)
+        if not os.path.exists(os.path.join(dest, "t-rex-64")):
+            step("Downloading TRex %s" % ver)
+            os.makedirs("/opt/trex", exist_ok=True)
+            tgz = "/opt/trex/%s.tar.gz" % ver
+            r = subprocess.run(["curl", "-fL", "--retry", "3", "-o", tgz, TREX_URL.format(ver=ver)])
+            if r.returncode != 0:
+                die("Download failed. Download %s yourself, unpack it in /opt/trex and run the installer "
+                    "with --trex-dir." % TREX_URL.format(ver=ver))
+            run(["tar", "xzf", tgz, "-C", "/opt/trex"])
+            os.remove(tgz)
+        return dest
+    if args.trex_dir:
+        return os.path.abspath(args.trex_dir)
+    found = sorted(glob.glob("/opt/trex/v*/t-rex-64") + glob.glob("/opt/trex*/t-rex-64") +
+                   glob.glob("/opt/trex/*/t-rex-64"), key=os.path.getmtime)
+    if not found:
+        die("TRex was not found in /opt/trex. Use --trex-dir PATH, or --download-trex v3.08 to download it.")
+    return os.path.dirname(found[-1])
+
+
+def choose_ports(args, nics):
+    by_pci = {}
+    for n in nics:
+        by_pci[n["pci"]] = by_pci[n["short"]] = n
+        if n["name"]:
+            by_pci[n["name"]] = n
+    if args.ports:
+        picked = []
+        for p in args.ports.split(","):
+            p = p.strip()
+            if p not in by_pci:
+                die("'%s' is not an Ethernet port on this machine. Run with --list to see them." % p)
+            picked.append(by_pci[p])
+    else:
+        if args.yes or not sys.stdin.isatty():
+            die("Tell the installer which ports to use: --ports PCI0,PCI1 (see --list).")
+        print_nics(nics)
+        print("\n    TRex uses ports in pairs: port 0 + 1, port 2 + 3, ... Both ports of a pair are cabled to the")
+        print("    device you want to test. The ports are taken away from Linux while TRex runs, so never pick")
+        print("    the one you log in through.")
+        free = len([n for n in nics if not n["in_use"]])
+        while True:
+            a = input("    How many port pairs? [1-%d] " % max(1, free // 2)).strip() or "1"
+            if a.isdigit() and 1 <= int(a) <= max(1, len(nics) // 2):
+                npairs = int(a)
+                break
+            print("    Please type a number.")
+        picked = []
+        for i in range(2 * npairs):
+            while True:
+                a = input("    Number of the port to use as TRex port %d (pair %d): " % (i, i // 2 + 1)).strip()
+                if a.isdigit() and 1 <= int(a) <= len(nics) and nics[int(a) - 1] not in picked:
+                    picked.append(nics[int(a) - 1])
+                    break
+                print("    Please type one of the numbers in the list (each port only once).")
+    if len(picked) < 2 or len(picked) % 2:
+        die("TRex needs an even number of ports (pairs): got %d." % len(picked))
+    if len(set(p["pci"] for p in picked)) != len(picked):
+        die("The same port was given twice.")
+    for n in picked:
+        if n["in_use"] and not args.force:
+            die("%s (%s) looks in use by this server (%s). Using it for TRex would cut that connection.\n"
+                "       Pick another port, or add --force if you are sure." % (n["short"], n["name"], n["in_use"]))
+    return picked
+
+
+def write_trex_cfg(trex_dir, ports, master, latency, pair_threads, gbps):
+    ifs = ", ".join('"%s"' % p["short"] for p in ports)
+    lines = [
+        "### Generated by the TRex Traffic Tester installer on %s (%s)" % (socket.gethostname(), time.strftime("%Y-%m-%d")),
+    ] + ["### Port %d: %s %s %s" % (i, p["short"], p["name"] or "", p["model"]) for i, p in enumerate(ports)] + [
+        "- version: 2",
+        "  interfaces: [%s]" % ifs,
+        "  port_limit: %d" % len(ports),
+        "  port_bandwidth_gb: %g" % gbps,
+        "  port_mtu: 9600            # allows test frames up to 9216 bytes (jumbo)",
+    ]
+    if all(p["mac"] for p in ports):
+        lines.append("  port_info:")
+        for i, p in enumerate(ports):
+            lines += ["    - src_mac: %s" % p["mac"], "      dest_mac: %s" % ports[i ^ 1]["mac"]]
+    lines += ["  platform:",
+              "    master_thread_id: %d" % master,
+              "    latency_thread_id: %d" % latency,
+              "    dual_if:"]
+    for k, threads in enumerate(pair_threads):
+        lines += ["      - socket: %d" % ports[2 * k]["numa"],
+                  "        threads: [%s]" % ",".join(str(t) for t in threads)]
+    lines.append("")
+    if os.path.exists(TREX_CFG):
+        shutil.copy2(TREX_CFG, TREX_CFG + ".bak-" + time.strftime("%Y%m%d-%H%M%S"))
+    write(TREX_CFG, "\n".join(lines))
+
+
+def unit_text(mode, trex_dir, cores, extra):
+    other = "astf" if mode == "stl" else "stl"
+    desc = "stateless: traffic blast" if mode == "stl" else "advanced stateful: realistic traffic"
+    args = "-i --no-scapy-server" if mode == "stl" else "--astf -i"
+    return """[Unit]
+Description=TRex traffic engine ({desc})
+Conflicts=trex-{other}.service
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={dir}
+ExecStart={dir}/t-rex-64 {args} -c {cores} {extra}--no-key --iom 0 --cfg {cfg}
+LimitMEMLOCK=infinity
+TimeoutStopSec=30
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+""".format(desc=desc, other=other, dir=trex_dir, args=args, cores=cores, extra=extra, cfg=TREX_CFG)
+
+
+def web_unit_text(user, trex_dir, port):
+    return """[Unit]
+Description=TRex Traffic Tester web interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+WorkingDirectory={app}
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONWARNINGS=ignore
+Environment=HOME={data}
+Environment=TREX_DIR={trex}
+Environment=TREX_CFG={cfg}
+Environment=TREX_WEB_DATA={data}
+Environment=TREX_WEB_PORT={port}
+ExecStart=/usr/bin/python3 {app}/server.py
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+""".format(user=user, app=APP_DIR, data=DATA_DIR, trex=trex_dir, cfg=TREX_CFG, port=port)
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)
+    ap = argparse.ArgumentParser(description="Install the TRex Traffic Tester web interface.",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--list", action="store_true", help="only list the network ports and exit")
+    ap.add_argument("--ports", help="ports for TRex in pairs, as PCI addresses or interface names: A,B[,C,D...]")
+    ap.add_argument("--trex-dir", help="where TRex is unpacked (default: newest /opt/trex/v*)")
+    ap.add_argument("--download-trex", metavar="VERSION", help="download TRex VERSION (e.g. v3.08) into /opt/trex")
+    ap.add_argument("--cores", type=int, help="traffic CPU threads per port pair (default: automatic, up to 16)")
+    ap.add_argument("--hugepages", type=int, help="number of 2 MB hugepages (default: automatic)")
+    ap.add_argument("--speed", type=float, help="port speed in Gbit/s if it cannot be detected")
+    ap.add_argument("--web-port", type=int, default=80, help="port for the web page (default 80)")
+    ap.add_argument("--user", default="trexweb", help="system user that runs the web interface")
+    ap.add_argument("--keep-trex-cfg", action="store_true", help="do not touch an existing /etc/trex_cfg.yaml")
+    ap.add_argument("--force", action="store_true", help="allow ports that look in use")
+    ap.add_argument("--yes", action="store_true", help="do not ask questions")
+    args = ap.parse_args()
+
+    if os.geteuid() != 0:
+        die("Run the installer as root: sudo ./install.sh")
+    for tool in ("systemctl", "ip", "lspci"):
+        if not shutil.which(tool):
+            die("'%s' is missing. On Ubuntu/Debian: apt install systemd iproute2 pciutils" % tool)
+    if sys.version_info < (3, 8):
+        die("Python 3.8 or newer is needed.")
+    if not shutil.which("ethtool"):
+        warn("'ethtool' is not installed, so port speeds cannot be detected (apt install ethtool).")
+
+    nics = nic_list()
+    if not nics:
+        die("No Ethernet ports found.")
+    if args.list:
+        print_nics(nics)
+        return
+
+    print("%sTRex Traffic Tester installer%s  (%s)" % (B, N, socket.gethostname()))
+    trex_dir = find_trex(args)
+    if not os.path.exists(os.path.join(trex_dir, "t-rex-64")):
+        die("%s does not look like a TRex folder (no t-rex-64 in it)." % trex_dir)
+    step("Using TRex in " + trex_dir)
+
+    mlx = False
+    if args.keep_trex_cfg and os.path.exists(TREX_CFG):
+        step("Keeping the existing " + TREX_CFG)
+        cfg = read(TREX_CFG)
+        m = re.search(r"threads:\s*\[([^\]]*)\]", cfg)                 # same count for every pair
+        n_threads = len(m.group(1).split(",")) if m else 1
+        mlx = "mlx5" in "".join(n["driver"] for n in nics if n["short"] in cfg or n["pci"] in cfg)
+    else:
+        step("Choosing the TRex ports")
+        ports = choose_ports(args, nics)
+        for i, p in enumerate(ports):
+            info("TRex port %d (pair %d) = %s %s (%s, %s, NUMA %d)" % (i, i // 2 + 1, p["short"], p["name"] or "",
+                                                                    p["model"], p["driver"], p["numa"]))
+        mlx = all(p["driver"] == "mlx5_core" for p in ports)
+        for k in range(len(ports) // 2):
+            a, b = ports[2 * k], ports[2 * k + 1]
+            if a["numa"] != b["numa"]:
+                warn("Pair %d: the ports are on different NUMA nodes (%d and %d). Performance will be lower."
+                     % (k + 1, a["numa"], b["numa"]))
+            if a["gbps"] and b["gbps"] and a["gbps"] != b["gbps"]:
+                warn("Pair %d: the ports have different speeds (%gG and %gG)." % (k + 1, a["gbps"], b["gbps"]))
+        fw_ok = all(check_firmware(p) for p in ports)
+        if not mlx:
+            if any(p["driver"] == "mlx5_core" for p in ports):
+                warn("Mixing Mellanox and other NICs in one TRex pair is not supported well.")
+            info("These ports will be taken away from Linux (bound to a DPDK driver) whenever TRex runs.")
+            if not glob.glob("/sys/kernel/iommu_groups/*"):
+                warn("IOMMU is off. For Intel/Broadcom NICs add intel_iommu=on (or amd_iommu=on) iommu=pt "
+                     "to the kernel command line, or TRex may fail to take over the ports.")
+        speeds = [p["gbps"] for p in ports if p["gbps"]]
+        gbps = args.speed or (max(speeds) if speeds else None)
+        if not gbps:
+            die("Could not detect the port speed. Add --speed 25 (or 10, 40, 100 ...).")
+        master, latency, pair_threads = plan_cores([ports[2 * k]["numa"] for k in range(len(ports) // 2)], args.cores)
+        n_threads = len(pair_threads[0])
+        info("Line speed %gG · CPUs: control %d, latency %d" % (gbps, master, latency))
+        for k, t in enumerate(pair_threads):
+            info("    pair %d traffic CPUs: %s" % (k + 1, t))
+        if gbps >= 100 and n_threads < 8:
+            warn("Only %d traffic CPUs per pair. At %gG and above TRex needs many CPUs per pair to reach line "
+                 "rate with small packets." % (n_threads, gbps))
+        write_trex_cfg(trex_dir, ports, master, latency, pair_threads, gbps)
+        info("Wrote " + TREX_CFG + " (old one backed up next to it)")
+        if not fw_ok and not args.force:
+            die("Fix the firmware first (or add --force to install anyway).")
+
+    step("Reserving memory for TRex (hugepages)")
+    pages = plan_hugepages(args.hugepages)
+    write(SYSCTL_FILE, "vm.nr_hugepages=%d\n" % pages)
+    run(["sysctl", "-q", "-p", SYSCTL_FILE], check=False)
+    got = int(re.search(r"HugePages_Total:\s+(\d+)", read("/proc/meminfo")).group(1))
+    info("%d x 2 MB = %d GB (now active: %d pages)" % (pages, pages * 2 // 1024, got))
+    if got < pages:
+        warn("Only %d hugepages could be reserved right now (memory is fragmented). A reboot fixes this." % got)
+
+    step("Installing the web interface in " + APP_DIR)
+    user = args.user
+    try:
+        pwd.getpwnam(user)
+    except KeyError:
+        run(["useradd", "--system", "--home-dir", DATA_DIR, "--no-create-home", "--shell", "/usr/sbin/nologin", user])
+        info("Created system user '%s'" % user)
+    for name in ("trex-web",):
+        run(["systemctl", "stop", name + ".service"], check=False)
+    os.makedirs(os.path.join(APP_DIR, "static"), exist_ok=True)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    for f in ("server.py", "engine.py"):
+        shutil.copy2(os.path.join(APP_SRC, f), os.path.join(APP_DIR, f))
+    for f in glob.glob(os.path.join(APP_SRC, "static", "*")):
+        shutil.copy2(f, os.path.join(APP_DIR, "static"))
+    shutil.rmtree(os.path.join(APP_DIR, "__pycache__"), ignore_errors=True)
+    run(["chown", "-R", "root:root", APP_DIR])
+    run(["chown", "-R", "%s:%s" % (user, user), DATA_DIR])
+    os.chmod(DATA_DIR, 0o700)
+
+    step("Setting up the services")
+    extra = "--no-ofed-check " if mlx else ""
+    for mode in ("stl", "astf"):
+        write(os.path.join(UNIT_DIR, "trex-%s.service" % mode), unit_text(mode, trex_dir, n_threads, extra))
+    write(os.path.join(UNIT_DIR, "trex-web.service"), web_unit_text(user, trex_dir, args.web_port))
+    cmds = ", ".join("/usr/bin/systemctl %s trex-%s.service" % (a, m)
+                     for a in ("start", "stop", "restart") for m in ("stl", "astf"))
+    sudo = "# Lets the TRex web interface switch the traffic engine mode, and nothing else.\n" \
+           "%s ALL=(root) NOPASSWD: %s\n" % (user, cmds)
+    write(SUDOERS_FILE + ".new", sudo, 0o440)
+    if run(["visudo", "-cf", SUDOERS_FILE + ".new"], check=False).returncode != 0:
+        os.remove(SUDOERS_FILE + ".new")
+        die("The generated sudoers rule did not validate.")
+    os.replace(SUDOERS_FILE + ".new", SUDOERS_FILE)
+    run(["systemctl", "stop", "trex-stl.service", "trex-astf.service"], check=False)
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "disable", "trex-stl.service", "trex-astf.service"], check=False)
+    run(["systemctl", "enable", "trex-web.service"], check=False)
+
+    if not os.path.exists(os.path.join(DATA_DIR, "config.json")):
+        step("Choosing the shared password for the web page")
+        env = dict(os.environ, TREX_WEB_DATA=DATA_DIR)
+        if sys.stdin.isatty() and not args.yes:
+            subprocess.run(["/usr/bin/python3", os.path.join(APP_DIR, "server.py"), "--set-password"], env=env)
+        else:
+            subprocess.run(["/usr/bin/python3", "-c", "import sys; sys.path.insert(0, %r); import server; server.load_conf()"
+                            % APP_DIR], env=env)
+            warn("No password was set, so it is 'trex'. Change it on the web page (Change password).")
+        run(["chown", "-R", "%s:%s" % (user, user), DATA_DIR])
+        for f in glob.glob(os.path.join(DATA_DIR, "*")):
+            os.chmod(f, 0o600)
+
+    run(["systemctl", "restart", "trex-web.service"])
+
+    step("Starting TRex to check that everything works (up to 2 minutes)")
+    ok = False
+    for _ in range(120):
+        time.sleep(1)
+        try:
+            with socket.create_connection(("127.0.0.1", 4501), timeout=1):
+                ok = True
+                break
+        except OSError:
+            pass
+        if run(["systemctl", "is-failed", "trex-stl.service"], check=False).stdout.strip() == "failed":
+            break
+    if not ok:
+        log = run(["journalctl", "-u", "trex-stl.service", "-n", "25", "--no-pager"], check=False).stdout
+        print(D + log + N)
+        hints = []
+        if "OFED" in log:
+            hints.append("TRex wants Mellanox OFED: re-run the installer (it adds --no-ofed-check for Mellanox ports).")
+        if "MTU" in log:
+            hints.append("The NIC refused the MTU: lower port_mtu in %s." % TREX_CFG)
+        if "umem" in log:
+            hints.append("Mellanox firmware is too old: update it (see README).")
+        if "huge" in log.lower():
+            hints.append("Not enough hugepages: reboot, or use --hugepages with a lower number.")
+        die("TRex did not start.%s\n       Full log: journalctl -u trex-stl" %
+            ("".join("\n       - " + h for h in hints)))
+
+    ips = [a.split("/")[0] for line in run(["ip", "-4", "-o", "addr"], check=False).stdout.splitlines()
+           for a in line.split()[3:4] if not a.startswith("127.")]
+    url_port = "" if args.web_port == 80 else ":%d" % args.web_port
+    print("\n%s%sDone.%s TRex is running and the web page is at:" % (B, G, N))
+    for ip in ips[:3]:
+        print("    http://%s%s" % (ip, url_port))
+    print("\n    Change ports later:  sudo ./install.sh            (asks again)")
+    print("    Uninstall:           sudo ./uninstall.sh")
+
+
+if __name__ == "__main__":
+    main()

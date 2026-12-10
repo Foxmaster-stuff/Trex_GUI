@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRex Traffic Tester</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2b5fd9"/><path d="M6 21h5l3-10 4 14 3-9h5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>TRex Traffic Tester</span><small id="hostName" class="host" title="Server running this test setup"></small>
+  </div>
+  <div id="engine" class="pill" title="Status of the traffic engine"><i></i><span>Connecting…</span></div>
+  <div class="menu">
+    <button class="ghost" id="btnHelp">How it works</button>
+    <button class="ghost" id="btnPw">Change password</button>
+    <button class="ghost" id="btnLogout">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ SETUP ============ -->
+  <section class="card setup">
+    <div class="card-head">
+      <div>
+        <h2>Your test setup</h2>
+        <p class="sub">TRex sends traffic out of one port, through the device you are testing, and counts what comes back on the other port.</p>
+      </div>
+      <button id="btnEditPorts" class="secondary">Change port settings</button>
+    </div>
+    <div id="links" class="links"></div>
+
+    <form id="portForm" class="portform" hidden>
+      <div id="pfPairs"></div>
+      <div class="actions">
+        <button type="submit" class="primary">Save port settings</button>
+        <button type="button" class="secondary" id="btnCancelPorts">Cancel</button>
+        <span class="formmsg" id="portMsg" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <!-- ============ TABS ============ -->
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tab-stl" aria-selected="true" data-tab="stl">
+      <b>Traffic blast</b><small>Maximum speed, packet loss and delay</small>
+    </button>
+    <button role="tab" id="tab-sweep" aria-selected="false" data-tab="sweep">
+      <b>Packet size sweep</b><small>Maximum speed for every packet size (RFC 2544)</small>
+    </button>
+    <button role="tab" id="tab-astf" aria-selected="false" data-tab="astf">
+      <b>Realistic traffic</b><small>Real web and business connections (TCP)</small>
+    </button>
+  </nav>
+
+  <p class="modenote" id="modeNote" hidden></p>
+
+  <!-- ============ STL ============ -->
+  <section class="panel" id="panel-stl" role="tabpanel">
+    <form class="card settings" id="stlForm">
+      <h2>1. Choose the test</h2>
+
+      <div class="field pairfield" hidden>
+        <label>Port pairs to use</label>
+        <div class="pairchips" data-form="stl"></div>
+        <p class="help">Each pair is one link through a device under test. Selected pairs send at the same time; the speed you set applies to every port.</p>
+      </div>
+
+      <div class="field">
+        <label>Direction</label>
+        <div class="seg" data-name="direction">
+          <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
+          <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
+          <button type="button" data-v="both" class="on">Both ways</button>
+        </div>
+        <p class="help">Which way the traffic flows through the device. "Both ways" sends from both ports at the same time.</p>
+      </div>
+
+      <div class="field">
+        <label>Packet size</label>
+        <div class="seg" data-name="frame_size">
+          <button type="button" data-v="64" class="on">64 B</button>
+          <button type="button" data-v="128">128 B</button>
+          <button type="button" data-v="512">512 B</button>
+          <button type="button" data-v="1518">1518 B</button>
+          <button type="button" data-v="9000">9000 B <small>jumbo</small></button>
+          <button type="button" data-v="9216">9216 B <small>jumbo</small></button>
+          <button type="button" data-v="mix">IMIX <small>mixed sizes</small></button>
+          <button type="button" data-v="custom">Other…</button>
+        </div>
+        <div class="row" id="customRow" hidden>
+          <input type="number" id="customSize" min="64" max="9216" value="256" aria-label="Custom packet size in bytes">
+          <span class="unit">bytes (64 – 9216)</span>
+        </div>
+        <div id="mixBox" class="mixbox" hidden>
+          <label for="mixPreset">Mix</label>
+          <select id="mixPreset">
+            <option value="imix">Standard IMIX – 64 / 594 / 1518 B</option>
+            <option value="jumbo">IMIX + jumbo – adds 9000 B</option>
+            <option value="small">Small-packet heavy – VoIP, ACKs</option>
+            <option value="custom">My own mix</option>
+          </select>
+          <p class="help" id="mixPresetHelp"></p>
+          <table class="mixtable">
+            <thead><tr><th>Packet size</th><th>Share of packets</th><th>Share of bytes</th><th></th></tr></thead>
+            <tbody id="mixRows"></tbody>
+          </table>
+          <div class="row mixfoot">
+            <button type="button" class="secondary small" id="mixAdd">+ Add a size</button>
+            <span id="mixSummary" class="help"></span>
+          </div>
+        </div>
+        <p class="help"><b>Small packets</b> (64 B) are the hardest work for a device: the most packets per second.
+          <b>Large packets</b> (1518 B) test raw bandwidth. <b>Jumbo frames</b> (9000 B and up) only pass if every
+          device on the path has jumbo frames enabled. <b>IMIX</b> sends several sizes at once, the way real network traffic looks.
+          To test real TCP connections instead, use the <i>Realistic traffic</i> tab.</p>
+      </div>
+
+      <div class="field">
+        <label for="rateValue">Speed <span class="muted">(per direction)</span></label>
+        <div class="row">
+          <input type="number" id="rateValue" value="10" min="0.001" step="any">
+          <select id="rateUnit">
+            <option value="percent">% of the line rate</option>
+            <option value="gbps">Gbit/s</option>
+            <option value="mpps">million packets/s</option>
+          </select>
+        </div>
+        <p class="help" id="rateHelp"></p>
+      </div>
+
+      <div class="field">
+        <label for="duration">How long</label>
+        <div class="row">
+          <input type="number" id="duration" value="30" min="1" max="86400">
+          <span class="unit">seconds</span>
+          <div class="chips">
+            <button type="button" data-d="10">10 s</button><button type="button" data-d="30">30 s</button><button type="button" data-d="60">1 min</button><button type="button" data-d="300">5 min</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="adv">
+        <summary>More options</summary>
+        <div class="field">
+          <label for="flows">Number of flows</label>
+          <input type="number" id="flows" value="100" min="1" max="60000">
+          <p class="help">Each flow uses a different UDP source port. Devices spread flows over their CPU cores, so more flows usually give a fairer result. Use 1 to test a single connection.</p>
+        </div>
+        <div class="field check">
+          <label><input type="checkbox" id="latency" checked> Measure delay (latency)</label>
+          <p class="help">Adds 1000 small timestamped packets per second to measure how long packets take through the device.</p>
+        </div>
+      </details>
+
+      <div class="go">
+        <button type="submit" class="primary big" id="stlStart">▶ Start test</button>
+        <button type="button" class="danger big" id="stlStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="stlMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Watch the results</h2>
+      <div class="progress" id="stlProg" hidden><div></div><span></span></div>
+      <div class="tiles">
+        <div class="tile"><small>Sent</small><b id="stlSent">–</b><em>Gbit/s, total</em></div>
+        <div class="tile"><small>Received</small><b id="stlRecv">–</b><em>Gbit/s, total</em></div>
+        <div class="tile"><small>Lost packets</small><b id="stlLoss">–</b><em id="stlLossSub">since start</em></div>
+        <div class="tile"><small>Delay</small><b id="stlLat">–</b><em>average, µs</em></div>
+      </div>
+      <div class="chart"><canvas id="stlChart" aria-label="Throughput over time"></canvas></div>
+      <div class="legend" id="stlLegend"></div>
+      <div id="stlResult" class="result" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============ SWEEP ============ -->
+  <section class="panel" id="panel-sweep" role="tabpanel" hidden>
+    <form class="card settings" id="sweepForm">
+      <h2>1. Choose the test</h2>
+      <p class="sub">Tests one packet size after the other and finds how fast the device can forward each one.
+        This is the classic data-sheet test (RFC 2544 "throughput").</p>
+
+      <div class="field pairfield" hidden>
+        <label>Port pairs to use</label>
+        <div class="pairchips" data-form="sweep"></div>
+        <p class="help">Each pair is one link through a device under test. Selected pairs send at the same time; the speed applies to every port.</p>
+      </div>
+
+      <div class="field">
+        <label>Direction</label>
+        <div class="seg" data-name="sdirection">
+          <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
+          <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
+          <button type="button" data-v="both" class="on">Both ways</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Packet sizes to test</label>
+        <div class="sizechips" id="sweepSizes"></div>
+        <div class="row" style="margin-top:8px">
+          <input type="number" id="sweepAddSize" min="64" max="9216" placeholder="e.g. 4096" aria-label="Add a packet size in bytes">
+          <button type="button" class="secondary small" id="sweepAddBtn">+ Add size</button>
+        </div>
+        <p class="help">The standard RFC 2544 sizes are 64 to 1518 B. Add the jumbo sizes only if the device has jumbo frames enabled.</p>
+      </div>
+
+      <div class="field">
+        <label>How to test each size</label>
+        <div class="cards" data-name="method">
+          <button type="button" data-v="search" class="on"><b>Find the maximum speed</b><small>Tries different speeds and finds the highest one without packet loss</small></button>
+          <button type="button" data-v="fixed"><b>Same speed for all sizes</b><small>One step per size at the speed you choose</small></button>
+        </div>
+      </div>
+
+      <div class="field" id="fixedRateField" hidden>
+        <label for="sweepRate">Speed <span class="muted">(per direction)</span></label>
+        <div class="row"><input type="number" id="sweepRate" value="100" min="0.1" max="100" step="any"><span class="unit">% of the line</span></div>
+      </div>
+
+      <div class="field searchonly">
+        <label for="sweepTol">Allowed packet loss</label>
+        <div class="row"><input type="number" id="sweepTol" value="0" min="0" max="10" step="any"><span class="unit">%</span></div>
+        <p class="help">0 % is the strict RFC 2544 rule: a speed only passes if not a single packet is lost.</p>
+      </div>
+
+      <div class="field">
+        <label for="sweepTrial">Each step lasts</label>
+        <div class="row">
+          <input type="number" id="sweepTrial" value="10" min="2" max="600">
+          <span class="unit">seconds</span>
+          <div class="chips"><button type="button" data-t="5">5 s</button><button type="button" data-t="10">10 s</button><button type="button" data-t="30">30 s</button><button type="button" data-t="60">60 s</button></div>
+        </div>
+        <p class="help">Longer steps give more trustworthy results. RFC 2544 uses 60 seconds; 10 seconds is fine for a quick check.</p>
+      </div>
+
+      <details class="adv">
+        <summary>More options</summary>
+        <div class="field searchonly">
+          <label for="sweepPrec">Accuracy</label>
+          <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
+          <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>
+        </div>
+        <div class="field">
+          <label for="sweepFlows">Number of flows</label>
+          <input type="number" id="sweepFlows" value="100" min="1" max="60000">
+        </div>
+        <div class="field check">
+          <label><input type="checkbox" id="sweepLatency" checked> Measure delay (latency)</label>
+        </div>
+      </details>
+
+      <p class="estimate" id="sweepEstimate"></p>
+      <div class="go">
+        <button type="submit" class="primary big" id="sweepStart">▶ Start sweep</button>
+        <button type="button" class="danger big" id="sweepStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="sweepMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Watch the results</h2>
+      <div class="progress" id="sweepProg" hidden><div></div><span></span></div>
+      <div class="tiles">
+        <div class="tile"><small>Now testing</small><b id="swSize">–</b><em>packet size</em></div>
+        <div class="tile"><small>At speed</small><b id="swRate">–</b><em id="swStep">% of the line</em></div>
+        <div class="tile"><small>Sent</small><b id="swSent">–</b><em>Gbit/s, total</em></div>
+        <div class="tile"><small>Received</small><b id="swRecv">–</b><em>Gbit/s, total</em></div>
+      </div>
+      <div class="chart"><canvas id="sweepChart" aria-label="Maximum speed per packet size"></canvas></div>
+      <div class="legend" id="sweepLegend"></div>
+      <div id="sweepResult" class="result" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============ ASTF ============ -->
+  <section class="panel" id="panel-astf" role="tabpanel" hidden>
+    <form class="card settings" id="astfForm">
+      <h2>1. Choose the test</h2>
+      <p class="sub" id="astfIntro">Port 0 acts as <b>clients</b> (like users' PCs) and port 1 as <b>servers</b>. Every connection does a real TCP handshake, transfers data and closes, so the device has to track each one, just like real users.</p>
+
+      <div class="field pairfield" hidden>
+        <label>Port pairs to use</label>
+        <div class="pairchips" data-form="astf"></div>
+        <p class="help">Each pair is one link through a device under test. Selected pairs send at the same time: the first port of every pair acts as clients, the second as servers.</p>
+      </div>
+
+      <div class="field">
+        <label>Type of traffic</label>
+        <div class="cards" data-name="profile">
+          <button type="button" data-v="http" class="on"><b>Web browsing</b><small>HTTP page downloads</small></button>
+          <button type="button" data-v="mix"><b>Enterprise mix</b><small>HTTP, HTTPS, e-mail, Exchange, Oracle, Citrix</small></button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="cps">New connections per second <span class="muted" id="cpsTotal"></span></label>
+        <div class="row">
+          <input type="number" id="cps" value="1000" min="1" max="5000000">
+          <div class="chips">
+            <button type="button" data-c="100">100</button><button type="button" data-c="1000">1 000</button><button type="button" data-c="10000">10 000</button><button type="button" data-c="100000">100 000</button>
+          </div>
+        </div>
+        <p class="help">How many new user connections start every second. Higher numbers stress the device's connection table and firewall rules.</p>
+      </div>
+
+      <div class="field">
+        <label for="aDuration">How long</label>
+        <div class="row">
+          <input type="number" id="aDuration" value="60" min="5" max="86400">
+          <span class="unit">seconds</span>
+          <div class="chips">
+            <button type="button" data-d="30">30 s</button><button type="button" data-d="60">1 min</button><button type="button" data-d="300">5 min</button><button type="button" data-d="900">15 min</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="adv">
+        <summary>Client and server addresses</summary>
+        <div class="field">
+          <label for="crange">Client addresses (port 0 side)</label>
+          <input type="text" id="crange" value="16.0.0.1-16.0.0.255">
+        </div>
+        <div class="field">
+          <label for="srange">Server addresses (port 1 side)</label>
+          <input type="text" id="srange" value="48.0.0.1-48.0.255.255">
+        </div>
+        <p class="help" id="rangeHelp"></p>
+        <p class="help">With a <b>router or firewall</b> (Layer 3), the device needs routes for these ranges: each client range via the IP of its pair's first TRex port, each server range via the second port's IP. With a <b>switch</b> (Layer 2), any ranges work.</p>
+      </details>
+
+      <div class="go">
+        <button type="submit" class="primary big" id="astfStart">▶ Start test</button>
+        <button type="button" class="danger big" id="astfStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="astfMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Watch the results</h2>
+      <div class="progress" id="astfProg" hidden><div></div><span></span></div>
+      <div class="tiles">
+        <div class="tile"><small>Connections / s</small><b id="aCps">–</b><em>new, right now</em></div>
+        <div class="tile"><small>Open connections</small><b id="aFlows">–</b><em>right now</em></div>
+        <div class="tile"><small>Throughput</small><b id="aTput">–</b><em>Gbit/s, both ways</em></div>
+        <div class="tile"><small>Failed connections</small><b id="aDrops">–</b><em>since start</em></div>
+      </div>
+      <div class="chart"><canvas id="astfChart" aria-label="Throughput over time"></canvas></div>
+      <div class="legend" id="astfLegend"></div>
+      <div id="astfResult" class="result" hidden></div>
+    </div>
+  </section>
+</main>
+
+<!-- dialogs -->
+<dialog id="dlgPw">
+  <form method="dialog" id="pwForm">
+    <h2>Change the shared password</h2>
+    <p class="sub">Everyone who uses this page uses the same password. Changing it signs everyone else out.</p>
+    <label>Current password <input type="password" id="pwCur" autocomplete="current-password" required></label>
+    <label>New password <input type="password" id="pwNew" autocomplete="new-password" minlength="4" required></label>
+    <p class="formmsg" id="pwMsg" role="alert"></p>
+    <div class="actions"><button class="primary" value="ok">Change password</button><button class="secondary" value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgHelp">
+  <form method="dialog">
+    <h2>How it works</h2>
+    <ol class="howto">
+      <li><b>Cable it up.</b> Connect TRex port 0 and port 1 to the device you want to test. The two dots in "Your test setup" turn green when the cables work.</li>
+      <li><b>Tell TRex what the device is.</b> Click <i>Change port settings</i>.
+        <ul><li><b>Switch or bridge (Layer 2):</b> nothing else to fill in.</li>
+            <li><b>Router or firewall (Layer 3):</b> give each TRex port an IP address on the device's network, and the device's own IP on that cable as the gateway.</li></ul></li>
+      <li><b>Pick a test.</b>
+        <ul><li><b>Traffic blast</b> sends as many packets as you ask for and checks how many come back. Use it to find the device's maximum speed, and to see packet loss and delay.</li>
+            <li><b>Packet size sweep</b> tests one packet size after the other (64 B up to jumbo) and finds the highest speed without loss for each, like the numbers on a data sheet (RFC 2544).</li>
+            <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking.</li></ul></li>
+      <li><b>Press Start</b> and watch the graph. A summary with a clear pass/fail line appears when the test ends.</li>
+    </ol>
+    <p class="sub"><b>Tip:</b> the <i>Packet size sweep</i> finds the maximum speed for you. In <i>Traffic blast</i>, start at 10 % and raise the speed until packets start getting lost.</p>
+    <p class="sub">Only one test can run at a time. Everyone who opens this page sees the same running test.</p>
+    <div class="actions"><button class="primary" value="ok">Got it</button></div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
