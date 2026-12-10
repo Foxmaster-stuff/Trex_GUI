@@ -5,6 +5,8 @@ A simple web page for running network tests with [Cisco TRex](https://trex-tgn.c
 - **Traffic blast**: send packets of any size (64 B to 9216 B jumbo) or a packet mix (IMIX) at a chosen speed. Shows throughput, packet loss and delay.
 - **Packet size sweep**: finds the highest speed without packet loss for each packet size (RFC 2544 throughput).
 - **Realistic traffic**: real TCP connections (web browsing or an enterprise mix) between simulated clients and servers.
+- **Test suites**: several tests in a row with one pass/fail verdict. *Quick health check* (about 2 min), *Switch line-rate test*, and *Firewall / router acceptance*, which can check against the throughput and connections per second from the device's datasheet.
+- **Saved results**: every test is saved with the device name you enter on the page. Open a printable report (print it or save it as PDF), add notes, download the raw data, or compare two runs side by side (for example before and after a firmware update). Results are kept in `/opt/trex-web/data/results/` (the newest 1000).
 
 TRex uses network ports in **pairs**: port 0 + 1, port 2 + 3, and so on. Each pair is one link: both ports are cabled to a device under test. With several pairs you pick on the page which pairs take part in a test; they send at the same time and the results are shown per direction plus a total. The page has a shared password.
 

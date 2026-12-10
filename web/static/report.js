@@ -1,0 +1,289 @@
+'use strict';
+// Printable report for one saved result (?id=...) or a comparison of two (?ids=a,b).
+const $ = (q, el = document) => el.querySelector(q);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const int = (n) => Math.round(n || 0).toLocaleString('en-US');
+const num = (n, d = 2) => (n == null || isNaN(n) ? '–' : (+n).toLocaleString('en-US', {maximumFractionDigits: d, minimumFractionDigits: 0}));
+const g = (bps) => num((bps || 0) / 1e9, 3);
+const pct = (x) => (x == null ? '–' : x === 0 ? '0 %' : x < 0.001 ? (+x).toExponential(1) + ' %' : num(x, 4) + ' %');
+const us = (x) => (x == null ? '–' : num(x, 1) + ' µs');
+const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+function secs(s) {
+  s = Math.round(s || 0);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+}
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
+  error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
+const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
+const dirName = (d) => ({'0to1': 'ab', '1to0': 'ba'}[d] || d);
+function dirText(p) {
+  const d = dirName(p.direction), pairs = p.pairs || [0];
+  if (d === 'both') return 'Both ways' + (pairs.length > 1 ? ` on ${pairs.length} port pairs` : '');
+  return pairs.map((k) => d === 'ab' ? `port ${2 * k} → ${2 * k + 1}` : `port ${2 * k + 1} → ${2 * k}`).join(', ');
+}
+const pairsText = (p) => (p.pairs || [0]).map((k) => `pair ${k + 1} (ports ${2 * k} ↔ ${2 * k + 1})`).join(', ');
+
+async function get(path) {
+  const r = await fetch(path);
+  if (r.status === 401) { location.href = '/'; throw new Error('Please sign in'); }
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Server error');
+  return j;
+}
+
+// ------------------------------------------------------------------ SVG charts
+function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
+function lineChart(series, unit) {
+  const W = 900, H = 240, L = 54, R = 12, T = 10, B = 30;
+  const xs = series.flatMap((s) => s.pts.map((p) => p[0])), ys = series.flatMap((s) => s.pts.map((p) => p[1]));
+  if (!xs.length) return '<p class="note">No live samples were recorded.</p>';
+  const xmax = Math.max(1, ...xs), ymax = niceMax(Math.max(...ys, 0) * 1.08);
+  const X = (x) => L + (W - L - R) * x / xmax, Y = (y) => T + (H - T - B) * (1 - y / ymax);
+  let o = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
+  for (let i = 0; i <= 4; i++) {
+    const y = ymax * i / 4;
+    o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 2)}</text>`;
+  }
+  for (let i = 0; i <= 5; i++) { const x = xmax * i / 5; o += `<text x="${X(x)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${secs(x)}</text>`; }
+  o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">${esc(unit)}</text>`;
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    o += `<polyline fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? 'stroke-dasharray="6 4"' : ''} points="${s.pts.map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}"/>`;
+  }
+  return o + '</svg>' + `<div class="legend">${series.map((s) => `<span><i class="${s.dash ? 'd' : ''}" style="border-color:${s.color}"></i>${esc(s.label)}</span>`).join('')}</div>`;
+}
+function barChart(rows) {
+  const W = 900, H = 240, L = 54, R = 12, T = 10, B = 30;
+  if (!rows.length) return '';
+  const ymax = niceMax(Math.max(...rows.map((r) => Math.max(r.line_gbps || 0, ((r.best || {}).gbps || 0) / 1e9))) * 1.05);
+  const bw = (W - L - R) / rows.length, Y = (y) => T + (H - T - B) * (1 - y / ymax);
+  let o = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
+  for (let i = 0; i <= 4; i++) { const y = ymax * i / 4; o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 1)}</text>`; }
+  rows.forEach((r, i) => {
+    const x = L + i * bw + bw * 0.18, w = bw * 0.64, got = ((r.best || {}).gbps || 0) / 1e9;
+    const full = r.status === 'pass' && r.best && r.best.rate >= 99.5;
+    o += `<rect x="${x}" y="${Y(r.line_gbps)}" width="${w}" height="${Y(0) - Y(r.line_gbps)}" fill="#e3e7ee"/>`;
+    o += `<rect x="${x}" y="${Y(got)}" width="${w}" height="${Y(0) - Y(got)}" fill="${full ? '#1f8a46' : '#2b5fd9'}"/>`;
+    o += `<text x="${x + w / 2}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${r.size} B</text>`;
+    o += `<text x="${x + w / 2}" y="${Y(got) - 4}" font-size="10.5" text-anchor="middle" fill="#1d2433">${num(got, 2)}</text>`;
+  });
+  o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">Gbit/s</text>`;
+  return o + '</svg><div class="legend"><span><i style="border-color:#2b5fd9"></i>Highest speed without loss</span><span><i style="border-color:#1f8a46"></i>Full line rate</span><span><i style="border-color:#e3e7ee"></i>Most the line can carry</span></div>';
+}
+
+// ------------------------------------------------------------------ sections per test type
+function txPorts(p) { const d = dirName(p.direction); return (p.pairs || [0]).flatMap((k) => d === 'ab' ? [2 * k] : d === 'ba' ? [2 * k + 1] : [2 * k, 2 * k + 1]); }
+function settings(kind, p) {
+  const rows = [];
+  if (kind === 'stl') {
+    const size = p.frame_size === 'imix' ? `IMIX (average ${num(p.avg_size, 0)} B)` : p.frame_size === 'mix' ? `Custom mix (average ${num(p.avg_size, 0)} B)` : `${p.frame_size} B`;
+    rows.push(['Packet size', size]);
+    if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
+    rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
+    rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+  } else if (kind === 'sweep') {
+    rows.push(['Packet sizes', (p.sizes || []).map((s) => s + ' B').join(', ')]);
+    rows.push(['Method', p.method === 'fixed' ? `Fixed speed: ${p.rate} % of the line for every size` : `Search for the highest speed without loss (accuracy ${p.precision} % of the line)`]);
+    rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None (RFC 2544)'], ['Each step', secs(p.trial)], ['Direction', dirText(p)], ['Flows', int(p.flows)]);
+  } else if (kind === 'astf') {
+    rows.push(['Traffic type', p.profile_name], ['New connections per second', int(p.cps) + ((p.pairs || []).length > 1 ? ' (total)' : '')], ['Duration', secs(p.duration)]);
+    (p.per_pair || [{pair: 0, clients: p.client_range, servers: p.server_range}]).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
+  } else if (kind === 'suite') {
+    rows.push(['Suite', p.suite_name], ['Direction', dirText(p)]);
+    if (p.expect_gbps) rows.push(['Expected throughput (datasheet)', p.expect_gbps + ' Gbit/s']);
+    if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
+    rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
+  }
+  if ((p.pairs || []).length) rows.push(['Port pairs', pairsText(p)]);
+  return `<table class="kv"><tbody>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function stlSection(p, r, samples) {
+  const ds = r.directions || [];
+  const hasLat = ds.some((d) => d.latency);
+  const tot = ds.reduce((a, d) => ({sent: a.sent + d.sent, received: a.received + d.received, lost: a.lost + d.lost, tx: a.tx + d.avg_tx_bps, rx: a.rx + d.avg_rx_bps}), {sent: 0, received: 0, lost: 0, tx: 0, rx: 0});
+  let o = `<table><thead><tr><th>Direction</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Lost</th><th class="n">Gbit/s sent / received</th>
+    ${hasLat ? '<th class="n">Delay min / avg / max</th><th class="n">Jitter</th>' : ''}</tr></thead><tbody>
+    ${ds.map((d) => `<tr><td>Port ${d.from} → ${d.to}</td><td class="n">${int(d.sent)}</td><td class="n">${int(d.received)}</td><td class="n">${int(d.lost)} (${pct(d.loss_pct)})</td>
+      <td class="n">${g(d.avg_tx_bps)} / ${g(d.avg_rx_bps)}</td>${hasLat ? `<td class="n">${d.latency ? `${us(d.latency.min)} / ${us(d.latency.avg)} / ${us(d.latency.max)}` : '–'}</td><td class="n">${d.latency ? us(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
+    ${ds.length > 1 ? `<tr class="tot"><td>Total</td><td class="n">${int(tot.sent)}</td><td class="n">${int(tot.received)}</td><td class="n">${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</td><td class="n">${g(tot.tx)} / ${g(tot.rx)}</td>${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
+    </tbody></table>`;
+  if (samples && samples.length) {
+    const tx = txPorts(p), rx = tx.map((x) => x ^ 1);
+    o += lineChart([{color: '#2b5fd9', label: 'Sent', pts: samples.map((s) => [s.t, tx.reduce((a, q) => a + (s['tx' + q] || 0), 0) / 1e9])},
+      {color: '#2b5fd9', dash: true, label: 'Received', pts: samples.map((s) => [s.t, rx.reduce((a, q) => a + (s['rx' + q] || 0), 0) / 1e9])}], 'Gbit/s');
+    if (samples.some((s) => tx.some((q) => s['lat' + q] != null))) {
+      o += lineChart(tx.map((q, i) => ({color: ['#e07b00', '#7b4bd6', '#1f8a46', '#c62828'][i % 4], label: `Average delay, port ${q} → ${q ^ 1}`,
+        pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
+    }
+  }
+  return o;
+}
+
+function sweepSection(p, r) {
+  const rows = r.rows || [];
+  const fixed = p.method === 'fixed';
+  const label = (x) => ({pass: fixed ? 'No loss' : x.best && x.best.rate >= 99.5 ? 'Full line rate' : 'Limit found', loss: 'Loss', blocked: 'Nothing got through', stopped: 'Stopped', running: 'Not finished'}[x.status] || x.status);
+  const hasLat = rows.some((x) => x.best && x.best.lat_avg != null);
+  return barChart(rows) + `<table><thead><tr><th>Packet size</th><th class="n">${fixed ? 'Speed' : 'Highest speed without loss'}</th><th class="n">Gbit/s</th><th class="n">Million packets/s</th>
+    <th class="n">Line rate Gbit/s</th>${hasLat ? '<th class="n">Delay avg / max</th>' : ''}<th>Result</th></tr></thead><tbody>
+    ${rows.map((x) => { const b = x.best || {}; return `<tr><td>${x.size} B</td><td class="n">${x.best ? num(b.rate, 2) + ' %' : '–'}</td><td class="n">${x.best ? g(b.gbps) : '–'}</td>
+      <td class="n">${x.best ? num(b.mpps, 3) : '–'}</td><td class="n">${num(x.line_gbps, 2)}</td>${hasLat ? `<td class="n">${x.best && b.lat_avg != null ? `${us(b.lat_avg)} / ${us(b.lat_max)}` : '–'}</td>` : ''}
+      <td>${esc(label(x))}${x.trials ? `<br><span class="note">${x.trials.length} step${x.trials.length === 1 ? '' : 's'}</span>` : ''}</td></tr>`; }).join('')}
+    </tbody></table><p class="note">Gbit/s and packets/s are totals over all sending ports. Line rate counts the 20 bytes of preamble and gap per packet that the cable carries but the device never sees.</p>`;
+}
+
+function astfSection(p, r, samples) {
+  let o = `<table class="kv"><tbody>
+    <tr><th>Connections started</th><td>${int(r.attempted)}</td></tr>
+    <tr><th>Connections completed</th><td>${int(r.completed)} (${r.attempted ? num(100 * r.completed / r.attempted, 3) : 0} %)</td></tr>
+    <tr><th>Connections failed or dropped</th><td>${int(r.dropped)}</td></tr>
+    <tr><th>New connections per second, reached / asked</th><td>${int(r.avg_cps)} / ${int(p.cps)}</td></tr>
+    <tr><th>Most open connections at once</th><td>${int(r.peak_flows)}</td></tr>
+    <tr><th>Throughput clients → servers / back</th><td>${g(r.avg_up_bps)} / ${g(r.avg_down_bps)} Gbit/s</td></tr>
+    <tr><th>Resent TCP packets / TCP timeouts</th><td>${int(r.retransmits)} / ${int(r.timeouts)}</td></tr></tbody></table>`;
+  if ((r.per_pair || []).length > 1) o += `<table><thead><tr><th>Port pair</th><th class="n">Clients → servers</th><th class="n">Servers → clients</th></tr></thead><tbody>
+    ${r.per_pair.map((x) => `<tr><td>Pair ${x.pair + 1} (ports ${2 * x.pair} ↔ ${2 * x.pair + 1})</td><td class="n">${g(x.up_bps)} Gbit/s</td><td class="n">${g(x.down_bps)} Gbit/s</td></tr>`).join('')}</tbody></table>`;
+  if ((r.errors || []).length) o += `<h3>Problems reported by TRex</h3><table><tbody>${r.errors.map((e) => `<tr><td>${esc(e.name)} (${esc(e.side)})</td><td class="n">${int(e.count)}</td></tr>`).join('')}</tbody></table>`;
+  if (samples && samples.length) {
+    const cl = (p.pairs || [0]).map((k) => 2 * k), sv = cl.map((x) => x + 1);
+    o += lineChart([{color: '#2b5fd9', label: 'New connections per second', pts: samples.map((s) => [s.t, s.cps || 0])}], 'conn/s');
+    o += lineChart([{color: '#2b5fd9', label: 'Clients → servers', pts: samples.map((s) => [s.t, cl.reduce((a, q) => a + (s['tx' + q] || 0), 0) / 1e9])},
+      {color: '#e07b00', label: 'Servers → clients', pts: samples.map((s) => [s.t, sv.reduce((a, q) => a + (s['tx' + q] || 0), 0) / 1e9])}], 'Gbit/s');
+  }
+  return o;
+}
+
+function resultSection(kind, p, r, samples, error) {
+  if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
+  if (!r) return '<p class="note">No result was recorded.</p>';
+  return kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples) : '';
+}
+
+function portsSection(rec) {
+  const ps = rec.ports || [];
+  if (!ps.length) return '';
+  return `<table><thead><tr><th>TRex port</th><th>Card</th><th>PCI / Linux name</th><th>Link</th><th>Device type</th><th>Addresses</th></tr></thead><tbody>
+    ${ps.map((x) => { const h = x.hw || {}, c = x.cfg || {}; return `<tr><td>Port ${x.port}</td><td>${esc(h.model || '')}${h.firmware ? `<br><span class="note">firmware ${esc(h.firmware)}</span>` : ''}</td>
+      <td>${esc(h.pci || '')}${h.linux_name ? ` / ${esc(h.linux_name)}` : ''}</td><td>${x.speed ? x.speed + ' Gbit/s' : 'down'}</td>
+      <td>${c.mode === 'L3' ? 'Router / firewall (L3)' : 'Switch / bridge (L2)'}</td>
+      <td>${esc(c.ip)}${c.mode === 'L3' ? ` via ${esc(c.gw)}` : c.dst_mac ? ` → ${esc(c.dst_mac)}` : ''}</td></tr>`; }).join('')}</tbody></table>`;
+}
+
+function metricsTable(m) {
+  if (!m || !m.length) return '';
+  return `<table><thead><tr><th>Key number</th><th class="n">Value</th></tr></thead><tbody>
+    ${m.map(([l, v, u]) => `<tr><td>${esc(l)}</td><td class="n">${esc(num(v, 4))} ${esc(u)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+// ------------------------------------------------------------------ one result
+function header(title, rec, sub) {
+  return `<header class="rh"><div><div class="brand">TRex Traffic Tester · test report</div><h1>${esc(title)}</h1>${sub || ''}</div>
+    <div class="meta">${rec ? `${esc(when(rec.started))}<br>Duration ${esc(secs((rec.ended || rec.started) - rec.started))}<br>Tester: ${esc(rec.host || '')}<br>Report ${esc(rec.id)}` : ''}</div></header>`;
+}
+function verdictBox(s) {
+  const [ic, word] = ST[s.status] || ['?', s.status];
+  return `<div class="verdict ${esc(s.status)}"><span class="ic">${ic}</span><div><b>${esc(word)}</b>${esc(s.headline || '')}</div></div>`;
+}
+
+async function showOne(id) {
+  const rec = await get('/api/results/' + encodeURIComponent(id));
+  document.title = `${rec.device ? rec.device + ' – ' : ''}${KIND[rec.kind] || rec.kind} – ${when(rec.started)}`;
+  $('#dlJson').hidden = false; $('#dlJson').href = `/api/results/${encodeURIComponent(id)}?download=1`;
+  const p = rec.params || {}, r = rec.result || {};
+  let o = header(KIND[rec.kind] || rec.kind, rec,
+    `<div class="dev">Device tested: <input id="dev" value="${esc(rec.device || '')}" placeholder="(click to add the device name)" maxlength="200"></div>`);
+  o += verdictBox(rec.summary || {status: 'info'});
+  o += `<h2>What was tested</h2><p>${esc(rec.title || '')}</p>${settings(rec.kind, p)}`;
+  if (rec.stopped_by_user) o += '<p class="note">The test was stopped by hand before it finished.</p>';
+  o += `<h2>Test setup</h2>${portsSection(rec)}`;
+  if (rec.kind === 'suite') {
+    const steps = r.steps || [];
+    o += `<h2>Steps</h2><table><thead><tr><th>#</th><th>Step</th><th>Result</th><th>Summary</th></tr></thead><tbody>
+      ${steps.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.name)}</td><td>${badge(s.status)}</td><td>${esc((s.summary || {}).headline || s.error || '')}</td></tr>`).join('')}</tbody></table>`;
+    steps.forEach((s, i) => {
+      if (['skipped', 'waiting'].includes(s.status)) return;
+      o += `<div class="step"><h2>Step ${i + 1}: ${esc(s.name)} ${badge(s.status)}</h2>${settings(s.kind, s.params || {})}
+        ${resultSection(s.kind, s.params || {}, s.result, s.samples, s.error)}</div>`;
+    });
+  } else {
+    o += `<h2>Results</h2>${resultSection(rec.kind, p, r, rec.samples, rec.error)}`;
+  }
+  o += `<h2>Key numbers</h2>${metricsTable((rec.summary || {}).metrics) || '<p class="note">None.</p>'}`;
+  o += `<h2>Notes <span class="savestate noprint" id="saveState"></span></h2>
+    <textarea id="notes" placeholder="Add notes for this test: device configuration, cabling, what changed since the last test…">${esc(rec.notes || '')}</textarea>
+    <div class="notesprint" id="notesPrint">${esc(rec.notes || '–')}</div>`;
+  o += `<footer><span>TRex Traffic Tester on ${esc(rec.host || '')}</span><span>${esc(rec.id)}</span></footer>`;
+  $('#page').innerHTML = o;
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer); $('#saveState').textContent = 'Saving…';
+    timer = setTimeout(async () => {
+      try {
+        const r2 = await fetch('/api/results/' + encodeURIComponent(id), {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({device: $('#dev').value.trim(), notes: $('#notes').value})});
+        if (!r2.ok) throw new Error((await r2.json()).error);
+        $('#saveState').textContent = '✓ Saved';
+      } catch (x) { $('#saveState').textContent = 'Could not save: ' + x.message; }
+    }, 600);
+    $('#notesPrint').textContent = $('#notes').value || '–';
+  };
+  $('#notes').addEventListener('input', save);
+  $('#dev').addEventListener('input', save);
+}
+
+// ------------------------------------------------------------------ comparison of two
+async function showCompare(ids) {
+  const recs = await Promise.all(ids.map((id) => get('/api/results/' + encodeURIComponent(id))));
+  recs.sort((a, b) => a.started - b.started);                  // A = older, B = newer
+  const [A, B] = recs;
+  document.title = `Comparison – ${A.device || A.id} vs ${B.device || B.id}`;
+  let o = header('Comparison of two tests', null, `<p class="note">A is the older test, B the newer one. The change column shows how B differs from A.</p>`);
+  const col = (r) => `<td>${esc(r.device || '–')}</td>`;
+  o += `<table class="kv"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>
+    <tr><th>Device</th>${col(A)}${col(B)}</tr>
+    <tr><th>When</th><td>${esc(when(A.started))}</td><td>${esc(when(B.started))}</td></tr>
+    <tr><th>Test</th><td>${esc(A.title)}</td><td>${esc(B.title)}</td></tr>
+    <tr><th>Result</th><td>${badge(A.summary.status)} ${esc(A.summary.headline)}</td><td>${badge(B.summary.status)} ${esc(B.summary.headline)}</td></tr>
+    <tr><th>Report</th><td><a href="/report?id=${encodeURIComponent(A.id)}">${esc(A.id)}</a></td><td><a href="/report?id=${encodeURIComponent(B.id)}">${esc(B.id)}</a></td></tr>
+    </tbody></table>`;
+  if (A.kind !== B.kind) o += `<p class="note">These are different kinds of tests (${esc(KIND[A.kind])} and ${esc(KIND[B.kind])}), so only numbers with the same name are lined up.</p>`;
+  const ma = new Map((A.summary.metrics || []).map((m) => [m[0], m])), mb = new Map((B.summary.metrics || []).map((m) => [m[0], m]));
+  const labels = [...new Set([...ma.keys(), ...mb.keys()])];
+  o += `<h2>Key numbers</h2><table><thead><tr><th>Number</th><th class="n">A</th><th class="n">B</th><th class="n">Change</th></tr></thead><tbody>
+    ${labels.map((l) => {
+      const a = ma.get(l), b = mb.get(l), unit = (a || b)[2], better = (a || b)[3];
+      let ch = '<span class="same">–</span>';
+      if (a && b) {
+        const d = b[1] - a[1];
+        if (Math.abs(d) < 1e-9) ch = '<span class="same">same</span>';
+        else {
+          const rel = a[1] ? ` (${d > 0 ? '+' : ''}${num(100 * d / Math.abs(a[1]), 1)} %)` : '';
+          const good = better === 'higher' ? d > 0 : d < 0;
+          ch = `<span class="${good ? 'better' : 'worse'}">${d > 0 ? '+' : ''}${num(d, 4)}${rel} ${good ? '▲ better' : '▼ worse'}</span>`;
+        }
+      }
+      return `<tr><td>${esc(l)}</td><td class="n">${a ? esc(num(a[1], 4)) + ' ' + esc(unit) : '–'}</td><td class="n">${b ? esc(num(b[1], 4)) + ' ' + esc(unit) : '–'}</td><td class="n">${ch}</td></tr>`;
+    }).join('')}</tbody></table>`;
+  if (A.kind === 'sweep' && B.kind === 'sweep') {
+    o += `<h2>Packet size sweep, A</h2>${barChart((A.result || {}).rows || [])}<h2>Packet size sweep, B</h2>${barChart((B.result || {}).rows || [])}`;
+  }
+  o += `<footer><span>TRex Traffic Tester</span><span>${esc(A.id)} vs ${esc(B.id)}</span></footer>`;
+  $('#page').innerHTML = o;
+}
+
+$('#btnPrint').onclick = () => window.print();
+(async () => {
+  const q = new URLSearchParams(location.search);
+  try {
+    if (q.get('ids')) {
+      const ids = q.get('ids').split(',').filter(Boolean);
+      if (ids.length !== 2) throw new Error('Pick exactly two results to compare');
+      await showCompare(ids);
+    } else if (q.get('id')) await showOne(q.get('id'));
+    else throw new Error('No result chosen. Open a report from "Saved results".');
+  } catch (x) { $('#page').innerHTML = `<p class="err">${esc(x.message)}</p>`; }
+})();

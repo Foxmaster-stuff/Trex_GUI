@@ -4,7 +4,8 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
-const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs
+const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
+const PANELS = ['stl', 'sweep', 'astf', 'suite', 'results'];
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -17,7 +18,7 @@ let S = null;                 // last status from server
 let tab = null;               // 'stl' | 'astf'
 let samples = [];             // samples of the current/last test
 let since = 0;                // next sample index to ask for
-let testId = null;            // started timestamp of the test the samples belong to
+let testId = null;            // test + suite step the samples belong to
 let editingPorts = false;
 
 // ------------------------------------------------------------------ formatting
@@ -41,7 +42,7 @@ async function api(path, body) {
 // ------------------------------------------------------------------ port pairs
 const npairs = () => (S && S.pairs) || 1;
 const allPairs = () => [...Array(npairs()).keys()];
-const pairSel = {stl: null, sweep: null, astf: null};          // null = all pairs
+const pairSel = {stl: null, sweep: null, astf: null, suite: null};          // null = all pairs
 const selectedPairs = (form) => (pairSel[form] || allPairs()).filter((k) => k < npairs());
 const pairUp = (k) => S && S.ports[2 * k] && S.ports[2 * k + 1] && S.ports[2 * k].info.link && S.ports[2 * k + 1].info.link;
 function dirsOf(direction, pairs) {
@@ -74,10 +75,10 @@ document.addEventListener('change', (e) => {
   const box = e.target.closest && e.target.closest('.pairchips'); if (!box) return;
   const ks = $$('input:checked', box).map((i) => +i.dataset.k);
   pairSel[box.dataset.form] = ks.length === npairs() ? null : ks;
-  pairSig = ''; renderPairChips(); updateEstimate(); updateRateHelp(); render();
+  pairSig = ''; renderPairChips(); updateEstimate(); updateRateHelp(); updateSuitePlan(); render();
 });
 function syncDirLabels() {
-  for (const [form, name] of [['stl', 'direction'], ['sweep', 'sdirection']]) {
+  for (const [form, name] of [['stl', 'direction'], ['sweep', 'sdirection'], ['suite', 'udirection']]) {
     const sel = selectedPairs(form), g = $(`[data-name="${name}"]`);
     const ex = (d) => dirsOf(d, sel).slice(0, 3).map(([t, r]) => `${t}→${r}`).join(', ') + (sel.length > 3 ? ' …' : '');
     if (npairs() <= 1) { $('.dir-ab', g).textContent = 'Port 0 → Port 1'; $('.dir-ba', g).textContent = 'Port 1 → Port 0'; }
@@ -118,6 +119,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   $$('button', g).forEach((x) => x.classList.toggle('on', x === b));
   if (g.dataset.name === 'method') syncMethod();
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
+  if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
   updateRateHelp();
 }));
@@ -129,10 +131,11 @@ $$('#astfForm .chips button[data-c]').forEach((b) => b.onclick = () => { $('#cps
 function setTab(t) {
   tab = t;
   $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
-  $('#panel-stl').hidden = t !== 'stl';
-  $('#panel-astf').hidden = t !== 'astf';
-  $('#panel-sweep').hidden = t !== 'sweep';
+  if (!PANELS.includes(t)) t = tab = 'stl';
+  PANELS.forEach((k) => { $('#panel-' + k).hidden = t !== k; });
   localStorage.setItem('tab', t);
+  if (t === 'results') loadResults();
+  if (t === 'suite') updateSuitePlan();
   render();
 }
 $$('.tabs button').forEach((b) => b.onclick = () => setTab(b.dataset.tab));
@@ -313,10 +316,10 @@ $('#astfForm').onsubmit = async (e) => {
 };
 async function startTest(kind, params, msg) {
   msg.textContent = '';
-  try { await api('/api/start', {kind, params}); samples = []; testId = null; poll(); }
+  try { await api('/api/start', {kind, params, device: $('#devName').value.trim()}); samples = []; testId = null; poll(); }
   catch (x) { msg.textContent = x.message; }
 }
-$('#stlStop').onclick = $('#astfStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
+$('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
 
 // ------------------------------------------------------------------ header actions
 $('#btnLogout').onclick = () => api('/api/logout', {}).finally(() => location.reload());
@@ -400,21 +403,23 @@ function render() {
   const busy = ['running', 'switching', 'stopping'].includes(st);
   const note = $('#modeNote');
   if (st === 'error' || st === 'offline') { note.hidden = false; note.textContent = S.message; }
-  else if (!busy && S.mode && S.mode !== TAB_MODE[tab]) {
+  else if (!busy && S.mode && TAB_MODE[tab] && S.mode !== TAB_MODE[tab]) {
     note.hidden = false;
     note.textContent = `The traffic engine is set up for "${MODE_NAME[S.mode]}". Pressing Start here switches it over first, which takes about 15 seconds.`;
   } else note.hidden = true;
 
   const T = S.test, running = busy && T;
-  for (const k of ['stl', 'sweep', 'astf']) {
+  for (const k of ['stl', 'sweep', 'astf', 'suite']) {
     const mine = running && T.kind === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
   }
-  renderLive('stl'); renderLive('astf'); renderSweep();
+  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite();
+  for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && S.test.kind === k ? S.test : null);
+  if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
 
 function progress(el, T) {
@@ -712,18 +717,144 @@ function renderSweep() {
       <li>Each step lasted ${p.trial} s, with ${p.flows} flows.</li></ul></div>`;
 }
 
+// ------------------------------------------------------------------ device name
+$('#devName').value = localStorage.getItem('device') || '';
+$('#devName').addEventListener('input', () => localStorage.setItem('device', $('#devName').value));
+
+let lastSavedId = null, resLoaded = false, results = [], resPicked = new Set();
+function savedLine(el, T) {
+  if (!el || el.hidden || !T || !T.saved || $('.saved', el)) return;
+  el.insertAdjacentHTML('beforeend', `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>` : ''}.
+    <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a> to print it, save it as PDF or add notes.</div>`);
+}
+const STATUS_TEXT = {pass: '✔ Passed', fail: '✖ Failed', warn: '! Check', info: 'Measured', error: '✖ Could not run', stopped: '■ Stopped', running: 'Running', waiting: 'Waiting', skipped: 'Not run'};
+const STATUS_ICON = {pass: '✔', fail: '✖', warn: '!', info: 'i', error: '✖', stopped: '■', skipped: '–'};
+
+// ------------------------------------------------------------------ test suites
+let suitePlan = null, planTimer = null;
+function suiteParams() {
+  return {suite: segValue('suite'), pairs: selectedPairs('suite'), direction: segValue('udirection'),
+    expect_gbps: $('#expGbps').value || null, expect_cps: $('#expCps').value || null, jumbo: $('#suiteJumbo').checked,
+    max_loss_pct: $('#maxLoss').value || 0, client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()};
+}
+function updateSuitePlan() {
+  const p = suiteParams();
+  $('#expBox').hidden = p.suite !== 'firewall';
+  $('#jumboBox').hidden = p.suite !== 'switch';
+  if (S && S.suites && S.suites[p.suite]) $('#suiteDesc').textContent = S.suites[p.suite].desc;
+  clearTimeout(planTimer);
+  planTimer = setTimeout(async () => {
+    const q = new URLSearchParams({suite: p.suite, direction: p.direction, pairs: p.pairs.join(','), jumbo: p.jumbo ? '1' : '',
+      expect_gbps: p.expect_gbps || '', expect_cps: p.expect_cps || '', max_loss_pct: p.max_loss_pct || ''});
+    try { suitePlan = await api('/api/plan?' + q); $('#suiteMsg').textContent = ''; }
+    catch (x) { suitePlan = null; $('#suiteMsg').textContent = x.message; }
+    renderSuitePlan(); renderSuite();
+  }, 250);
+}
+['#expGbps', '#expCps', '#maxLoss', '#suiteJumbo'].forEach((q) => $(q).addEventListener('input', updateSuitePlan));
+function renderSuitePlan() {
+  const steps = suitePlan ? suitePlan.steps : [];
+  $('#suitePlan').innerHTML = steps.map((st, i) => `<li><span class="ic">${i + 1}</span><span>${esc(st.name)}</span><span class="t">about ${secs(st.duration)}</span></li>`).join('');
+  $('#suiteTime').textContent = suitePlan ? `About ${secs(suitePlan.duration)} in total, including switching between test types.` : '';
+}
+$('#suiteForm').onsubmit = async (e) => { e.preventDefault(); await startTest('suite', suiteParams(), $('#suiteMsg')); };
+
+function renderSuite() {
+  const T = S && S.test && S.test.kind === 'suite' ? S.test : null;
+  const steps = T ? T.suite.steps : [];
+  const cur = T ? T.suite.current : null, live = T && T.phase !== 'done' && T.phase !== 'failed';
+  $('#suiteSteps').innerHTML = steps.map((st, i) => {
+    if (!live && st.status === 'waiting') st = Object.assign({}, st, {status: 'skipped'});
+    const sub = st.status === 'running' ? esc(S.message) : st.summary ? esc(st.summary.headline) : st.status === 'waiting' ? `about ${secs(st.duration)}` : '';
+    return `<li class="${st.status}"><span class="ic">${STATUS_ICON[st.status] || i + 1}</span><span>${esc(st.name)}<small>${sub}</small></span>
+      <span class="t">${STATUS_TEXT[st.status] || ''}</span></li>`;
+  }).join('') || '<li class="waiting"><span class="ic">i</span><span>Pick a suite and press Start. The steps appear here as they run.</span><span></span></li>';
+  // progress over the whole suite
+  const prog = $('#suiteProg');
+  if (live) {
+    const doneT = steps.reduce((a, st, i) => a + (i < (cur == null ? steps.length : cur) ? st.duration : 0), 0);
+    const curT = cur != null ? Math.min(steps[cur].duration, steps[cur].elapsed || 0) : 0;
+    const frac = Math.min(1, (doneT + curT) / Math.max(1, T.duration));
+    prog.hidden = false; $('div', prog).style.width = (frac * 100) + '%';
+    $('span', prog).textContent = S.state === 'switching' ? 'Switching the traffic engine… (about 15 seconds)' : cur != null ? `Step ${cur + 1} of ${steps.length}` : 'Preparing…';
+    $('#uLeft').textContent = secs(Math.max(0, T.duration - (Date.now() / 1000 - T.started)));
+  } else { prog.hidden = true; $('#uLeft').textContent = '–'; }
+  $('#uStep').textContent = T && cur != null ? `${cur + 1} / ${steps.length}` : '–';
+  $('#uStepSub').textContent = T && cur != null ? steps[cur].kind === 'astf' ? 'real connections' : 'packets' : 'of the suite';
+  // live numbers of the current step
+  const ps = T ? (T.params.pairs || [0]) : selectedPairs('suite');
+  const ports = ps.flatMap((k) => [2 * k, 2 * k + 1]);
+  const sum = (s, key) => ports.reduce((a, p) => a + (s[key + p] || 0), 0);
+  const sm = T ? samples : [], last = sm[sm.length - 1];
+  $('#uSent').textContent = live && last ? gbps(sum(last, 'tx')) : '–';
+  $('#uRecv').textContent = live && last ? gbps(sum(last, 'rx')) : '–';
+  drawChart($('#suiteChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, 'tx') / 1e9])},
+    {color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, sum(s, 'rx') / 1e9])}], T && cur != null ? steps[cur].duration : 30);
+  legend($('#suiteLegend'), [{color: '#2b5fd9', label: 'Sent (current step)'}, {color: '#2b5fd9', dash: true, label: 'Received'}]);
+  // final result
+  const el = $('#suiteResult');
+  if (!T || live) { el.hidden = true; return; }
+  el.hidden = false;
+  const sumy = T.summary || {status: T.error ? 'error' : 'stopped', headline: T.error || ''};
+  const cls = {pass: 'ok', fail: 'bad', error: 'bad'}[sumy.status] || 'warn';
+  const icon = {pass: '✔', fail: '✖', error: '✖'}[sumy.status] || '!';
+  const title = {pass: 'The device passed the suite', fail: 'The device did not pass every step', error: 'The suite could not run',
+    stopped: 'The suite was stopped early', warn: 'Passed, with remarks'}[sumy.status] || 'Suite finished';
+  el.innerHTML = verdict(cls, icon, title, esc(T.error || sumy.headline)) + (T.saved ? `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>` : ''}.
+    <a class="primary btnlink" href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the full report</a></div>` : '');
+}
+
+// ------------------------------------------------------------------ saved results
+async function loadResults() {
+  try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
+  renderResults();
+}
+const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+function renderResults() {
+  const q = $('#resSearch').value.trim().toLowerCase();
+  const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  const rows = results.filter((r) => !q || [r.device, r.title, r.headline, when(r.started), KIND_NAME[r.kind]].join(' ').toLowerCase().includes(q));
+  resPicked.forEach((id) => { if (!results.some((r) => r.id === id)) resPicked.delete(id); });
+  $('#resCount').textContent = results.length ? `${rows.length} of ${results.length} results` : '';
+  $('#btnCompare').disabled = resPicked.size !== 2;
+  $('#btnCompare').textContent = resPicked.size === 2 ? 'Compare the 2 selected' : 'Compare: tick 2 results';
+  if (!results.length) { $('#resList').innerHTML = '<p class="empty">No results yet. Run a test and it shows up here when it ends.</p>'; return; }
+  $('#resList').innerHTML = `<table class="res"><thead><tr><th></th><th>When</th><th>Device</th><th>Test</th><th>Result</th><th></th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td><input type="checkbox" data-id="${esc(r.id)}" ${resPicked.has(r.id) ? 'checked' : ''} aria-label="Select for compare"></td>
+      <td class="when">${when(r.started)}<small>${secs(Math.round((r.ended || r.started) - r.started))}</small></td>
+      <td>${r.device ? esc(r.device) : '<span class="muted">–</span>'}${r.notes ? `<small>${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? '…' : ''}</small>` : ''}</td>
+      <td><b>${KIND_NAME[r.kind] || esc(r.kind)}</b><small>${esc((r.title || '').replace(/^[^:]*: /, ''))}</small></td>
+      <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span><small>${esc(r.headline || '')}</small></td>
+      <td class="act"><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Report</a><button class="linkbtn del" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('')}
+    </tbody></table>`;
+}
+$('#resSearch').addEventListener('input', renderResults);
+$('#resList').addEventListener('change', (e) => {
+  const id = e.target.dataset.id; if (!id) return;
+  if (e.target.checked) resPicked.add(id); else resPicked.delete(id);
+  if (resPicked.size > 2) { resPicked.delete([...resPicked][0]); }
+  renderResults();
+});
+$('#resList').addEventListener('click', async (e) => {
+  const id = e.target.dataset && e.target.dataset.del; if (!id) return;
+  const r = results.find((x) => x.id === id);
+  if (!confirm(`Delete this result?\n\n${r ? r.title : id}\n\nThis cannot be undone.`)) return;
+  try { await api(`/api/results/${encodeURIComponent(id)}/delete`, {}); resPicked.delete(id); loadResults(); } catch (x) { alert(x.message); }
+});
+$('#btnCompare').onclick = () => { const ids = [...resPicked]; if (ids.length === 2) window.open(`/report?ids=${ids.map(encodeURIComponent).join(',')}`, '_blank'); };
+
 // ------------------------------------------------------------------ polling
 let polling = false;
 async function poll() {
   if (polling) return; polling = true;
   try {
     const st = await api('/api/status?since=' + since);
-    const id = st.test ? st.test.started : null;
+    const id = st.test ? `${st.test.started}:${st.test.epoch || 0}` : null;
     if (id !== testId) { samples = []; testId = id; }
     if (st.samples.length) samples = samples.concat(st.samples);
     since = st.next;
     const first = !S; S = st;
-    if (first) { setTab(localStorage.getItem('tab') || (st.test ? st.test.kind : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (first) { updateSuitePlan(); setTab(localStorage.getItem('tab') || (st.test ? st.test.kind : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

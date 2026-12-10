@@ -1,0 +1,277 @@
+"""
+Saved test results: one JSON file per test in <data>/results, plus a small index for the list.
+
+Also turns a finished test into a plain-language summary (status + headline) and a list of
+key numbers ("metrics") that reports and comparisons use.
+"""
+import os
+import re
+import json
+import time
+import threading
+
+MAX_RESULTS = 1000              # oldest results are removed beyond this
+MAX_POINTS = 600                # samples kept per test / suite step
+ID_RE = re.compile(r"^\d{8}-\d{6}(-\d+)?$")
+SIZE_NAMES = {"imix": "IMIX", "mix": "custom mix"}
+
+
+def downsample(samples, n=MAX_POINTS):
+    if len(samples) <= n:
+        return list(samples)
+    step = len(samples) / float(n)
+    return [samples[int(i * step)] for i in range(n)]
+
+
+# ----------------------------------------------------------------------------- summaries
+def _pk(n):
+    return "%s packet%s" % (format(n, ","), "" if n == 1 else "s")
+
+
+def _g(bps):
+    return round(bps / 1e9, 3)
+
+
+def _dir_text(p):
+    d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
+    pairs = p.get("pairs") or [0]
+    if d == "both":
+        return "both ways" + (" on %d port pairs" % len(pairs) if len(pairs) > 1 else "")
+    return ", ".join("port %d → %d" % ((2 * k, 2 * k + 1) if d == "ab" else (2 * k + 1, 2 * k)) for k in pairs)
+
+
+def title_of(kind, p, suite_name=None):
+    if kind == "stl":
+        fs = p.get("frame_size")
+        size = SIZE_NAMES.get(fs, "%s B" % fs)
+        unit = {"percent": " %", "gbps": " Gbit/s", "mpps": " Mpps"}.get(p.get("rate_unit"), "")
+        return "Traffic blast: %s at %g%s, %s" % (size, p.get("rate_value", 0), unit, _dir_text(p))
+    if kind == "sweep":
+        sz = p.get("sizes") or []
+        rng = ("%d–%d B" % (sz[0], sz[-1])) if len(sz) > 1 else ("%s B" % (sz[0] if sz else "?"))
+        return "Packet size sweep: %s (%d sizes), %s" % (rng, len(sz), _dir_text(p))
+    if kind == "astf":
+        return "Realistic traffic: %s, %s new connections/s" % (p.get("profile_name", p.get("profile")),
+                                                               format(int(p.get("cps", 0)), ","))
+    if kind == "suite":
+        return "Test suite: %s" % (suite_name or p.get("suite_name") or p.get("suite"))
+    return kind
+
+
+def summarize(kind, p, r, error=None, stopped=False, crit=None):
+    """
+    -> {"status": pass|warn|fail|info|error|stopped, "headline": str, "metrics": [[label, value, unit, better]]}
+    crit (suites): {"max_loss_pct", "expect_gbps", "expect_cps"}
+    """
+    crit = crit or {}
+    if error:
+        return {"status": "error", "headline": "Could not run: %s" % error, "metrics": []}
+    if not r:
+        return {"status": "stopped" if stopped else "error", "headline": "No result", "metrics": []}
+    m = []
+    if kind == "stl":
+        ds = r.get("directions", [])
+        sent = sum(d["sent"] for d in ds)
+        got = sum(d["received"] for d in ds)
+        lost = sum(d["lost"] for d in ds)
+        loss = 100.0 * lost / sent if sent else 0.0
+        lat = [d["latency"] for d in ds if d.get("latency")]
+        m.append(["Throughput received", _g(sum(d["avg_rx_bps"] for d in ds)), "Gbit/s", "higher"])
+        m.append(["Packets lost", round(loss, 6), "%", "lower"])
+        if lat:
+            m.append(["Average delay", round(max(l["avg"] or 0 for l in lat), 1), "µs", "lower"])
+            m.append(["Highest delay", round(max(l["max"] or 0 for l in lat), 1), "µs", "lower"])
+            m.append(["Jitter", round(max(l["jitter"] or 0 for l in lat), 1), "µs", "lower"])
+        limit = crit.get("max_loss_pct", 0.0)
+        if not sent:
+            st, h = "stopped" if stopped else "fail", "No packets were sent (are the links up?)"
+        elif not got:
+            st, h = "fail", "Nothing came back through the device"
+        elif lost == 0:
+            st, h = "pass", "No packets lost"
+        elif loss <= limit:
+            st, h = "pass", "%s lost (%.4f %%), within the allowed %g %%" % (_pk(lost), loss, limit)
+        elif loss < 1e-3 and "max_loss_pct" not in crit:
+            st, h = "warn", "Almost no loss: %s (%.5f %%)" % (_pk(lost), loss)
+        else:
+            st, h = "fail", "%s lost (%.3f %%)" % (_pk(lost), loss)
+        if sent:
+            h += " · %.2f Gbit/s received" % (sum(d["avg_rx_bps"] for d in ds) / 1e9)
+    elif kind == "sweep":
+        rows = r.get("rows", [])
+        for row in rows:
+            b = row.get("best") or {}
+            m.append(["Max speed without loss, %d B" % row["size"], _g(b.get("gbps", 0)), "Gbit/s", "higher"])
+            m.append(["Max packets/s without loss, %d B" % row["size"], round(b.get("mpps", 0), 3), "Mpps", "higher"])
+        blocked = [x["size"] for x in rows if x["status"] == "blocked"]
+        full = [x for x in rows if x["status"] == "pass" and x.get("best") and x["best"]["rate"] >= 99.99]
+        if p.get("method") == "fixed":
+            bad = [x["size"] for x in rows if x["status"] != "pass"]
+            st = "fail" if bad else "pass"
+            h = ("Loss at %s B" % ", ".join(str(x) for x in bad)) if bad else \
+                "No loss at any size (%g %% of the line)" % p.get("rate", 100)
+        elif blocked:
+            st, h = "fail", "Nothing got through at %s B" % ", ".join(str(x) for x in blocked)
+        elif rows and len(full) == len(rows):
+            st, h = "pass", "Full line rate at every packet size"
+        else:
+            st = "info"
+            h = "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9) for x in rows[:6])
+        exp = crit.get("expect_gbps")
+        if exp and rows:
+            big = rows[-1]
+            got = (big.get("best") or {}).get("gbps", 0) / 1e9
+            st = "pass" if got >= exp * 0.98 else "fail"
+            h = "%.2f Gbit/s at %d B, expected %g Gbit/s" % (got, big["size"], exp) + ("" if st == "pass" else " (below)")
+    elif kind == "astf":
+        att, comp = r.get("attempted", 0), r.get("completed", 0)
+        pct = 100.0 * comp / att if att else 0.0
+        m.append(["New connections per second reached", round(r.get("avg_cps", 0)), "conn/s", "higher"])
+        m.append(["Connections completed", round(pct, 3), "%", "higher"])
+        m.append(["Connections failed or dropped", r.get("dropped", 0), "", "lower"])
+        m.append(["Throughput, both ways", _g(r.get("avg_up_bps", 0) + r.get("avg_down_bps", 0)), "Gbit/s", "higher"])
+        m.append(["Most open connections at once", r.get("peak_flows", 0), "", "higher"])
+        m.append(["Resent TCP packets", r.get("retransmits", 0), "", "lower"])
+        cps = p.get("cps", 0)
+        if not att:
+            st, h = "stopped" if stopped else "fail", "No connections were started"
+        elif not comp:
+            st, h = "fail", "No connection could be made"
+        elif pct >= 99.9 and not r.get("dropped") and not r.get("errors"):
+            st, h = "pass", "All connections worked at %s new connections/s" % format(int(cps), ",")
+        else:
+            st, h = "fail", "%s of %s connections did not complete" % (format(att - comp, ","), format(att, ","))
+        exp = crit.get("expect_cps")
+        if st == "pass" and exp and r.get("avg_cps", 0) < exp * 0.95:
+            st, h = "fail", "Reached %s new connections/s, expected %s" % (format(int(r["avg_cps"]), ","),
+                                                                          format(int(exp), ","))
+    elif kind == "suite":
+        steps = r.get("steps", [])
+        for s in steps:
+            for x in (s.get("summary") or {}).get("metrics", []):
+                m.append(["%s: %s" % (s["name"], x[0])] + x[1:])
+        cnt = {}
+        for s in steps:
+            cnt[s["status"]] = cnt.get(s["status"], 0) + 1
+        bad = cnt.get("fail", 0) + cnt.get("error", 0)
+        ran = len([s for s in steps if s["status"] not in ("skipped", "waiting")])
+        if bad:
+            st = "fail"
+        elif stopped or cnt.get("skipped") or cnt.get("stopped"):
+            st = "stopped"
+        elif cnt.get("warn"):
+            st = "warn"
+        else:
+            st = "pass"
+        h = "%d of %d steps passed" % (cnt.get("pass", 0), len(steps))
+        if cnt.get("warn"):
+            h += ", %d with remarks" % cnt["warn"]
+        if cnt.get("info"):
+            h += ", %d measured" % cnt["info"]
+        if bad:
+            h += ", %d failed" % bad
+        if ran < len(steps):
+            h += ", %d not run" % (len(steps) - ran)
+    else:
+        st, h = "info", ""
+    if stopped and st not in ("fail", "error"):
+        st = "stopped"
+        h = "Stopped early. " + h
+    return {"status": st, "headline": h, "metrics": m}
+
+
+# ----------------------------------------------------------------------------- store
+class ResultStore:
+    def __init__(self, data_dir):
+        self.dir = os.path.join(data_dir, "results")
+        os.makedirs(self.dir, exist_ok=True)
+        self.index_file = os.path.join(self.dir, "index.json")
+        self.lock = threading.Lock()
+        self.index = self._load_index()
+
+    def _path(self, rid):
+        if not ID_RE.match(str(rid)):
+            raise ValueError("Unknown result")
+        return os.path.join(self.dir, rid + ".json")
+
+    @staticmethod
+    def _entry(rec):
+        e = {k: rec.get(k) for k in ("id", "kind", "title", "device", "notes", "started", "ended", "host")}
+        e.update(status=rec["summary"]["status"], headline=rec["summary"]["headline"],
+                 pairs=(rec.get("params") or {}).get("pairs"))
+        return e
+
+    def _load_index(self):
+        try:
+            with open(self.index_file) as f:
+                idx = json.load(f)
+            if isinstance(idx, list):
+                return idx
+        except Exception:
+            pass
+        idx = []                                   # rebuild from the result files
+        for name in sorted(os.listdir(self.dir)):
+            if name.endswith(".json") and name != "index.json":
+                try:
+                    with open(os.path.join(self.dir, name)) as f:
+                        idx.append(self._entry(json.load(f)))
+                except Exception:
+                    pass
+        self._write(self.index_file, idx)
+        return idx
+
+    @staticmethod
+    def _write(path, obj):
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(obj, f, separators=(",", ":"))
+        os.replace(tmp, path)
+
+    def new_id(self):
+        base = time.strftime("%Y%m%d-%H%M%S")
+        rid, n = base, 1
+        while os.path.exists(os.path.join(self.dir, rid + ".json")):
+            n += 1
+            rid = "%s-%d" % (base, n)
+        return rid
+
+    def save(self, rec):
+        with self.lock:
+            self._write(self._path(rec["id"]), rec)
+            self.index = [e for e in self.index if e["id"] != rec["id"]] + [self._entry(rec)]
+            self.index.sort(key=lambda e: e["id"])
+            while len(self.index) > MAX_RESULTS:
+                old = self.index.pop(0)
+                try:
+                    os.remove(self._path(old["id"]))
+                except OSError:
+                    pass
+            self._write(self.index_file, self.index)
+
+    def list(self):
+        return list(reversed(self.index))
+
+    def get(self, rid):
+        try:
+            with open(self._path(rid)) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            raise ValueError("This result does not exist (any more)")
+
+    def update(self, rid, device=None, notes=None):
+        rec = self.get(rid)
+        if device is not None:
+            rec["device"] = str(device)[:200]
+        if notes is not None:
+            rec["notes"] = str(notes)[:5000]
+        self.save(rec)
+        return self._entry(rec)
+
+    def delete(self, rid):
+        with self.lock:
+            try:
+                os.remove(self._path(rid))
+            except FileNotFoundError:
+                pass
+            self.index = [e for e in self.index if e["id"] != rid]
+            self._write(self.index_file, self.index)

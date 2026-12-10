@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interac
 from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont,  # noqa: E402
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
                           Ether, IP, UDP)
+from results import ResultStore, summarize, title_of, downsample  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo)
 
@@ -37,6 +38,7 @@ RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
 KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf"}      # test kind -> TRex server mode
+SUITE_GAP = 3                       # seconds between suite steps
 MAX_SAMPLES = 3600
 SWEEP_GAP = 2                       # seconds of silence between sweep steps (lets queues drain)
 IMIX = [(64, 7), (594, 4), (1518, 1)]          # classic "simple IMIX": size, weight
@@ -82,6 +84,78 @@ ASTF_ERR_NAMES = {
     "err_fragments_ipv4_drop": "IPv4 fragments dropped",
     "err_c_tuple_err": "Client tuple generator error",
     "err_rx_throttled": "Receive throttled",
+}
+
+
+# ----------------------------------------------------------------------------- test suites
+# Every step is (name, kind, params, criteria). Steps run one after the other; the engine
+# switches between stateless and realistic mode by itself.
+def _suite_quick(sp):
+    base = {"pairs": sp["pairs"], "direction": sp["direction"], "flows": 100, "latency": True}
+    crit = {"max_loss_pct": sp["max_loss_pct"]}
+    return [
+        ("Small packets (64 B) at 10 % of the line", "stl",
+         dict(base, frame_size=64, rate_unit="percent", rate_value=10, duration=20), crit),
+        ("Large packets (1518 B) at 50 % of the line", "stl",
+         dict(base, frame_size=1518, rate_unit="percent", rate_value=50, duration=20), crit),
+        ("Mixed sizes (IMIX) at 50 % of the line", "stl",
+         dict(base, frame_size="imix", rate_unit="percent", rate_value=50, duration=20), crit),
+        ("Web connections, 100 per second", "astf",
+         {"pairs": sp["pairs"], "profile": "http", "cps": 100, "duration": 30,
+          "client_range": sp["client_range"], "server_range": sp["server_range"]}, {}),
+    ]
+
+
+def _suite_switch(sp):
+    sizes = [64, 128, 256, 512, 1024, 1280, 1518] + ([9216] if sp["jumbo"] else [])
+    crit = {"max_loss_pct": sp["max_loss_pct"]}
+    return [
+        ("Line rate at every packet size", "sweep",
+         {"pairs": sp["pairs"], "direction": sp["direction"], "sizes": sizes, "method": "fixed", "rate": 100,
+          "trial": 30, "tolerance": sp["max_loss_pct"], "flows": 100, "latency": True}, crit),
+        ("Mixed sizes (IMIX) at line rate for 2 minutes", "stl",
+         {"pairs": sp["pairs"], "direction": sp["direction"], "frame_size": "imix", "rate_unit": "percent",
+          "rate_value": 100, "duration": 120, "flows": 100, "latency": True}, crit),
+    ]
+
+
+def _suite_firewall(sp):
+    cps = sp["expect_cps"] or 1000
+    steps = [
+        ("Maximum throughput per packet size (RFC 2544)", "sweep",
+         {"pairs": sp["pairs"], "direction": sp["direction"], "sizes": [64, 512, 1518], "method": "search",
+          "trial": 10, "tolerance": sp["max_loss_pct"], "precision": 2, "flows": 1000, "latency": True},
+         {"expect_gbps": sp["expect_gbps"]} if sp["expect_gbps"] else {}),
+    ]
+    imix = {"pairs": sp["pairs"], "direction": sp["direction"], "frame_size": "imix", "duration": 60,
+            "flows": 1000, "latency": True}
+    if sp["expect_gbps"]:
+        n_tx = len(sp["pairs"]) * (2 if sp["direction"] == "both" else 1)
+        imix.update(rate_unit="gbps", rate_value=round(sp["expect_gbps"] / n_tx, 3), _fallback_percent=100)
+        name = "Mixed sizes (IMIX) at the expected %g Gbit/s" % sp["expect_gbps"]
+    else:
+        imix.update(rate_unit="percent", rate_value=100)
+        name = "Mixed sizes (IMIX) at line rate"
+    steps.append((name, "stl", imix, {"max_loss_pct": sp["max_loss_pct"]}))
+    rng = {"client_range": sp["client_range"], "server_range": sp["server_range"], "pairs": sp["pairs"]}
+    steps.append(("Web connections, %s per second" % format(int(cps), ","), "astf",
+                  dict(rng, profile="http", cps=cps, duration=60),
+                  {"expect_cps": sp["expect_cps"]} if sp["expect_cps"] else {}))
+    steps.append(("Enterprise traffic mix, %s connections per second" % format(int(cps), ","), "astf",
+                  dict(rng, profile="mix", cps=cps, duration=60), {}))
+    return steps
+
+
+SUITES = {
+    "quick": {"name": "Quick health check", "build": _suite_quick,
+              "desc": "A short check that the device forwards small, large and mixed packets and real "
+                      "connections. Good first test after cabling or a configuration change."},
+    "switch": {"name": "Switch line-rate test", "build": _suite_switch,
+               "desc": "Checks that a switch forwards every packet size at full line rate without loss, "
+                       "then mixed sizes for 2 minutes."},
+    "firewall": {"name": "Firewall / router acceptance test", "build": _suite_firewall,
+                 "desc": "Measures the maximum throughput (RFC 2544), then runs mixed traffic and real "
+                         "connections. Enter the datasheet values to get pass/fail against them."},
 }
 
 
@@ -191,6 +265,8 @@ class Engine:
         self.port_warn = ["" for _ in range(self.nports)]
         self.hardware = self._read_hardware()
         self.test = None                     # dict describing current / last test
+        self._step_samples = {}
+        self.results = ResultStore(data_dir)
         self.samples = []
         self.sample_base = 0                 # index of samples[0] (for incremental polling)
         self._stop_req = threading.Event()
@@ -471,6 +547,7 @@ class Engine:
             "samples": self.samples[start:],
             "next": self.sample_base + len(self.samples),
             "profiles": {k: v["name"] for k, v in ASTF_PROFILES.items()},
+            "suites": {k: {"name": v["name"], "desc": v["desc"]} for k, v in SUITES.items()},
             "host": self.hostname,
             "line_gbps": max(self._line_gbps(p) for p in range(self.nports)),
         }
@@ -512,28 +589,83 @@ class Engine:
         return self.port_warn
 
     def stop(self):
-        if self.state != "running":
-            return
-        self._stop_req.set()
+        if self.test and self.test.get("phase") not in ("done", "failed") and \
+                self.state in ("running", "switching"):
+            self._stop_req.set()
 
-    def start(self, kind, params):
+    def _plan(self, kind, params):
+        if kind == "stl":
+            return self._plan_stl(params)
+        if kind == "astf":
+            return self._plan_astf(params)
+        if kind == "sweep":
+            return self._plan_sweep(params)
+        if kind == "suite":
+            return self._plan_suite(params)
+        raise ValueError("unknown test type")
+
+    def start(self, kind, params, device=""):
         if self.state in ("running", "stopping", "switching"):
             raise ValueError("A test is already running. Stop it first or wait until it ends.")
-        if kind == "stl":
-            plan = self._plan_stl(params)
-        elif kind == "astf":
-            plan = self._plan_astf(params)
-        elif kind == "sweep":
-            plan = self._plan_sweep(params)
-        else:
-            raise ValueError("unknown test type")
+        plan = self._plan(kind, params)
         self._stop_req.clear()
-        self.samples = []
-        self.sample_base += 10 ** 6       # make old sample indexes invalid for pollers
-        self.test = {"kind": kind, "params": plan["summary"], "started": time.time(),
-                     "duration": plan["duration"], "result": None, "error": None, "phase": "preparing"}
+        self._new_samples(None)
+        self.test = {"id": self.results.new_id(), "kind": kind, "params": plan["summary"], "started": time.time(),
+                     "duration": plan["duration"], "result": None, "error": None, "phase": "preparing",
+                     "device": str(device or "")[:200], "epoch": 0, "saved": False}
+        self.test["title"] = title_of(kind, plan["summary"])
+        if kind == "suite":
+            self.test["suite"] = {"current": None, "steps": [
+                {"name": st["name"], "kind": st["kind"], "params": st["plan"]["summary"], "status": "waiting",
+                 "duration": st["plan"]["duration"], "phase": None, "result": None, "error": None}
+                for st in plan["steps"]]}
         self._set("running", "Preparing the test...")
         threading.Thread(target=self._run, args=(kind, plan), daemon=True).start()
+
+    def _new_samples(self, t):
+        """Start a fresh live sample series (new test or new suite step)."""
+        self.samples = []
+        self.sample_base += 10 ** 6       # make old sample indexes invalid for pollers
+        if t is not None:
+            t["epoch"] = t.get("epoch", 0) + 1
+
+    # ------------------------------------------------------------------ saved results
+    def list_results(self):
+        return self.results.list()
+
+    def get_result(self, rid):
+        return self.results.get(rid)
+
+    def update_result(self, rid, device=None, notes=None):
+        return self.results.update(rid, device, notes)
+
+    def delete_result(self, rid):
+        if self.test and self.test.get("id") == rid and self.state == "running":
+            raise ValueError("This test is still running")
+        self.results.delete(rid)
+
+    def _save_result(self, t):
+        try:
+            p = t["params"]
+            used = sorted(q for k in (p.get("pairs") or [0]) for q in (2 * k, 2 * k + 1))
+            hw = self.hardware.get("ports", [])
+            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "started", "params", "result", "error",
+                                         "stopped_by_user", "duration")}
+            rec.update(notes="", ended=time.time(), host=self.hostname, mode=self.mode,
+                       ports=[{"port": q, "cfg": self.port_cfg[q], "speed": self.port_info[q].get("speed"),
+                               "hw": hw[q] if q < len(hw) else {}} for q in used if q < self.nports])
+            if t["kind"] == "suite":
+                rec["result"] = {"steps": [dict(s, samples=self._step_samples.get(i, []))
+                                           for i, s in enumerate(t["suite"]["steps"])]}
+                rec["summary"] = summarize("suite", p, rec["result"], t.get("error"), t.get("stopped_by_user"))
+            else:
+                rec["samples"] = downsample(self.samples)
+                rec["summary"] = summarize(t["kind"], p, t.get("result"), t.get("error"), t.get("stopped_by_user"))
+            self.results.save(rec)
+            t["saved"] = True
+            t["summary"] = {k: rec["summary"][k] for k in ("status", "headline")}
+        except Exception:
+            traceback.print_exc()
 
     # ------------------------------------------------------------------ test planning
     def _parse_mix(self, prm):
@@ -680,39 +812,143 @@ class Engine:
                             "server_range": "-".join(srange), "pairs": pairs, "per_pair": per_pair}}
 
     # ------------------------------------------------------------------ test running
+    def _check_links(self, pairs):
+        used = sorted(p for k in pairs for p in (2 * k, 2 * k + 1))
+        with self.lock:
+            down = [p for p in used if not self.port_info[p].get("link")]
+            if down:
+                raise RuntimeError("%s no link. Check the cables to the device under test."
+                                   % ("Port %d has" % down[0] if len(down) == 1 else
+                                      "Ports %s and %d have" % (", ".join(str(p) for p in down[:-1]), down[-1])))
+            if any(self.port_cfg[p]["mode"] == "L3" and self.port_warn[p] for p in used):
+                self._apply_ports()           # retry ARP now that the link may be up
+            bad = [p for p in used if self.port_cfg[p]["mode"] == "L3" and self.port_warn[p]]
+            if bad:
+                raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
+
+    def _runner(self, kind):
+        return {"stl": self._run_stl, "sweep": self._run_sweep, "astf": self._run_astf}[kind]
+
     def _run(self, kind, plan):
+        t = self.test
         try:
-            self._switch(KIND_MODE[kind])
-            self._set("running", "Running")
-            used = sorted(p for k in plan["pairs"] for p in (2 * k, 2 * k + 1))
-            with self.lock:
-                down = [p for p in used if not self.port_info[p].get("link")]
-                if down:
-                    raise RuntimeError("%s no link. Check the cables to the device under test."
-                                       % ("Port %d has" % down[0] if len(down) == 1 else
-                                          "Ports %s and %d have" % (", ".join(str(p) for p in down[:-1]), down[-1])))
-                if any(self.port_cfg[p]["mode"] == "L3" and self.port_warn[p] for p in used):
-                    self._apply_ports()           # retry ARP now that the link may be up
-                bad = [p for p in used if self.port_cfg[p]["mode"] == "L3" and self.port_warn[p]]
-                if bad:
-                    raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
-            if kind == "stl":
-                self._run_stl(plan)
-            elif kind == "sweep":
-                self._run_sweep(plan)
+            if kind == "suite":
+                self._run_suite(plan, t)
             else:
-                self._run_astf(plan)
+                self._switch(KIND_MODE[kind])
+                self._set("running", "Running")
+                self._check_links(plan["pairs"])
+                self._runner(kind)(plan, t)
             if self.state in ("running", "stopping"):
                 self._set("ready", "Ready")
         except Exception as e:
             traceback.print_exc()
-            if self.test is not None:
-                self.test["error"] = str(e)
-                self.test["phase"] = "failed"
+            t["error"] = str(e)
+            t["phase"] = "failed"
             ok = self.client is not None and self.mode is not None
             self._set("ready" if ok else "error", "Ready" if ok else "Traffic engine problem: %s" % e)
+        finally:
+            self._save_result(t)
 
-    def _sample_loop(self, active_fn, duration, extra_fn, t_offset=0.0):
+    # ------------------------------------------------------------------ test suites
+    def _plan_suite(self, prm):
+        sid = prm.get("suite")
+        if sid not in SUITES:
+            raise ValueError("Pick a test suite")
+        pairs = self._pairs_param(prm)
+        direction, _ = self._directions(prm.get("direction", "both"), pairs)
+
+        def opt_num(key, label, lo, hi):
+            v = prm.get(key)
+            if v in (None, "", 0):
+                return None
+            try:
+                v = float(v)
+            except Exception:
+                raise ValueError("%s must be a number" % label)
+            if not lo <= v <= hi:
+                raise ValueError("%s must be between %g and %g" % (label, lo, hi))
+            return v
+        sp = {"pairs": pairs, "direction": direction, "jumbo": bool(prm.get("jumbo")),
+              "expect_gbps": opt_num("expect_gbps", "Expected throughput", 0.001, 100000),
+              "expect_cps": opt_num("expect_cps", "Expected connections per second", 1, 20_000_000),
+              "max_loss_pct": opt_num("max_loss_pct", "Allowed loss", 0, 10) or 0.0,
+              "client_range": prm.get("client_range") or "16.0.0.1-16.0.0.255",
+              "server_range": prm.get("server_range") or "48.0.0.1-48.0.255.255"}
+        steps = []
+        for name, kind, params, crit in SUITES[sid]["build"](sp):
+            fb = params.pop("_fallback_percent", None)
+            try:
+                plan = self._plan(kind, params)
+            except ValueError as e:
+                if fb is None:
+                    raise ValueError("%s: %s" % (name, e))
+                params.update(rate_unit="percent", rate_value=fb)   # expected speed is above the line: use line rate
+                plan = self._plan(kind, params)
+                name += " (capped at line rate)"
+            steps.append({"name": name, "kind": kind, "plan": plan, "crit": crit})
+        total = sum(st["plan"]["duration"] for st in steps) + SUITE_GAP * len(steps) + \
+            15 * len(set(KIND_MODE[st["kind"]] for st in steps))
+        summary = {"suite": sid, "suite_name": SUITES[sid]["name"], "pairs": pairs, "direction": direction,
+                   "expect_gbps": sp["expect_gbps"], "expect_cps": sp["expect_cps"], "jumbo": sp["jumbo"],
+                   "max_loss_pct": sp["max_loss_pct"], "steps": [st["name"] for st in steps]}
+        return {"steps": steps, "pairs": pairs, "duration": total, "summary": summary}
+
+    def suite_preview(self, q):
+        """Steps and time estimate for the suite form (query string values)."""
+        one = lambda k, d=None: (q.get(k) or [d])[0]
+        prm = {"suite": one("suite"), "direction": one("direction", "both"), "jumbo": one("jumbo") == "1",
+               "expect_gbps": one("expect_gbps"), "expect_cps": one("expect_cps"),
+               "max_loss_pct": one("max_loss_pct")}
+        if one("pairs"):
+            prm["pairs"] = [x for x in one("pairs").split(",") if x != ""]
+        plan = self._plan_suite(prm)
+        return {"steps": [{"name": st["name"], "kind": st["kind"], "duration": st["plan"]["duration"]}
+                          for st in plan["steps"]], "duration": plan["duration"]}
+
+    def _run_suite(self, plan, t):
+        self._step_samples = {}
+        self._switch(KIND_MODE[plan["steps"][0]["kind"]])
+        self._check_links(plan["pairs"])              # fail fast: every step would fail the same way
+        t["phase"] = "running"
+        steps = t["suite"]["steps"]
+        for i, (st, sp) in enumerate(zip(steps, plan["steps"])):
+            if self._stop_req.is_set():
+                st["status"] = "skipped"
+                continue
+            if i:
+                time.sleep(SUITE_GAP)
+            t["suite"]["current"] = i
+            st["status"] = "running"
+            st["started"] = time.time()
+            try:
+                self._switch(KIND_MODE[sp["kind"]])
+                self._set("running", "Step %d of %d: %s" % (i + 1, len(steps), st["name"]))
+                self._check_links(plan["pairs"])
+                self._new_samples(t)
+                self._runner(sp["kind"])(sp["plan"], st)
+                sm = summarize(sp["kind"], st["params"], st.get("result"), stopped=st.get("stopped_by_user"),
+                               crit=sp["crit"])
+            except Exception as e:
+                traceback.print_exc()
+                st["error"] = str(e)
+                sm = summarize(sp["kind"], st["params"], None, error=str(e))
+                if self.client is None or self.mode is None:          # engine gone: no point going on
+                    self._stop_req.set()
+            st["summary"] = sm
+            st["status"] = sm["status"]
+            st["phase"] = "done"
+            self._step_samples[i] = downsample(self.samples)
+            if st.get("stopped_by_user"):
+                t["stopped_by_user"] = True
+                self._stop_req.set()
+        t["suite"]["current"] = None
+        if self._stop_req.is_set():
+            t["stopped_by_user"] = True
+        t["result"] = {"steps_run": len([s for s in steps if s["status"] not in ("skipped", "waiting")])}
+        t["phase"] = "done"
+
+    def _sample_loop(self, t, active_fn, duration, extra_fn, t_offset=0.0):
         """Collect one sample per second until traffic stops, the user stops, or time is up."""
         c = self.client
         t0 = time.time()
@@ -736,19 +972,19 @@ class Engine:
                 drop = len(self.samples) - MAX_SAMPLES
                 self.samples = self.samples[drop:]
                 self.sample_base += drop
-            self.test["elapsed"] = round(t_offset + now)
+            t["elapsed"] = round(t_offset + now)
             if self._stop_req.is_set():
-                self.test["stopped_by_user"] = True
+                t["stopped_by_user"] = True
                 return st
             if not active or now > duration + 5:
                 return st
 
-    def _run_stl(self, plan):
-        self.test["phase"] = "running"
-        self.test["result"] = self._stl_trial(plan)
-        self.test["phase"] = "done"
+    def _run_stl(self, plan, t):
+        t["phase"] = "running"
+        t["result"] = self._stl_trial(plan, t)
+        t["phase"] = "done"
 
-    def _stl_trial(self, plan, t_offset=0.0):
+    def _stl_trial(self, plan, t, t_offset=0.0):
         """Send the streams in `plan` for plan['duration'] seconds and return per-direction results."""
         c = self.client
         first_sample = len(self.samples)
@@ -797,7 +1033,7 @@ class Engine:
             return out
 
         try:
-            self._sample_loop(lambda: c.is_traffic_active(ports=tx_ports), plan["duration"], extra, t_offset)
+            self._sample_loop(t, lambda: c.is_traffic_active(ports=tx_ports), plan["duration"], extra, t_offset)
         finally:
             with self.lock:
                 try:
@@ -832,11 +1068,11 @@ class Engine:
         return res
 
     # ------------------------------------------------------------------ packet size sweep (RFC 2544 style)
-    def _run_sweep(self, plan):
+    def _run_sweep(self, plan, t):
         t_start = time.time()
         rows = []
-        self.test["phase"] = "running"
-        self.test["sweep"] = {"rows": rows, "current": None}
+        t["phase"] = "running"
+        t["sweep"] = {"rows": rows, "current": None}
         tx_ports = [tx for tx, _ in plan["dirs"]]
 
         def trial(size, rate):
@@ -847,11 +1083,11 @@ class Engine:
             streams, _ = self._stream_rates(plan["dirs"], [(size, 1)], "percent", rate)
             tp = {"mix": [(size, 1)], "streams": streams, "duration": plan["trial"],
                   "flows": plan["flows"], "latency": plan["latency"]}
-            self.test["sweep"]["current"] = {"size": size, "rate": round(rate, 2),
+            t["sweep"]["current"] = {"size": size, "rate": round(rate, 2),
                                              "step": len(rows[-1]["trials"]) + 1}
             self._set("running", "Testing %d-byte packets at %.1f %% of the line" % (size, rate))
-            res = self._stl_trial(tp, t_offset=time.time() - t_start)
-            if self.test.get("stopped_by_user"):
+            res = self._stl_trial(tp, t, t_offset=time.time() - t_start)
+            if t.get("stopped_by_user"):
                 raise _Stopped()
             got = sum(d["received"] for d in res["directions"])
             worst = max(d["loss_pct"] for d in res["directions"])
@@ -906,17 +1142,17 @@ class Engine:
                     if best:
                         row["best"] = summarize(*best)
         except _Stopped:
-            self.test["stopped_by_user"] = True
+            t["stopped_by_user"] = True
             if rows and rows[-1]["status"] == "running":
                 rows[-1]["status"] = "stopped"
-        self.test["sweep"]["current"] = None
-        self.test["result"] = {"rows": rows}
-        self.test["phase"] = "done"
+        t["sweep"]["current"] = None
+        t["result"] = {"rows": rows}
+        t["phase"] = "done"
 
     # ------------------------------------------------------------------ realistic traffic (ASTF)
-    def _run_astf(self, plan):
+    def _run_astf(self, plan, t):
         c = self.client
-        self.test["phase"] = "running"
+        t["phase"] = "running"
         pdef = ASTF_PROFILES[plan["profile"]]
         total_cps = sum(cps for _, cps, _ in pdef["caps"])
         mult = plan["cps"] / total_cps                    # TRex: mult multiplies the profile's total CPS
@@ -954,14 +1190,14 @@ class Engine:
             return any(v not in ("STATE_IDLE", "STATE_LOADED") for v in stt.values())
 
         try:
-            self._sample_loop(active, plan["duration"], extra)
+            self._sample_loop(t, active, plan["duration"], extra)
         finally:
             with self.lock:
                 try:
                     c.stop(block=True)
                 except Exception:
                     pass
-        self.test["phase"] = "finishing"
+        t["phase"] = "finishing"
         time.sleep(1.0)
         with self.lock:
             st = c.get_stats(skip_zero=False)
@@ -979,7 +1215,7 @@ class Engine:
             return sum(vals) / len(vals) if vals else 0
 
         cps_s = [s.get("cps", 0) for s in self.samples if s.get("cps", 0) > 0]
-        self.test["result"] = {
+        t["result"] = {
             "attempted": cl.get("tcps_connattempt", 0) + cl.get("udps_connects", 0),
             "completed": cl.get("tcps_connects", 0) + cl.get("udps_connects", 0),
             "accepted": sv.get("tcps_accepts", 0) + sv.get("udps_accepts", 0),
@@ -998,4 +1234,4 @@ class Engine:
                          for k in plan["pairs"]],
             "errors": errors,
         }
-        self.test["phase"] = "done"
+        t["phase"] = "done"

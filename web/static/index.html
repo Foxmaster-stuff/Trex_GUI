@@ -31,6 +31,11 @@
       </div>
       <button id="btnEditPorts" class="secondary">Change port settings</button>
     </div>
+    <div class="dutname">
+      <label for="devName">What are you testing?</label>
+      <input id="devName" maxlength="200" placeholder="e.g. Firewall FW-01, firmware 7.4.2" autocomplete="off">
+      <span class="muted">Saved with every result, so you can find it later.</span>
+    </div>
     <div id="links" class="links"></div>
     <details id="hwPanel" class="hw">
       <summary>Hardware: which network port is which</summary>
@@ -60,6 +65,12 @@
     </button>
     <button role="tab" id="tab-astf" aria-selected="false" data-tab="astf">
       <b>Realistic traffic</b><small>Real web and business connections (TCP)</small>
+    </button>
+    <button role="tab" id="tab-suite" aria-selected="false" data-tab="suite">
+      <b>Test suites</b><small>Several tests in a row, one report</small>
+    </button>
+    <button role="tab" id="tab-results" aria-selected="false" data-tab="results" class="tab-results">
+      <b>Saved results</b><small>Reports, history, compare</small>
     </button>
   </nav>
 
@@ -362,6 +373,107 @@
       <div id="astfResult" class="result" hidden></div>
     </div>
   </section>
+
+  <!-- ============ SUITES ============ -->
+  <section class="panel" id="panel-suite" role="tabpanel" hidden>
+    <form class="card settings" id="suiteForm">
+      <h2>1. Choose the test suite</h2>
+      <p class="sub">A suite runs several tests one after the other and gives one pass/fail report. Just pick one and press Start.</p>
+
+      <div class="field pairfield" hidden>
+        <label>Port pairs to use</label>
+        <div class="pairchips" data-form="suite"></div>
+        <p class="help">Each pair is one link through a device under test. Selected pairs are tested at the same time.</p>
+      </div>
+
+      <div class="field">
+        <label>Suite</label>
+        <div class="cards stack" data-name="suite">
+          <button type="button" data-v="quick" class="on"><b>Quick health check</b><small>About 2–3 minutes. Does everything forward?</small></button>
+          <button type="button" data-v="switch"><b>Switch line-rate test</b><small>Every packet size at full speed</small></button>
+          <button type="button" data-v="firewall"><b>Firewall / router acceptance</b><small>Max throughput, mixed traffic and real connections</small></button>
+        </div>
+        <p class="help" id="suiteDesc"></p>
+      </div>
+
+      <div class="field" id="expBox" hidden>
+        <label>What the device should handle <span class="muted">(from its datasheet, optional)</span></label>
+        <div class="row2">
+          <label class="sm">Throughput, Gbit/s<input type="number" id="expGbps" min="0" step="any" placeholder="e.g. 10"></label>
+          <label class="sm">New connections per second<input type="number" id="expCps" min="0" step="1" placeholder="e.g. 50000"></label>
+        </div>
+        <p class="help">With values here, the report says pass or fail against them. Without, the suite measures and reports what the device reached; the connection tests then use 1,000 per second.</p>
+      </div>
+
+      <div class="field" id="jumboBox" hidden>
+        <label class="check"><input type="checkbox" id="suiteJumbo"> Also test jumbo frames (9216 B)</label>
+        <p class="help">Only when the switch has jumbo frames turned on; otherwise this size fails.</p>
+      </div>
+
+      <details class="adv">
+        <summary>More options</summary>
+        <div class="field">
+          <label>Direction</label>
+          <div class="seg" data-name="udirection">
+            <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
+            <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
+            <button type="button" data-v="both" class="on">Both ways</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="maxLoss">Allowed packet loss, %</label>
+          <input type="number" id="maxLoss" value="0" min="0" max="10" step="any">
+          <p class="help">0 = not a single packet may be lost (the RFC 2544 rule).</p>
+        </div>
+        <p class="help">The connection tests use the client and server addresses set on the <i>Realistic traffic</i> tab.</p>
+      </details>
+
+      <div class="field">
+        <label>Steps</label>
+        <ol class="steps" id="suitePlan"></ol>
+        <p class="help" id="suiteTime"></p>
+      </div>
+
+      <div class="go">
+        <button type="submit" class="primary big" id="suiteStart">▶ Start suite</button>
+        <button type="button" class="danger big" id="suiteStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="suiteMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Follow the steps</h2>
+      <div class="progress" id="suiteProg" hidden><div></div><span></span></div>
+      <ol class="steps live" id="suiteSteps"></ol>
+      <div class="tiles">
+        <div class="tile"><small>Sent</small><b id="uSent">–</b><em>Gbit/s, this step</em></div>
+        <div class="tile"><small>Received</small><b id="uRecv">–</b><em>Gbit/s, this step</em></div>
+        <div class="tile"><small>Step</small><b id="uStep">–</b><em id="uStepSub">of the suite</em></div>
+        <div class="tile"><small>Time left</small><b id="uLeft">–</b><em>about</em></div>
+      </div>
+      <div class="chart"><canvas id="suiteChart" aria-label="Throughput of the current step"></canvas></div>
+      <div class="legend" id="suiteLegend"></div>
+      <div id="suiteResult" class="result" hidden></div>
+    </div>
+  </section>
+
+  <!-- ============ SAVED RESULTS ============ -->
+  <section class="panel" id="panel-results" role="tabpanel" hidden>
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Saved results</h2>
+          <p class="sub">Every test is saved here when it ends. Open a report to print it or save it as PDF, or tick two results and compare them.</p>
+        </div>
+      </div>
+      <div class="restools">
+        <input type="search" id="resSearch" placeholder="Search by device, test or date…">
+        <button class="secondary" id="btnCompare" disabled>Compare selected</button>
+        <span class="muted" id="resCount"></span>
+      </div>
+      <div id="resList"></div>
+    </div>
+  </section>
 </main>
 
 <!-- dialogs -->
@@ -387,8 +499,10 @@
       <li><b>Pick a test.</b>
         <ul><li><b>Traffic blast</b> sends as many packets as you ask for and checks how many come back. Use it to find the device's maximum speed, and to see packet loss and delay.</li>
             <li><b>Packet size sweep</b> tests one packet size after the other (64 B up to jumbo) and finds the highest speed without loss for each, like the numbers on a data sheet (RFC 2544).</li>
-            <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking.</li></ul></li>
+            <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking.</li>
+            <li><b>Test suites</b> run several of these in a row and give one report. Not sure where to start? Run the <i>Quick health check</i>.</li></ul></li>
       <li><b>Press Start</b> and watch the graph. A summary with a clear pass/fail line appears when the test ends.</li>
+      <li><b>Every result is saved.</b> Under <i>Saved results</i> you can open a printable report (or save it as PDF), add notes, and compare two runs, for example before and after a firmware update.</li>
     </ol>
     <p class="sub"><b>Tip:</b> the <i>Packet size sweep</i> finds the maximum speed for you. In <i>Traffic blast</i>, start at 10 % and raise the speed until packets start getting lost.</p>
     <p class="sub">Only one test can run at a time. Everyone who opens this page sees the same running test.</p>

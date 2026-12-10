@@ -160,6 +160,29 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 since = 0
             return self._send(200, self.engine.status(since))
+        if p == "/report":
+            return self._static("report.html" if self._authed() else "login.html")
+        if p == "/api/results" or p.startswith("/api/results/"):
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            try:
+                if p == "/api/results":
+                    return self._send(200, self.engine.list_results())
+                rid = p[len("/api/results/"):]
+                rec = self.engine.get_result(rid)
+                if parse_qs(url.query).get("download"):
+                    return self._send(200, rec, headers={
+                        "Content-Disposition": 'attachment; filename="trex-result-%s.json"' % rid})
+                return self._send(200, rec)
+            except ValueError as e:
+                return self._send(404, {"error": str(e)})
+        if p == "/api/plan":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            try:
+                return self._send(200, self.engine.suite_preview(parse_qs(url.query)))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
         if p == "/api/hardware":
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -211,8 +234,14 @@ class Handler(BaseHTTPRequestHandler):
                 warns = self.engine.set_ports(body.get("ports", []))
                 return self._send(200, {"ok": True, "warnings": warns})
             if p == "/api/start":
-                self.engine.start(body.get("kind"), body.get("params", {}))
+                self.engine.start(body.get("kind"), body.get("params", {}), body.get("device", ""))
                 return self._send(200, {"ok": True})
+            if p.startswith("/api/results/") and p.endswith("/delete"):
+                self.engine.delete_result(p[len("/api/results/"):-len("/delete")])
+                return self._send(200, {"ok": True})
+            if p.startswith("/api/results/"):
+                e = self.engine.update_result(p[len("/api/results/"):], body.get("device"), body.get("notes"))
+                return self._send(200, e)
             if p == "/api/stop":
                 self.engine.stop()
                 return self._send(200, {"ok": True})
