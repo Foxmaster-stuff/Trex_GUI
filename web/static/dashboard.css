@@ -60,6 +60,8 @@ select { background: var(--card); color: var(--text); border: 1px solid var(--li
 .tchart h3 { margin: 0 0 2px; font-size: 14px; padding-right: 26px; }
 .tchart .sub { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .tchart canvas { height: 200px; cursor: crosshair; }
+.tchart .tleg { gap: 4px 14px; font-size: 11.5px; margin-top: 4px; }
+.tchart .tleg:empty { display: none; }
 .tchart .x { position: absolute; right: 10px; top: 8px; background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
 .tchart .x:hover { color: var(--bad); }
 .empty { color: var(--muted); text-align: center; padding: 26px 0; grid-column: 1 / -1; }

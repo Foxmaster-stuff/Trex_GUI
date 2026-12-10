@@ -203,7 +203,7 @@ function renderTrends() {
   const box = $('#charts');
   box.innerHTML = picked.length ? picked.map((l, i) => `<div class="card tchart"><button class="x" data-i="${i}" title="Remove this chart">×</button>
       <h3>${esc(l)}</h3><div class="sub">${esc(unit.get(l)[2] || 'value')} · ${unit.get(l)[3] === 'lower' ? 'lower is better' : 'higher is better'} · ${count.get(l)} test${count.get(l) === 1 ? '' : 's'}</div>
-      <canvas data-l="${esc(l)}"></canvas></div>`).join('')
+      <canvas data-l="${esc(l)}"></canvas><div class="legend tleg"></div></div>`).join('')
     : '<p class="empty">No saved results with numbers in this period yet. Run a test, and its key numbers show up here over time.</p>';
   $$('canvas', box).forEach((cv) => drawTrend(cv, cv.dataset.l, rs));
   $$('.x', box).forEach((b) => b.onclick = () => { picked.splice(+b.dataset.i, 1); localStorage.setItem(store, JSON.stringify(picked)); renderTrends(); });
@@ -221,8 +221,13 @@ const trendPts = new WeakMap();
 function drawTrend(canvas, label, rs) {
   const {c, w, h} = setup(canvas), L = 50, T = 8, B = 22;
   const pts = rs.filter((r) => (r.metrics || []).some((m) => m[0] === label))
-    .map((r) => ({r, t: r.started, v: r.metrics.find((m) => m[0] === label)[1], dev: devName(r)})).sort((a, b) => a.t - b.t);
+    .map((r) => ({r, t: r.started, v: r.metrics.find((m) => m[0] === label)[1], dev: devName(r) + '\u0001' + r.title}))
+    .sort((a, b) => a.t - b.t);
+  // one line per device and test: different tests of one device are not comparable with each other
   const devs = [...new Set(pts.map((p) => p.dev))];
+  const oneDev = new Set(devs.map((d) => d.split('\u0001')[0])).size === 1;
+  const oneTest = new Set(devs.map((d) => d.split('\u0001')[1])).size === 1;
+  const name = (d) => { const [dv, ti] = d.split('\u0001'); return oneTest ? dv : oneDev ? ti : dv + ' · ' + ti; };
   const ymax = niceMax(Math.max(...pts.map((p) => p.v), 0) || 1);
   axes(c, w, h, L, T, B, ymax, '');
   let t0 = Math.min(...pts.map((p) => p.t)), t1 = Math.max(...pts.map((p) => p.t));
@@ -232,17 +237,16 @@ function drawTrend(canvas, label, rs) {
   for (let i = 0; i <= 3; i++) { const t = t0 + (t1 - t0) * i / 3; c.fillText(dateStr(t), Math.min(w - 40, Math.max(L + 30, X(t))), h - 6); }
   devs.forEach((d, di) => {
     const col = PALETTE[di % PALETTE.length], dp = pts.filter((p) => p.dev === d);
-    c.strokeStyle = col; c.lineWidth = 1.8; c.beginPath(); dp.forEach((p, i) => (i ? c.lineTo(X(p.t), Y(p.v)) : c.moveTo(X(p.t), Y(p.v)))); c.stroke();
+    c.strokeStyle = col; c.lineWidth = 1.8; c.setLineDash(di >= PALETTE.length ? [5, 4] : []); c.beginPath(); dp.forEach((p, i) => (i ? c.lineTo(X(p.t), Y(p.v)) : c.moveTo(X(p.t), Y(p.v)))); c.stroke(); c.setLineDash([]);
     dp.forEach((p) => {
       const bad = ['fail', 'error'].includes(p.r.status);
       c.beginPath(); c.arc(X(p.t), Y(p.v), bad ? 5 : 4, 0, 7); c.fillStyle = bad ? '#ff5d5d' : col; c.fill();
       c.strokeStyle = '#171e2d'; c.lineWidth = 1.5; c.stroke(); p.x = X(p.t); p.y = Y(p.v); p.col = col;
     });
   });
-  if (devs.length > 1) {
-    c.textAlign = 'left'; c.font = '11px system-ui';
-    let x = L + 8; devs.forEach((d, di) => { c.fillStyle = PALETTE[di % PALETTE.length]; c.fillRect(x, T + 2, 10, 3); c.fillStyle = '#8d97ab'; c.fillText(d, x + 14, T + 7); x += 24 + c.measureText(d).width; });
-  }
+  const leg = canvas.nextElementSibling;
+  if (leg) leg.innerHTML = devs.length > 1 || !oneDev ? devs.map((d, di) =>
+    `<span><i style="border-color:${PALETTE[di % PALETTE.length]}${di >= PALETTE.length ? ';border-top-style:dashed' : ''}"></i>${esc(name(d))}</span>`).join('') : '';
   trendPts.set(canvas, pts);
   const unitOf = (rs.find((r) => (r.metrics || []).some((m) => m[0] === label)) || {metrics: []}).metrics.find((m) => m[0] === label);
   canvas.onmousemove = (e) => {
@@ -253,7 +257,7 @@ function drawTrend(canvas, label, rs) {
     if (!best) { tip.hidden = true; canvas.style.cursor = 'crosshair'; canvas._hit = null; return; }
     canvas.style.cursor = 'pointer'; canvas._hit = best;
     tip.hidden = false; tip.style.left = Math.min(innerWidth - 350, e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
-    tip.innerHTML = `<b>${fmt(best.v, 4)} ${esc(unitOf ? unitOf[2] : '')}</b> · ${esc(dateStr(best.t))}<br>${esc(best.dev)}<br>
+    tip.innerHTML = `<b>${fmt(best.v, 4)} ${esc(unitOf ? unitOf[2] : '')}</b> · ${esc(dateStr(best.t))}<br>${esc(best.dev.split('\u0001')[0])}<br>
       <span class="muted">${esc(best.r.title)}</span><br><span class="badge ${best.r.status}">${ST[best.r.status] || best.r.status}</span> <span class="muted">click to open the report</span>`;
   };
   canvas.onmouseleave = () => { $('#tip').hidden = true; };
