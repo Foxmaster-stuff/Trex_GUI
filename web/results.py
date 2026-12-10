@@ -161,6 +161,16 @@ def _title(kind, p, suite_name=None):
         sz = p.get("sizes") or []
         return "RFC 2544: %s, %s" % (("%d–%d B (%d sizes)" % (sz[0], sz[-1], len(sz))) if len(sz) > 1 else "%s B" % (sz[0] if sz else "?"),
                                      _dir_text(p))
+    if kind == "replay":
+        tm = p.get("timing")
+        if tm == "recorded":
+            sp = "as recorded" if (p.get("speedup") or 1) == 1 else "%g× as fast as recorded" % p["speedup"]
+        elif tm == "percent":
+            sp = "at %g %% of the line" % (p.get("rate_value") or 0)
+        else:
+            sp = "at %s packets/s" % format(int(p.get("pps") or 0), ",")
+        rep = ", %s times" % format(p["repeat"], ",") if (p.get("repeat") or 1) > 1 else ""
+        return "Replay: %s, %s%s, %s" % (p.get("file_name", "?"), sp, rep, _dir_text(p))
     if kind == "failover":
         return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
     if kind == "qos":
@@ -252,6 +262,31 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             st, h = "fail", "%s lost (%.3f %%)" % (_pk(lost), loss)
         if sent:
             h += " · %.2f Gbit/s received" % (sum(d["avg_rx_bps"] for d in ds) / 1e9)
+    elif kind == "replay":
+        ds = r.get("directions", [])
+        sent = sum(d["sent"] for d in ds)
+        got = sum(d["received"] for d in ds)
+        lost = sum(d["lost"] for d in ds)
+        loss = 100.0 * lost / sent if sent else 0.0
+        m.append(["Throughput received", _g(sum(d["avg_rx_bps"] for d in ds)), "Gbit/s", "higher"])
+        m.append(["Packets per second received", _mp(sum(d.get("avg_rx_pps", 0) for d in ds)), "Mpps", "higher"])
+        m.append(["Packets lost", round(loss, 6), "%", "lower"])
+        limit = p.get("max_loss_pct") or 0.0
+        if not sent:
+            st, h = "stopped" if stopped else "fail", "No packets were sent (are the links up?)"
+        elif not got:
+            st, h = "fail", "Nothing came back through the device"
+        elif lost == 0:
+            st, h = "pass", "No packets lost: %s replayed" % _pk(sent)
+        elif loss <= limit:
+            st, h = "pass", "%s lost (%.4f %%), within the allowed %g %%" % (_pk(lost), loss, limit)
+        elif loss < 1e-3 and not limit:
+            st, h = "warn", "Almost no loss: %s (%.5f %%)" % (_pk(lost), loss)
+        else:
+            st, h = "fail", "%s of %s packets lost (%.3f %%)" % (format(lost, ","), format(sent, ","), loss)
+        want = sum(d.get("expected", 0) for d in ds)
+        if sent and want and sent < want * 0.999 and not stopped and not p.get("max_seconds"):
+            h += " · only %s of the %s packets were sent" % (format(sent, ","), format(want, ","))
     elif kind == "rfc2544":
         rows = r.get("throughput", [])
         for row in rows:

@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {rfc2544: 'sweep', failover: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -456,6 +456,13 @@ $('#stlForm').onsubmit = async (e) => {
       max_outage_ms: $('#foMax').value || null, ...pktOpts('stl')}, $('#stlMsg'));
     return;
   }
+  if (segValue('stlmode') === 'replay') {
+    await startTest('replay', {pairs: selectedPairs('stl'), direction: segValue('direction'), file: $('#rpFile').value,
+      timing: $('#rpTiming').value, speedup: +$('#rpSpeedup').value, rate_value: +$('#rpRate').value, repeat: +$('#rpRepeat').value || 1,
+      max_seconds: $('#rpMax').value || null, max_loss_pct: +$('#rpLoss').value || 0, addresses: $('#rpAddr').value,
+      squeeze: $('#rpSqueeze').checked, keep_vlan: $('#rpKeepVlan').checked}, $('#stlMsg'));
+    return;
+  }
   if (segValue('stlmode') === 'qos') {
     await startTest('qos', {pairs: selectedPairs('stl'), direction: segValue('direction'), classes: qosClasses.map((c) => ({...c})),
       duration: +$('#duration').value, flows: +$('#flows').value, max_loss_pct: +$('#qosLoss').value || 0,
@@ -647,7 +654,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
@@ -762,6 +769,7 @@ function renderStlResult(T) {
   const el = $('#stlResult');
   if ((T && T.kind === 'qos') || (!T && segValue('stlmode') === 'qos')) return renderQosResult(T, el);
   if ((T && T.kind === 'failover') || (!T && segValue('stlmode') === 'failover')) return renderFailoverResult(T, el);
+  if ((T && T.kind === 'replay') || (!T && segValue('stlmode') === 'replay')) return renderReplayResult(T, el);
   if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
   el.hidden = false;
   if (T.error) {
@@ -1381,7 +1389,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {rfc2544: 'RFC 2544', failover: 'Failover', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1428,7 +1436,7 @@ async function poll() {
     since = st.next;
     const first = !S; S = st;
     if (st.role === 'viewer' && !document.body.classList.contains('ro')) setReadOnly();
-    if (first && st.test && ['qos', 'failover'].includes(st.test.kind)) {
+    if (first && st.test && ['qos', 'failover', 'replay'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
     if (first && st.test && ['burst', 'rfc2544'].includes(st.test.kind)) {
@@ -1552,6 +1560,9 @@ function syncStlMode() {
   $$('#stlForm .w-blast').forEach((e) => { e.hidden = m !== 'blast'; });
   $$('#stlForm .w-qos').forEach((e) => { e.hidden = !q; });
   $$('#stlForm .w-fo').forEach((e) => { e.hidden = m !== 'failover'; });
+  $$('#stlForm .w-rp').forEach((e) => { e.hidden = m !== 'replay'; });
+  $$('#stlForm .w-nrp').forEach((e) => { e.hidden = m === 'replay'; });
+  if (m === 'replay') { if (!pcapsLoaded) loadPcaps(); rpHelp(); }
   $$('#stlForm .w-nqos').forEach((e) => { e.hidden = q; });
   if (q) { drawQos(); if (+$('#duration').value < 60) $('#duration').value = 60; }
   if (m === 'failover') { if (+$('#duration').value < 60) $('#duration').value = 120; foHelp(); }
@@ -1619,6 +1630,126 @@ function renderFailoverResult(T, el) {
       <td>${(d.windows || []).map((w) => `${secs(w.start)}${w.end != null ? '' : ' (never came back)'}: ${fms(w.ms)}`).join('<br>') || '–'}</td>
       <td>${d.latency ? `${usec(d.latency.avg)} / ${usec(d.latency.max)}` : '–'}</td></tr>`).join('')}</tbody></table>
     <div class="explain">Measured at ${int(T.params.pps)} packets per second per direction: each lost packet is ${(1000 / T.params.pps).toPrecision(2)} ms without traffic. Gap times are accurate to about a second; the gap lengths to the packet.${ds.some((d) => d.extra) ? ' "Extra" packets arrived more often than they were sent (duplicates or flooding while the network converged).' : ''}</div>`;
+}
+
+// ------------------------------------------------------------------ replaying a capture file
+let pcaps = [], pcapsLoaded = false;
+const fsize = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`;
+async function loadPcaps(select) {
+  try {
+    const r = await api('/api/pcaps');
+    pcaps = r.files; pcapsLoaded = true;
+    const cur = select || $('#rpFile').value;
+    const up = pcaps.filter((f) => f.source === 'upload'), cap = pcaps.filter((f) => f.source === 'capture');
+    const opt = (f) => `<option value="${esc(f.id)}">${esc(f.name)} (${f.info ? int(f.info.usable) + ' packets, ' : ''}${fsize(f.size)})</option>`;
+    $('#rpFile').innerHTML = (pcaps.length ? '' : '<option value="">No capture files yet: upload one</option>') +
+      (up.length ? `<optgroup label="Uploaded">${up.map(opt).join('')}</optgroup>` : '') +
+      (cap.length ? `<optgroup label="Taken on this tester (setup check / capture)">${cap.map(opt).join('')}</optgroup>` : '');
+    if (cur && pcaps.some((f) => f.id === cur)) $('#rpFile').value = cur;
+    $('#rpUpMsg').textContent = `Uploaded files use ${fsize(r.used)} of ${fsize(r.max_total)}.`;
+  } catch (x) { $('#rpUpMsg').textContent = x.message; }
+  rpHelp();
+}
+const bitrate = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} Gbit/s` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbit/s` : b >= 1e3 ? `${(b / 1e3).toFixed(1)} kbit/s` : `${Math.round(b)} bit/s`;
+const prate = (n) => n >= 100 ? int(n) : n.toFixed(n >= 10 ? 1 : 2);
+function rpFileInfo() { return pcaps.find((f) => f.id === $('#rpFile').value); }
+function rpHelp() {
+  const f = rpFileInfo(), i = f && f.info, tm = $('#rpTiming').value;
+  $('#stlForm .rp-rec').hidden = tm !== 'recorded'; $('#stlForm .rp-rate').hidden = tm === 'recorded';
+  $('#rpRateUnit').textContent = tm === 'pps' ? 'packets/s per port' : '% of the line';
+  $('#rpDelete').hidden = !f || f.source !== 'upload';
+  if (!f) { $('#rpInfo').innerHTML = ''; $('#rpHelp').textContent = ''; return; }
+  if (!i) {
+    $('#rpInfo').innerHTML = '<p class="help">Captured on this tester. Its details are read when the test starts.</p>';
+    $('#rpHelp').textContent = ''; return;
+  }
+  const pr = i.protocols, tot = i.usable || 1, share = (n) => `${Math.round(100 * n / tot)} %`;
+  const sz = ['< 128 B', '128–511 B', '512–1023 B', '1024–1518 B', 'jumbo'];
+  const skipped = (i.not_ip || 0) + (i.unsupported || 0) + (i.too_big || 0);
+  $('#rpInfo').innerHTML = `<table><tbody>
+    <tr><th>Packets</th><td>${int(i.usable)} IP packets${skipped ? ` <span class="muted">(${int(skipped)} other${skipped === 1 ? '' : 's'} left out${i.not_ip ? ': ARP, spanning tree and the like' : ''})</span>` : ''}</td></tr>
+    <tr><th>Recorded over</th><td>${i.duration < 1 ? (i.duration * 1000).toFixed(1) + ' ms' : secs(i.duration)}${i.longest_pause > 1 ? ` <span class="muted">(longest pause ${secs(i.longest_pause)}; ${secs(i.duration_squeezed)} with pauses shortened)</span>` : ''}</td></tr>
+    <tr><th>Average</th><td>${i.gbps != null ? `${bitrate(i.gbps * 1e9)}, ${prate(i.pps)} packets/s, ` : ''}${Math.round(i.avg_size)} B per packet (${i.min_size}–${i.max_size} B)</td></tr>
+    <tr><th>Contents</th><td>${[['IPv4', i.ipv4], ['IPv6', i.ipv6]].filter(([, n]) => n).map(([k, n]) => `${k} ${share(n)}`).join(', ')} · ${Object.entries(pr).filter(([, n]) => n).map(([k, n]) => `${k} ${share(n)}`).join(', ')} · ${int(i.conversations)} conversation${i.conversations === 1 ? '' : 's'}</td></tr>
+    <tr><th>Sizes</th><td>${i.sizes.map((n, k) => n ? `${sz[k]}: ${share(n)}` : '').filter(Boolean).join(' · ')}</td></tr>
+    ${i.top && i.top.length ? `<tr><th>Busiest</th><td>${i.top.slice(0, 3).map((c) => `${esc(c.a)} ↔ ${esc(c.b)} (${int(c.packets)})`).join('<br>')}</td></tr>` : ''}
+    ${i.tagged || i.cut || i.pppoe ? `<tr><th>Note</th><td>${i.pppoe ? `${int(i.pppoe)} packet${i.pppoe === 1 ? ' is' : 's are'} PPPoE (DSL): the IP packet inside is sent. ` : ''}${i.tagged ? `${int(i.tagged)} packet${i.tagged === 1 ? ' carries' : 's carry'} VLAN tags. ` : ''}${i.cut ? `${int(i.cut)} packet${i.cut === 1 ? ' was' : 's were'} cut short when captured; ${i.cut === 1 ? 'it is' : 'they are'} filled up to the real length.` : ''}</td></tr>` : ''}
+  </tbody></table>`;
+  const rep = +$('#rpRepeat').value || 1, dur = $('#rpSqueeze').checked ? i.duration_squeezed : i.duration;
+  let est, txt;
+  if (tm === 'recorded') {
+    const x = +$('#rpSpeedup').value || 1;
+    est = dur / x * rep;
+    txt = i.gbps == null ? '' : x === 1 ? `Averages ${bitrate(i.gbps * 1e9)}, with the bursts as recorded.`
+      : `Averages ${bitrate(i.gbps * 1e9 * x)} at ${x}×; the bursts in the file are ${x}× faster too.`;
+  } else {
+    const line = S ? Math.min(...selectedPairs('stl').map((k) => (S.ports[2 * k].info.speed || 10))) : 10;
+    const v = +$('#rpRate').value || 0, top = line * 1e9 / 8 / (i.avg_size + 20);
+    const p = tm === 'pps' ? v : v / 100 * top;
+    est = p ? i.usable / p * rep : 0;
+    txt = `${int(p)} packets/s${tm === 'pps' ? ` (${(100 * p / top).toFixed(1)} % of the ${line}G line at this file's sizes)` : ''}. The file's own timing is ignored.`;
+  }
+  const lim = +$('#rpMax').value || 0;
+  if (lim) est = Math.min(est, lim);
+  $('#rpHelp').textContent = `${txt} Takes about ${est < 1 ? 'a second' : secs(est)}${rep > 1 ? ` (${int(rep)} times through the file)` : ''}.`;
+}
+['#rpFile', '#rpTiming', '#rpSqueeze'].forEach((q) => $(q).addEventListener('change', rpHelp));
+['#rpSpeedup', '#rpRate', '#rpRepeat', '#rpMax'].forEach((q) => $(q).addEventListener('input', rpHelp));
+$('#rpTiming').addEventListener('change', () => { if ($('#rpTiming').value === 'pps' && +$('#rpRate').value <= 100) $('#rpRate').value = 10000; if ($('#rpTiming').value === 'percent' && +$('#rpRate').value > 100) $('#rpRate').value = 10; rpHelp(); });
+$('#rpUpload').onclick = () => $('#rpPick').click();
+$('#rpPick').onchange = () => {
+  const file = $('#rpPick').files[0];
+  if (!file) return;
+  const msg = $('#rpUpMsg');
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/pcaps/upload?name=' + encodeURIComponent(file.name));
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = (e) => { if (e.lengthComputable) msg.textContent = `Uploading ${esc(file.name)}: ${Math.round(100 * e.loaded / e.total)} %`; };
+  x.upload.onload = () => { msg.textContent = 'Reading the file…'; };
+  x.onload = () => {
+    let j = {};
+    try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+    $('#rpPick').value = '';
+    if (x.status === 200) { msg.textContent = `${file.name} is ready.`; loadPcaps(j.id); }
+    else msg.innerHTML = `<span class="err">${esc(j.error || 'Upload failed (' + x.status + ')')}</span>`;
+  };
+  x.onerror = () => { msg.innerHTML = '<span class="err">The upload failed: the connection was lost.</span>'; $('#rpPick').value = ''; };
+  msg.textContent = `Uploading ${file.name}…`;
+  x.send(file);
+};
+$('#rpDelete').onclick = async () => {
+  const f = rpFileInfo();
+  if (!f || !confirm(`Delete ${f.name} from the tester? Results of earlier replays stay.`)) return;
+  try { await api(`/api/pcaps/${encodeURIComponent(f.id)}/delete`, {}); await loadPcaps(); } catch (x) { alert(x.message); }
+};
+function renderReplayResult(T, el) {
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const rp = T.replay || {}, p = T.params;
+  if (!T.result) {
+    const last = samples[samples.length - 1];
+    const head = rp.stage === 'preparing' || T.phase === 'preparing'
+      ? verdict('warn', '…', 'Preparing the file', `${int(rp.prepared || 0)} packets read so far. Large files take a while.`)
+      : verdict('ok', '▶', `Replaying ${esc(p.file_name)}`, p.repeat > 1 && rp.loop ? `Time ${int(rp.loop)} of ${int(p.repeat)}` : '');
+    const dirs = dirsOf(p.direction, p.pairs || [0]);
+    el.innerHTML = head + (last ? `<table><thead><tr><th>Direction</th><th>Sent so far</th><th>Arrived so far</th></tr></thead><tbody>
+      ${dirs.map(([t, r]) => `<tr><th>Port ${t} → ${r}</th><td>${int(last['opk' + t])}</td><td>${int(last['ipk' + r])}</td></tr>`).join('')}</tbody></table>` : '');
+    return;
+  }
+  const sm = T.summary || {}, st = sm.status || 'info';
+  const icon = {pass: '✔', fail: '✖', warn: '!'}[st] || 'i', cl = {pass: 'ok', fail: 'bad', warn: 'warn'}[st] || 'warn';
+  const title = {pass: 'The device passed the replayed traffic', fail: 'Packets were lost', warn: 'Finished, with a warning'}[st] || 'Replay finished';
+  const ds = T.result.directions || [], pr = T.result.prep || {};
+  const sk = pr.skipped || {}, left = (sk.not_ip || 0) + (sk.unsupported || 0) + (sk.too_big || 0);
+  el.innerHTML = verdict(cl, icon, title, esc(sm.headline || '')) + `<table>
+    <thead><tr><th>Direction</th><th>Sent</th><th>Received</th><th>Lost</th><th>Avg speed sent / received</th></tr></thead>
+    <tbody>${ds.map((d) => `<tr><th>Port ${d.from} → ${d.to}</th><td>${int(d.sent)}${d.expected && d.sent < d.expected ? ` <span class="muted">of ${int(d.expected)}</span>` : ''}</td><td>${int(d.received)}${d.extra ? ` <span class="muted">(+${int(d.extra)} extra)</span>` : ''}</td>
+      <td>${int(d.lost)} (${pct(d.loss_pct)})</td><td>${gbps(d.avg_tx_bps)} / ${gbps(d.avg_rx_bps)} Gbit/s</td></tr>`).join('')}</tbody></table>
+    <div class="explain">${esc(p.file_name)}: ${int(p.packets)} IP packets${p.repeat > 1 ? `, ${int(T.result.loops || p.repeat)} times through` : ''}, sent in ${secs(T.result.send_seconds || 0)}.
+      ${left ? `${int(left)} packet${left === 1 ? '' : 's'} of the file ${left === 1 ? 'was' : 'were'} left out (not IP${sk.too_big ? ', or too large' : ''}).` : ''}
+      ${p.addresses === 'tester' ? 'IP addresses were changed to the tester\'s port addresses.' : 'IP addresses as in the file.'}
+      ${ds.some((d) => d.extra) ? '"Extra" packets arrived that were not sent from the other port: the device\'s own traffic (LLDP, spanning tree, ARP) or flooding.' : ''}</div>`;
 }
 
 // ------------------------------------------------------------------ setup check and packet capture

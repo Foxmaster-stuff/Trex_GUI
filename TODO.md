@@ -37,6 +37,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Failover test:** pull a cable on a device with a redundant path (or fail over a firewall pair) and compare the gap with the device's own logs. Check that background packets from the device (LLDP, STP) do not hide small losses, and that the gap windows show the right second.
 
 - [ ] **Tester limit detection:** run 64 B at 100 % both ways on this VM and check that the notes appear when TRex cannot keep up (CPU, sent < requested, `rx_out_of_buffer` on the ConnectX-5). Make sure a normal run shows no false warnings (TRex's `tx_expected_pps` vs `tx_pps`, first/last second skipped).
+- [ ] **Replay:** replay a real capture (e.g. TRex's `cap2/http_get.pcap`) through a switch and a router: check the loss counts per direction, that "both ways" keeps requests before replies, that L3 address rewriting gets routed, and how fast one port can replay (it runs on one core per port; the result warns when TRex falls behind the requested speed). TRex accepted the prepared files with the links down (timing, rate and time limit worked), but no packet has gone through a device yet.
 - [ ] **RFC 2544:** run the full report once against a known device and compare with its data sheet; check the delay steps use the right rates and the frame-loss steps stop after two clean steps.
 
 ## Alerts

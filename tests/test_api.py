@@ -75,8 +75,36 @@ class Api(unittest.TestCase):
         r = Client(self.url, token=tok["token"])
         self.assertEqual(r.get("/api/results")[0], 200)
         self.assertEqual(r.post("/api/start", {"kind": "stl", "params": {}})[0], 403)
+        self.assertEqual(r.req("POST", "/api/pcaps/upload?name=x.pcap", b"x" * 40, ctype="application/octet-stream")[0], 403)
         code, full = self.admin.post("/api/tokens", {"name": "full test"})
         self.assertEqual(Client(self.url, token=full["token"]).post("/api/tokens", {"name": "x"})[0], 403)   # tokens cannot make tokens
+
+    def test_capture_files(self):
+        import os
+        import pcapgen
+        import test_replay
+        path = os.path.join(harness.TMP, "api.pcap")
+        test_replay.sample(path)
+        raw = open(path, "rb").read()
+        up = lambda c, ctype="application/octet-stream": c.req("POST", "/api/pcaps/upload?name=api.pcap", raw, ctype=ctype)
+        self.assertEqual(up(self.admin, "application/json")[0], 415)
+        self.assertEqual(up(Client(self.url))[0], 401)
+        code, m = up(self.admin)
+        self.assertEqual(code, 200, m)
+        self.assertEqual(m["info"]["usable"], 5)
+        code, junk = self.admin.req("POST", "/api/pcaps/upload?name=junk.pcap", b"nonsense" * 10, ctype="application/octet-stream")
+        self.assertEqual(code, 400)
+        self.assertIn("not a capture file", junk["error"])
+        code, lst = self.admin.get("/api/pcaps")
+        self.assertIn(m["id"], [f["id"] for f in lst["files"]])
+        code, out = self.admin.post("/api/start", {"kind": "replay", "params": {"file": m["id"], "speedup": 2, "repeat": 3}})
+        self.assertEqual(code, 200, out)
+        t = harness.wait_saved(self.engine)
+        self.assertEqual(t["summary"]["status"], "pass")
+        self.assertTrue(t["title"].startswith("Replay: api.pcap"))
+        self.assertEqual(self.admin.post("/api/pcaps/%s/delete" % m["id"])[0], 200)
+        self.assertEqual(self.admin.post("/api/pcaps/%s/delete" % m["id"])[0], 400)
+        self.assertEqual(self.admin.post("/api/pcaps/cap:x.pcap/delete")[0], 400)
 
     def test_backup_download(self):
         code, body = self.admin.get("/api/backup?results=0", raw=True)

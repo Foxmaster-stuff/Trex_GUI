@@ -67,6 +67,13 @@ def fake_result(kind, plan):
                                                                      "latency": dict(lat), "rate_gbps": 1} for tx, rx in dirs]}
                             for c in plan["classes"]]
         return r
+    if kind == "replay":
+        n = plan["summary"]["packets"] * plan["repeat"]
+        return {"directions": [{k: v for k, v in dict(d(tx, rx), sent=n, received=n, expected=n).items() if k != "latency"}
+                               for tx, rx in dirs],
+                "prep": {"a": n, "b": n, "skipped": {"not_ip": 1, "unsupported": 0, "too_big": 0}, "cut": 0},
+                "loops": plan["repeat"], "send_seconds": 2.0,
+                "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": None, "notes": [], "limited": False}}
     if kind == "failover":
         return {"pps": plan["pps"], "windows": [{"from": tx, "to": rx, "start": 12.0, "end": 13.0, "lost": 30000, "ms": 300.0} for tx, rx in dirs],
                 "directions": [dict(d(tx, rx, 30000), outage_ms=300.0, extra=0, warm_lost=0, recovered=True,
@@ -108,6 +115,8 @@ def fake_run(self, kind, plan):
             t["sweep"] = {"rows": t["result"]["throughput"], "current": None}
             t["rfc"] = {"phase": "done", "phases": ["throughput", "latency", "frameloss", "b2b"], "latency": t["result"]["latency"],
                         "frameloss": t["result"]["frameloss"], "current": None}
+        elif kind == "replay":
+            t["replay"] = {"stage": "done", "prepared": plan["summary"]["packets"], "loop": plan["repeat"], "repeat": plan["repeat"]}
         elif kind == "failover":
             t["failover"] = {"stage": "trigger", "warmup": plan["warmup"], "outage_ms": {}, "warm_lost": {}, "windows": t["result"]["windows"]}
         t["phase"] = "done"

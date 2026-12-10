@@ -329,7 +329,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 #dlgBackup .row { display: flex; gap: 10px; margin-top: 8px; }
 
 /* read-only sign-in */
-body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
+body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
 body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }
@@ -388,3 +388,8 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 .rfcparts li.done::before { content: "✓ "; }
 .rfcparts li.now { background: #e8effd; color: var(--accent); font-weight: 600; }
 .rfcparts li small { display: block; font-weight: 400; color: #4a5568; }
+
+/* replay: what is in the chosen capture file */
+.rpinfo table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.rpinfo th { text-align: left; font-weight: 600; color: var(--muted, #666); padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; width: 1%; }
+.rpinfo td { padding: 3px 0; }

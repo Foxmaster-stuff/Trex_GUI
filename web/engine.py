@@ -38,6 +38,7 @@ from targets import TargetStore, summary_of, check_text, devices_and_versions, c
 from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
 import health  # noqa: E402
+import replay  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -45,7 +46,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
@@ -306,6 +307,7 @@ class Engine(ChecksMixin):
         self._step_samples = {}
         self.results = ResultStore(data_dir)
         self.targets = TargetStore(data_dir)
+        self.pcaps = replay.Library(data_dir)
         self.alerter = Alerter(data_dir, self.hostname)
         self._soak = None
         self.job = None                      # last setup check / packet capture (not a saved test)
@@ -671,6 +673,8 @@ class Engine(ChecksMixin):
             return self._plan_failover(params)
         if kind == "rfc2544":
             return self._plan_rfc2544(params)
+        if kind == "replay":
+            return self._plan_replay(params)
         if kind == "suite":
             return self._plan_suite(params)
         if kind == "soak":
@@ -1175,6 +1179,226 @@ class Engine(ChecksMixin):
         t["result"] = res
         t["phase"] = "done"
 
+    # ------------------------------------------------------------------ replaying a capture file
+    def _plan_replay(self, prm):
+        """Send the packets of an uploaded capture through the device, at its own timing or at a set rate."""
+        pairs = self._pairs_param(prm)
+        direction, dirs = self._directions(prm.get("direction", "both"), pairs)
+        fid = prm.get("file")
+        if not fid:
+            raise ValueError("Pick a capture file first (upload one with ⬆)")
+        try:
+            meta, path = self.pcaps.get(fid)
+        except replay.CaptureError as e:
+            raise ValueError(str(e))
+        if not meta:
+            raise ValueError("That capture file no longer exists")
+        info = meta["info"]
+        timing = prm.get("timing", "recorded")
+        try:
+            given = lambda k, d: d if prm.get(k) in (None, "") else prm.get(k)
+            speedup = float(given("speedup", 1))
+            value = float(given("rate_value", 0))
+            repeat = int(given("repeat", 1))
+            limit = prm.get("max_seconds")
+            limit = float(limit) if limit not in (None, "", 0, "0") else None
+            max_loss = float(prm.get("max_loss_pct") or 0)
+        except Exception:
+            raise ValueError("The replay settings must be numbers")
+        if not 1 <= repeat <= 100000:
+            raise ValueError("Repeat the file 1 to 100,000 times")
+        if limit is not None and not 1 <= limit <= 86400:
+            raise ValueError("The time limit must be 1 second to 24 hours")
+        if not 0 <= max_loss <= 100:
+            raise ValueError("Allowed loss must be 0 to 100 %")
+        squeeze = prm.get("squeeze", True) not in (False, 0, "0", "false")
+        addresses = prm.get("addresses", "auto")
+        if addresses not in ("auto", "keep", "tester"):
+            raise ValueError("Pick which IP addresses to use")
+        if addresses == "auto":
+            addresses = "tester" if any(self.port_cfg[q]["mode"] == "L3" for d in dirs for q in d) else "keep"
+        fdur = info["duration_squeezed"] if squeeze else info["duration"]
+        line = min(self._line_gbps(tx) for tx, _ in dirs)
+        top_pps = line * 1e9 / 8 / (info["avg_size"] + 20)
+        pps = None
+        if timing == "recorded":
+            if not 0.01 <= speedup <= 10000:
+                raise ValueError("Speed-up must be between 0.01 and 10,000 times")
+            avg = info["bytes"] * 8 / fdur / 1e9 if fdur > 0 else None
+            if avg and avg * speedup > line:
+                raise ValueError("At %g× this file averages %.1f Gbit/s: more than the %gG port can send. Use a smaller speed-up."
+                                 % (speedup, avg * speedup, line))
+            est = fdur / speedup * repeat
+        elif timing in ("pps", "percent"):
+            pps = value if timing == "pps" else value / 100.0 * top_pps
+            if timing == "percent" and not 0 < value <= 100:
+                raise ValueError("Speed must be more than 0 and at most 100 % of the line")
+            if not 1 <= pps <= top_pps * 1.0001:
+                raise ValueError("Packets per second must be between 1 and %s (the line at this file's average %d B)"
+                                 % (format(int(top_pps), ","), info["avg_size"]))
+            est = info["usable"] / pps * repeat
+        else:
+            raise ValueError("Pick how fast to replay the file")
+        if limit:
+            est = min(est, limit)
+        if est > 86400:
+            raise ValueError("This would take %.0f hours. Repeat the file fewer times or set a time limit (at most 24 hours)." % (est / 3600))
+        summary = {"direction": direction, "pairs": pairs, "file": meta["id"], "file_name": meta["name"],
+                   "packets": info["usable"], "file_duration": round(fdur, 3), "avg_size": info["avg_size"],
+                   "timing": timing, "speedup": speedup if timing == "recorded" else None,
+                   "pps": round(pps, 1) if pps else None, "rate_value": value if timing == "percent" else None,
+                   "repeat": repeat, "max_seconds": limit, "squeeze": squeeze, "keep_vlan": bool(prm.get("keep_vlan")),
+                   "addresses": addresses, "max_loss_pct": max_loss, "duration": max(1, int(math.ceil(est)))}
+        return {"dirs": dirs, "pairs": pairs, "path": path, "duration": summary["duration"], "est": est,
+                "summary": summary, "timing": timing, "speedup": speedup, "pps": pps, "repeat": repeat, "limit": limit}
+
+    def _replay_files(self, plan, t, rp):
+        """Prepare the files each sending port replays. -> list of (port, path, first_ts, stats)."""
+        s = plan["summary"]
+        work = self.pcaps.work_dir()
+        for f in os.listdir(work):
+            try:
+                os.remove(os.path.join(work, f))
+            except OSError:
+                pass
+        cache, jobs = {}, []
+
+        def progress(n):
+            rp["prepared"] = n
+            self._set("running", "Preparing the capture file: %s packets read" % format(n, ","))
+        for k in plan["pairs"]:
+            a, b = 2 * k, 2 * k + 1
+            tags = {"a": replay.vlan_bytes(self._tags(a)), "b": replay.vlan_bytes(self._tags(b))}
+            addrs = None
+            if s["addresses"] == "tester":
+                addrs = {}
+                for side, q in (("a", a), ("b", b)):
+                    cfg = self.port_cfg[q]
+                    addrs[side] = {4: socket.inet_aton(cfg["ip"]),
+                                   6: socket.inet_pton(socket.AF_INET6, cfg["ipv6"]) if cfg.get("ipv6") else None}
+            key = repr((tags, addrs))
+            if key not in cache:
+                out = {side: os.path.join(work, "%s-%d-%s.pcap" % (t["id"], k, side)) for side in "ab"}
+                st = replay.prepare(plan["path"], out, s["direction"], s["keep_vlan"], tags, addrs,
+                                    1.0 if s["squeeze"] else None, progress)
+                cache[key] = (out, st)
+            out, st = cache[key]
+            rp["prep"] = {"a": st["a"] and st["a"]["packets"], "b": st["b"] and st["b"]["packets"],
+                          "skipped": st["skipped"], "cut": st["cut"]}
+            for side, q in (("a", a), ("b", b)):
+                if st[side]:
+                    jobs.append((q, out[side], st[side]["first"], st[side]))
+        if not jobs:
+            raise ValueError("Nothing left to send: the file has no IPv4 or IPv6 packets that fit")
+        return jobs
+
+    def _run_replay(self, plan, t):
+        c = self.client
+        s = plan["summary"]
+        rp = t["replay"] = {"stage": "preparing", "prepared": 0, "loop": 0, "repeat": plan["repeat"]}
+        try:
+            jobs = self._replay_files(plan, t, rp)
+            txs = sorted(j[0] for j in jobs)
+            rxs = [q ^ 1 for q in txs]
+            dirs = [(q, q ^ 1) for q in txs]
+            recorded = plan["timing"] == "recorded"
+            speedup = plan["speedup"] if recorded else 1.0
+            ipg = None if recorded else 1e6 / plan["pps"]
+            # both directions at the recorded timing: start each loop together so requests and replies keep their order
+            aligned = recorded and any((q ^ 1) in txs for q in txs)
+            loops, count = (plan["repeat"], 1) if aligned else (1, plan["repeat"])
+            t0_first = min(j[2] for j in jobs)
+            with self.lock:
+                c.reset(ports=self._all_ports())
+                self._apply_ports()
+                c.clear_stats()
+                xs0 = health.snapshot(c, sorted(set(txs) | set(rxs)))
+            first_sample = len(self.samples)
+            t["phase"] = "running"
+            rp["stage"] = "sending"
+            self._set("running", "Replaying %s" % s["file_name"])
+            deadline = time.time() + plan["limit"] if plan["limit"] else None
+            clock = {"start": time.time(), "end": None}
+
+            def driver():
+                try:
+                    for i in range(loops):
+                        if self._stop_req.is_set() or (deadline and time.time() >= deadline - 0.01):
+                            break
+                        rp["loop"] = i + 1
+                        ts = time.time()
+                        for q, path, first, _ in sorted(jobs, key=lambda j: j[2]):
+                            if aligned:
+                                while not self._stop_req.is_set():
+                                    wait = ts + (first - t0_first) / speedup - time.time()
+                                    if wait <= 0:
+                                        break
+                                    time.sleep(min(wait, 0.2))
+                            dur = max(0.01, deadline - time.time()) if deadline else -1
+                            with self.lock:
+                                c.push_remote(path, ports=[q], ipg_usec=ipg, speedup=speedup, count=count, duration=dur,
+                                              force=True)
+                        while not self._stop_req.is_set():
+                            time.sleep(0.05)
+                            with self.lock:
+                                if not c.is_traffic_active(ports=txs):
+                                    break
+                except Exception as e:
+                    traceback.print_exc()
+                    rp["error"] = str(e)
+                finally:
+                    clock["end"] = time.time()
+                    rp["stage"] = "done"
+
+            th = threading.Thread(target=driver, daemon=True)
+            th.start()
+            self._sample_loop(t, lambda: rp["stage"] != "done", plan["est"] * 4 + 120, lambda st, prev: {})
+            t["phase"] = "finishing"
+            with self.lock:
+                if c.is_traffic_active(ports=txs):
+                    c.stop(ports=txs)
+            th.join(10)
+            if rp.get("error"):
+                raise RuntimeError("TRex could not replay the file: %s" % rp["error"])
+            time.sleep(1.5)
+            with self.lock:
+                st = c.get_stats()
+                xs1 = health.snapshot(c, sorted(set(txs) | set(rxs)))
+            took = max(0.001, (clock["end"] or time.time()) - clock["start"])
+            res = {"directions": [], "prep": rp.get("prep"), "loops": rp["loop"] if aligned else plan["repeat"],
+                   "send_seconds": round(took, 3)}
+            for tx, rx in dirs:
+                sent, got = st[tx]["opackets"], st[rx]["ipackets"]
+                lost = max(0, sent - got)
+                file_pk = next(j[3]["packets"] for j in jobs if j[0] == tx)
+                res["directions"].append({
+                    "from": tx, "to": rx, "sent": sent, "received": got, "lost": lost, "extra": max(0, got - sent),
+                    "loss_pct": 100.0 * lost / sent if sent else 0.0, "expected": file_pk * plan["repeat"],
+                    "avg_tx_bps": st[tx]["obytes"] * 8 / took,
+                    "avg_rx_bps": st[rx]["ibytes"] * 8 / took,
+                    "avg_tx_pps": sent / took, "avg_rx_pps": got / took})
+            th_ = health.assess(xs0, xs1, self.samples[first_sample:], txs, rxs, sum(d["lost"] for d in res["directions"]))
+            # did TRex keep the requested pace? (pcap replay runs on one core per port)
+            want = plan["est"] if not t.get("stopped_by_user") else None
+            if want and want >= 2 and not plan["limit"] and took > want * 1.1 + 1:
+                ratio = want / took
+                th_["notes"].append({"level": "limit", "short": "TRex replayed at only %.0f %% of the requested speed" % (100 * ratio),
+                                     "text": "TRex needed %.1f s to send what should have taken %.1f s: it replayed at only %.0f %% "
+                                     "of the requested speed. Replaying a file runs on one core per port; ask for less speed, "
+                                     "or use the traffic blast for the device's top speed." % (took, want, 100 * ratio)})
+                th_["limited"] = True
+            res["tester"] = th_
+            t["result"] = res
+            t["phase"] = "done"
+        finally:
+            work = self.pcaps.work_dir()
+            for f in os.listdir(work):
+                if f.startswith(t["id"]):
+                    try:
+                        os.remove(os.path.join(work, f))
+                    except OSError:
+                        pass
+
     def _stream_rates(self, dirs, mix, unit, value):
         """packets/s each sending port must send for the requested speed. Returns ({tx: (rx, pps)}, avg size)."""
         wsum = float(sum(w for _, w in mix))
@@ -1368,7 +1592,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):

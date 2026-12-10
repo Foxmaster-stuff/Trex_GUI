@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -109,6 +109,16 @@ function settings(kind, p) {
       ['Delay', `at ${(p.loads || []).map((x) => x + ' %').join(', ')} of each size's throughput, ${secs(p.lat_trial)} per step`],
       ['Frame loss', p.frameloss ? `from 100 % of the line down in 10 % steps until two steps lose nothing, ${secs(p.trial)} per step` : 'not run'],
       ['Back-to-back', p.b2b ? `bursts at line rate up to ${p.max_ms} ms, each length ${p.repeats} times` : 'not run']);
+  } else if (kind === 'replay') {
+    const speed = p.timing === 'recorded' ? (p.speedup === 1 ? 'At the recorded timing' : `${p.speedup}× as fast as recorded`)
+      : p.timing === 'percent' ? `${p.rate_value} % of the line (${int(p.pps)} packets/s per port), file timing ignored` : `${int(p.pps)} packets/s per port, file timing ignored`;
+    rows.push(['Capture file', `${p.file_name}: ${int(p.packets)} IP packets over ${secs(p.file_duration)}, ${num(p.avg_size, 0)} B on average`],
+      ['Speed', speed], ['Repeated', p.repeat > 1 ? `${int(p.repeat)} times` : 'once'],
+      ['Direction', p.direction === 'both' ? `Both ways: each conversation's first sender on port ${2 * (p.pairs || [0])[0]}, the replies from port ${2 * (p.pairs || [0])[0] + 1}` : dirText(p) + ', every packet'],
+      ['IP addresses', p.addresses === 'tester' ? "The tester's port addresses (checksums corrected)" : 'As in the file'],
+      ['Pauses longer than 1 s', p.squeeze ? 'Shortened to 1 s' : 'Kept'], ['VLAN tags', p.keep_vlan ? 'As in the file' : "The ports' own VLAN settings"],
+      ['Passes when', p.max_loss_pct ? `at most ${p.max_loss_pct} % of the packets are lost` : 'no packet is lost']);
+    if (p.max_seconds) rows.push(['Time limit', secs(p.max_seconds)]);
   } else if (kind === 'failover') {
     rows.push(['Traffic', `${p.frame_size} B packets at ${int(p.pps)} per second per direction (${num(p.gbps, 2)} Gbit/s)`],
       ['Resolution', `each lost packet = ${num(1000 / p.pps, 3)} ms without traffic`], ['Direction', dirText(p)],
@@ -232,6 +242,18 @@ function rfcSection(p, r) {
   }
   if ((r.b2b || []).length) o += '<h3>4. Back-to-back frames (26.4)</h3>' + burstSection(p, {rows: r.b2b});
   return o;
+}
+
+function replaySection(p, r, samples) {
+  const pr = r.prep || {}, sk = pr.skipped || {}, ds = r.directions || [];
+  const left = (sk.not_ip || 0) + (sk.unsupported || 0) + (sk.too_big || 0);
+  const short = ds.filter((d) => d.expected && d.sent < d.expected);
+  return stlSection(p, r, samples) + `<p class="note">Sent in ${secs(r.send_seconds || 0)}${p.repeat > 1 ? `, ${int(r.loops || p.repeat)} times through the file` : ''}.
+    ${left ? `${int(left)} packet${left === 1 ? '' : 's'} of the file ${left === 1 ? 'was' : 'were'} left out (${[sk.not_ip ? `${int(sk.not_ip)} not IP` : '', sk.unsupported ? `${int(sk.unsupported)} of an unsupported link type` : '', sk.too_big ? `${int(sk.too_big)} larger than 9216 B` : ''].filter(Boolean).join(', ')}).` : ''}
+    ${pr.cut ? `${int(pr.cut)} packet${pr.cut === 1 ? ' was' : 's were'} cut short in the capture and filled up to the real length.` : ''}
+    ${short.length ? `Not everything was sent: ${short.map((d) => `port ${d.from}: ${int(d.sent)} of ${int(d.expected)}`).join(', ')}.` : ''}
+    ${ds.some((d) => d.extra) ? 'More packets arrived than were sent in some direction: the device\'s own traffic (LLDP, spanning tree, ARP) or flooding.' : ''}
+    Delay is not measured when replaying a file.</p>`;
 }
 
 function failoverSection(p, r, samples) {
@@ -380,7 +402,7 @@ function burstSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

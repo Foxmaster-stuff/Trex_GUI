@@ -157,6 +157,10 @@ START = r"""
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector(`[data-tab="${tab}"]`).click(); await sleep(150);
   if (group) { document.querySelector(`[data-name="${group}"] [data-v="${mode}"]`).click(); await sleep(150); }
+  if (mode === 'replay') {                         // wait for the list of capture files
+    for (let i = 0; i < 40 && !document.getElementById('rpFile').value; i++) await sleep(100);
+    if (!document.getElementById('rpInfo').textContent.includes('IP packets')) throw new Error('no file details shown');
+  }
   document.getElementById(btn).click();
   for (let i = 0; i < 60; i++) {
     await sleep(250);
@@ -177,6 +181,12 @@ class Pages(unittest.TestCase):
         c = Client(cls.url)
         assert c.login()[0] == 200
         cls.cookie = c.cookie.split("=", 1)[1]
+        import os
+        import test_replay
+        p = os.path.join(harness.TMP, "ui.pcap")
+        test_replay.sample(p)
+        code, m = c.req("POST", "/api/pcaps/upload?name=ui.pcap", open(p, "rb").read(), ctype="application/octet-stream")
+        assert code == 200, m
         cls.prof = tempfile.mkdtemp(dir=harness.TMP)
         cls.proc = subprocess.Popen([CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
                                      "--user-data-dir=" + cls.prof, "--window-size=1400,1000", "about:blank"],
@@ -221,7 +231,7 @@ class Pages(unittest.TestCase):
         self.open("/")
         ids = []
         for tab, group, mode, btn in (("stl", "stlmode", "blast", "stlStart"), ("stl", "stlmode", "qos", "stlStart"),
-                                      ("stl", "stlmode", "failover", "stlStart"), ("sweep", "sweepmode", "sweep", "sweepStart"),
+                                      ("stl", "stlmode", "failover", "stlStart"), ("stl", "stlmode", "replay", "stlStart"), ("sweep", "sweepmode", "sweep", "sweepStart"),
                                       ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart")):
             with self.subTest(mode=mode):
                 text = self.dt.js("%s(%s)" % (START, ", ".join(json.dumps(x) for x in (tab, group, mode, btn))))

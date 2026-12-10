@@ -105,6 +105,7 @@
           <button type="button" data-v="blast" class="on"><b>Steady traffic at one speed</b><small>Packet loss, delay and throughput at the speed you choose</small></button>
           <button type="button" data-v="qos"><b>Does priority traffic survive congestion? (QoS)</b><small>Voice or video traffic, marked with DSCP, next to normal traffic that fills the line</small></button>
           <button type="button" data-v="failover"><b>How long does traffic stop during a failover?</b><small>Steady traffic while you pull a cable or reboot one unit of a pair; measures the gap in milliseconds</small></button>
+          <button type="button" data-v="replay"><b>Replay a capture file</b><small>Send traffic recorded with Wireshark or tcpdump through the device, and count what gets lost</small></button>
         </div>
       </div>
 
@@ -115,8 +116,70 @@
           <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
           <button type="button" data-v="both" class="on">Both ways</button>
         </div>
-        <p class="help">Which way the traffic flows through the device. "Both ways" sends from both ports at the same time.</p>
+        <p class="help w-nrp">Which way the traffic flows through the device. "Both ways" sends from both ports at the same time.</p>
+        <p class="help w-rp" hidden>"Both ways" splits the file into its two sides: in each conversation, whoever sent the first packet (usually the client) is on port 0, the other side on port 1, and the replies go back the other way. The other two choices send every packet from one port.</p>
       </div>
+
+      <div class="field w-rp" hidden>
+        <p class="help" style="margin-top:0"><b>How it works:</b> upload a capture from Wireshark or tcpdump (pcap or pcapng, up to 1 GB). TRex sends its IPv4 and IPv6 packets out of one port and counts what arrives on the other, so you see whether the device passes this exact traffic: an odd protocol, a packet that once crashed it, or a recorded busy minute. Other packets (ARP, spanning tree, LLDP) are left out, and packets cut short when captured are filled up to their real length.
+          The device sees replayed packets, not live connections: a stateful firewall may drop TCP packets of connections it did not see starting, or that it has already seen when the file repeats. Delay is not measured here; use the traffic blast for that.</p>
+      </div>
+      <div class="field w-rp" hidden>
+        <label for="rpFile">Capture file</label>
+        <div class="row">
+          <select id="rpFile" style="min-width:260px"></select>
+          <button type="button" class="secondary small" id="rpUpload">⬆ Upload a capture…</button>
+          <button type="button" class="secondary small" id="rpDelete" title="Delete this file from the tester">Delete</button>
+          <input type="file" id="rpPick" accept=".pcap,.pcapng,.cap,.dmp" hidden>
+        </div>
+        <p class="help" id="rpUpMsg" role="status"></p>
+        <div id="rpInfo" class="rpinfo"></div>
+      </div>
+      <div class="field w-rp" hidden>
+        <label for="rpTiming">How fast</label>
+        <div class="row">
+          <select id="rpTiming">
+            <option value="recorded">At the recorded timing</option>
+            <option value="pps">At a fixed number of packets per second</option>
+            <option value="percent">At a share of the line rate</option>
+          </select>
+          <span class="rp-rec"><input type="number" id="rpSpeedup" value="1" min="0.01" max="10000" step="any" style="width:90px"><span class="unit">× as fast</span></span>
+          <span class="rp-rate" hidden><input type="number" id="rpRate" value="10" min="0.001" step="any" style="width:110px"><span class="unit" id="rpRateUnit"></span></span>
+        </div>
+        <p class="help" id="rpHelp"></p>
+      </div>
+      <div class="field w-rp" hidden>
+        <label for="rpRepeat">Repeat the file</label>
+        <div class="row"><input type="number" id="rpRepeat" value="1" min="1" max="100000"><span class="unit">times</span></div>
+      </div>
+      <div class="field w-rp" hidden>
+        <label for="rpMax">Stop after <span class="muted">(optional)</span></label>
+        <div class="row"><input type="number" id="rpMax" min="1" max="86400" placeholder="no limit"><span class="unit">seconds</span></div>
+      </div>
+      <div class="field w-rp" hidden>
+        <label for="rpLoss">Pass when at most</label>
+        <div class="row"><input type="number" id="rpLoss" value="0" min="0" max="100" step="any" style="width:90px"><span class="unit">% of the packets are lost</span></div>
+      </div>
+      <details class="adv w-rp" hidden>
+        <summary>Replay options</summary>
+        <div class="field">
+          <label for="rpAddr">IP addresses</label>
+          <select id="rpAddr">
+            <option value="auto">Automatic: the tester's on L3 (routed) ports</option>
+            <option value="keep">As in the file</option>
+            <option value="tester">The tester's port addresses</option>
+          </select>
+          <p class="help">A device that routes (L3) only forwards to addresses it can reach, so the tester's own port addresses are used there: each side's addresses become its port's address and the checksums are corrected. The ports in the packets stay, so conversations stay apart. A switch or transparent device (L2) can get the file's own addresses. MAC addresses are always the tester's: TRex puts each port's own on the packets.</p>
+        </div>
+        <div class="field check">
+          <label><input type="checkbox" id="rpSqueeze" checked> Shorten pauses longer than 1 second to 1 second</label>
+          <p class="help">Captures often contain minutes of near-silence. Shortening them saves time and does not change what the device has to handle.</p>
+        </div>
+        <div class="field check">
+          <label><input type="checkbox" id="rpKeepVlan"> Keep the VLAN tags from the file</label>
+          <p class="help">Normally the file's VLAN tags are removed and each port's own VLAN setting (under <i>Change port settings</i>) is used, like in every other test.</p>
+        </div>
+      </details>
 
       <div class="field w-fo" hidden>
         <p class="help" style="margin-top:0"><b>How it works:</b> TRex sends a steady stream at a fixed number of packets per second. First it runs quietly for a while, to make sure nothing is lost at this speed. Then the page tells you to trigger the failover: pull a cable, shut a port, reboot the active firewall of a pair, or fail over a link. Every packet lost after that counts as time without traffic: at 100,000 packets per second, each lost packet is 0.01 ms. The result shows the gap in each direction, and how many separate gaps there were.</p>
@@ -213,7 +276,7 @@
         <p class="help" id="rateHelp"></p>
       </div>
 
-      <div class="field">
+      <div class="field w-nrp">
         <label for="duration">How long</label>
         <div class="row">
           <input type="number" id="duration" value="30" min="1" max="86400">
@@ -224,7 +287,7 @@
         </div>
       </div>
 
-      <details class="adv">
+      <details class="adv w-nrp">
         <summary>More options</summary>
         <div class="field">
           <label for="flows">Number of flows</label>

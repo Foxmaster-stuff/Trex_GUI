@@ -23,6 +23,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 import backup  # noqa: E402  (same folder, no TRex needed)
+import replay  # noqa: E402
 from access import Tls  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -399,6 +400,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.engine.versions(one("device"), one("a") or "", one("b") or ""))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
+        if p == "/api/pcaps":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            lib = self.engine.pcaps
+            return self._send(200, {"files": lib.list(), "used": lib.used(), "max_total": replay.MAX_TOTAL,
+                                    "max_file": replay.MAX_FILE})
         if p.startswith("/api/capture/"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -504,6 +511,26 @@ class Handler(BaseHTTPRequestHandler):
             if not self._cookie_authed():
                 return self._send(401, {"error": "Sign in on the page to restore a backup"})
             return self._restore_upload()
+        if p == "/api/pcaps/upload":
+            # raw upload; this content type cannot be sent cross-site without CORS, which this server never allows
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+                return self._send(403, {"error": "cross-origin request refused"})
+            if self.headers.get("Content-Type", "").split(";")[0].strip() not in ("application/octet-stream",
+                                                                                 "application/vnd.tcpdump.pcap"):
+                return self._send(415, {"error": "Send the capture file as application/octet-stream"})
+            role = self._role()
+            if not role:
+                return self._send(401, {"error": "login required"})
+            if role != "admin":
+                return self._send(403, {"error": "Read-only access: you cannot upload files."})
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            name = (parse_qs(urlparse(self.path).query).get("name") or ["capture.pcap"])[0]
+            try:
+                return self._send(200, self.engine.pcaps.add(name, self.rfile, n))
+            except ValueError as e:
+                self.close_connection = True                  # the rest of the body may still be unread
+                return self._send(400, {"error": str(e)})
         # basic CSRF protection: require JSON content-type and same-origin requests
         if "application/json" not in self.headers.get("Content-Type", ""):
             return self._send(415, {"error": "JSON required"})
@@ -555,6 +582,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "warnings": warns})
             if p == "/api/start":
                 self.engine.start(body.get("kind"), body.get("params", {}), body.get("device", ""), body.get("version", ""))
+                return self._send(200, {"ok": True})
+            if p.startswith("/api/pcaps/") and p.endswith("/delete"):
+                self.engine.pcaps.delete(p[len("/api/pcaps/"):-len("/delete")])
                 return self._send(200, {"ok": True})
             if p.startswith("/api/results/") and p.endswith("/delete"):
                 self.engine.delete_result(p[len("/api/results/"):-len("/delete")])
