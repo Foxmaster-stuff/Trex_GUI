@@ -105,7 +105,9 @@ function settings(kind, p) {
     rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
   } else if (kind === 'rfc2544') {
     rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)], ['Flows', int(p.flows)],
-      ['Throughput', `binary search to within ${p.precision} % of the line, ${secs(p.trial)} per step, no loss allowed`],
+      ['Step lengths', p.strict ? 'Strict RFC 2544 times (section 24): 60 s per throughput and frame-loss step, 120 s per delay step, every burst length 50 times'
+        : `${secs(p.trial)} search steps${p.confirm ? `, then each throughput checked for ${secs(p.confirm)}` : ', no longer check'} (RFC 2544 asks for 60 s steps)`],
+      ['Throughput', `binary search to within ${p.precision} % of the line, ${secs(p.trial)} per step, no loss allowed${p.confirm ? `; the result must then hold for ${secs(p.confirm)} without loss, or the speed steps down until it does` : ''}`],
       ['Delay', `at ${(p.loads || []).map((x) => x + ' %').join(', ')} of each size's throughput, ${secs(p.lat_trial)} per step`],
       ['Frame loss', p.frameloss ? `from 100 % of the line down in 10 % steps until two steps lose nothing, ${secs(p.trial)} per step` : 'not run'],
       ['Back-to-back', p.b2b ? `bursts at line rate up to ${p.max_ms} ms, each length ${p.repeats} times` : 'not run']);
@@ -219,6 +221,14 @@ function testerSection(r) {
 
 function rfcSection(p, r) {
   let o = '<h3>1. Throughput (RFC 2544, 26.1)</h3>' + sweepSection(Object.assign({}, p, {method: 'search'}), {rows: r.throughput || []});
+  const ck = (r.throughput || []).filter((x) => x.confirm);
+  if (ck.length) {
+    o += `<p class="note"><b>Checked for ${secs(ck[0].confirm.secs)}:</b> ${ck.map((x) => { const c = x.confirm, tr = c.tries || [];
+      if (c.ok && !x.search_best) return `${x.size} B held at ${num(tr[0].rate, 2)} %`;
+      if (c.ok) return `${x.size} B lost packets at the ${num(x.search_best.rate, 2)} % the search found and held at ${num(x.best.rate, 2)} %`;
+      return `<span class="worse">${x.size} B lost packets at every speed tried (${tr.map((t) => num(t.rate, 2) + ' %').join(', ')})</span>`; }).join('; ')}.
+      The search steps are ${secs(p.trial)}; each throughput above then had to run for the full check time without losing a packet.</p>`;
+  }
   const lat = r.latency || [];
   if (lat.length) {
     const loads = p.loads || [];
@@ -296,7 +306,7 @@ function qosSection(p, r, samples) {
 function sweepSection(p, r) {
   const rows = r.rows || [];
   const fixed = p.method === 'fixed';
-  const label = (x) => ({pass: fixed ? 'No loss' : x.best && x.best.rate >= 99.5 ? 'Full line rate' : 'Limit found', loss: 'Loss', blocked: 'Nothing got through', stopped: 'Stopped', running: 'Not finished'}[x.status] || x.status);
+  const label = (x) => ({pass: fixed ? 'No loss' : x.best && x.best.rate >= 99.5 ? 'Full line rate' : 'Limit found', unconfirmed: 'Not stable over the longer check', loss: 'Loss', blocked: 'Nothing got through', stopped: 'Stopped', running: 'Not finished'}[x.status] || x.status);
   const hasLat = rows.some((x) => x.best && x.best.lat_avg != null);
   return barChart(rows) + `<table><thead><tr><th>Packet size</th><th class="n">${fixed ? 'Speed' : 'Highest speed without loss'}</th><th class="n">Gbit/s</th><th class="n">Million packets/s</th>
     <th class="n">Line rate Gbit/s</th>${hasLat ? '<th class="n">Delay avg / max</th>' : ''}<th>Result</th></tr></thead><tbody>

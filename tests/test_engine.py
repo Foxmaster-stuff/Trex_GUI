@@ -76,6 +76,60 @@ class Planning(unittest.TestCase):
             self.e.port_cfg = cfg
 
 
+class Rfc2544Timing(unittest.TestCase):
+    """RFC 2544 section 24: 60 s steps. Default: quick search + 60 s check; or the strict times."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.e = harness.make_engine(os.path.join(harness.TMP, "rfc-data"))
+
+    def test_default_checks_each_throughput_for_60_s(self):
+        quick = self.e._plan("rfc2544", {"sizes": [64, 1518]})
+        off = self.e._plan("rfc2544", {"sizes": [64, 1518], "confirm": 0})
+        self.assertEqual((quick["confirm"], quick["trial"], quick["summary"]["strict"]), (60, 10, False))
+        self.assertEqual(quick["duration"] - off["duration"], 2 * (60 + 2 + 2))
+        with self.assertRaises(ValueError):
+            self.e._plan("rfc2544", {"confirm": 5})
+
+    def test_strict_uses_the_rfc_times(self):
+        p = self.e._plan("rfc2544", {"sizes": [64], "strict": True, "trial": 5, "lat_trial": 10, "repeats": 2, "max_ms": 100})
+        self.assertEqual((p["trial"], p["lat_trial"], p["confirm"]), (60, 120, 0))
+        self.assertEqual((p["burst"]["repeats"], p["burst"]["max_ms"]), (50, 2000))
+        self.assertGreater(p["duration"], 3600 / 4)
+
+    def check(self, losses):
+        """Run the check with made-up step results: losses[i] is the loss of the i-th try."""
+        row = {"size": 64, "status": "pass", "best": {"rate": 100.0, "gbps": 1, "mpps": 1, "loss_pct": 0}}
+        plan = {"confirm": 60, "sweep": {"precision": 1}}
+        seen = []
+
+        def step(size, rate, secs, latency):
+            seen.append((rate, secs))
+            return {"rate": rate, "loss_pct": losses[len(seen) - 1], "gbps": rate * 1e8, "mpps": rate / 10,
+                    "avg": 5, "max": 9, "p99": 7, "tester": False}
+        self.e._confirm_throughput(row, plan, {}, step)
+        return row, seen
+
+    def test_check_holds(self):
+        row, seen = self.check([0])
+        self.assertEqual(seen, [(100.0, 60)])
+        self.assertTrue(row["confirm"]["ok"])
+        self.assertNotIn("search_best", row)
+
+    def test_check_steps_down_until_a_minute_is_clean(self):
+        row, seen = self.check([0.01, 0.001, 0])
+        self.assertEqual([r for r, _ in seen], [100.0, 99.0, 97.0])
+        self.assertEqual((row["best"]["rate"], row["search_best"]["rate"], row["status"]), (97.0, 100.0, "pass"))
+
+    def test_check_never_holds(self):
+        row, seen = self.check([1] * 10)
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(row["status"], "unconfirmed")
+        sm = results.summarize("rfc2544", {"sizes": [64]}, {"throughput": [row], "latency": [], "frameloss": [], "b2b": []})
+        self.assertEqual(sm["status"], "warn")
+        self.assertIn("No speed held for 60 s without loss at 64 B", sm["headline"])
+
+
 class Ports(unittest.TestCase):
     def setUp(self):
         self.e = harness.make_engine(os.path.join(harness.TMP, "port-data"))

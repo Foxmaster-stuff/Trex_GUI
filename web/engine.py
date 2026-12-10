@@ -49,6 +49,8 @@ MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
 KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
+RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
+CONFIRM_TRIES = 5
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
 CONN_RESP = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 LIMIT_GAP = 4                       # seconds between steps of the connection-rate search (old flows finish)
@@ -940,8 +942,16 @@ class Engine(ChecksMixin):
             loads = sorted(set(float(x) for x in (prm.get("loads") or [10, 50, 90, 100])))
             lat_trial = int(prm.get("lat_trial", 20))
             trial = int(prm.get("trial", 10))
+            confirm = int(prm.get("confirm", 60) if prm.get("confirm") not in (None, "") else 60)
+            repeats = int(prm.get("repeats", 3))
+            max_ms = float(prm.get("max_ms", 1000))
         except Exception:
             raise ValueError("The RFC 2544 settings must be numbers")
+        strict = bool(prm.get("strict"))
+        if strict:                      # the RFC's own times: 60 s steps, 120 s delay steps, 50 repeats, bursts of 2 s or more
+            trial, lat_trial, repeats, max_ms, confirm = RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, max(max_ms, RFC_B2B_MS), 0
+        if confirm and not 10 <= confirm <= 600:
+            raise ValueError("The check of each throughput must last 10 to 600 seconds (RFC 2544: 60), or 0 for no check")
         if not 1 <= len(loads) <= 10 or any(not 1 <= x <= 100 for x in loads):
             raise ValueError("Delay loads must be 1 to 10 values between 1 and 100 %")
         if not 5 <= lat_trial <= 600:
@@ -956,21 +966,23 @@ class Engine(ChecksMixin):
         if do_b2b:
             if len(sweep["sizes"]) > 8:
                 raise ValueError("The back-to-back part takes at most 8 packet sizes; pick fewer or leave it out")
-            burst = self._plan_burst(dict(base, sizes=sweep["sizes"], repeats=prm.get("repeats", 3), max_ms=prm.get("max_ms", 1000),
+            burst = self._plan_burst(dict(base, sizes=sweep["sizes"], repeats=repeats, max_ms=max_ms,
                                           precision=2, flows=1))
         n = len(sweep["sizes"])
         est = sweep["duration"] + n * len(loads) * (lat_trial + SWEEP_GAP + 2) + \
-            (n * 4 * (trial + SWEEP_GAP + 2) if do_loss else 0) + (burst["duration"] if burst else 0)
-        summary = dict(sweep["summary"], loads=loads, lat_trial=lat_trial, frameloss=do_loss, b2b=do_b2b,
+            (n * 4 * (trial + SWEEP_GAP + 2) if do_loss else 0) + (burst["duration"] if burst else 0) + \
+            (n * (confirm + SWEEP_GAP + 2) if confirm else 0)
+        summary = dict(sweep["summary"], loads=loads, lat_trial=lat_trial, frameloss=do_loss, b2b=do_b2b, strict=strict, confirm=confirm,
                        repeats=burst["summary"]["repeats"] if burst else None, max_ms=burst["summary"]["max_ms"] if burst else None,
                        estimate=est)
         summary.pop("method", None)
         return {"dirs": sweep["dirs"], "pairs": sweep["pairs"], "sweep": sweep, "burst": burst, "loads": loads,
-                "lat_trial": lat_trial, "trial": trial, "frameloss": do_loss, "duration": est, "summary": summary}
+                "lat_trial": lat_trial, "trial": trial, "frameloss": do_loss, "confirm": confirm, "duration": est, "summary": summary}
 
     def _run_rfc2544(self, plan, t):
         sw = plan["sweep"]
-        rf = t["rfc"] = {"phase": "throughput", "phases": ["throughput", "latency"] + (["frameloss"] if plan["frameloss"] else [])
+        rf = t["rfc"] = {"phase": "throughput", "phases": ["throughput"] + (["confirm"] if plan["confirm"] else []) + ["latency"]
+                         + (["frameloss"] if plan["frameloss"] else [])
                          + (["b2b"] if plan["burst"] else []), "latency": [], "frameloss": [], "current": None}
         t0 = time.time()
         parts = []
@@ -1003,6 +1015,11 @@ class Engine(ChecksMixin):
             t["phase"], t["result"] = "running", None
             if t.get("stopped_by_user"):
                 raise _Stopped()
+            # 1b. the search uses short steps; RFC 2544 asks for 60 s: check each throughput for that long
+            if plan["confirm"]:
+                rf["phase"] = "confirm"
+                for row in out["throughput"]:
+                    self._confirm_throughput(row, plan, rf, step)
             # 2. delay at loads relative to each size's throughput
             rf["phase"] = "latency"
             for row in out["throughput"]:
@@ -1048,6 +1065,36 @@ class Engine(ChecksMixin):
         out["tester"] = health.merge(parts)
         t["result"] = out
         t["phase"] = "done"
+
+    def _confirm_throughput(self, row, plan, rf, step):
+        """Run the found throughput for plan['confirm'] seconds. If packets are lost, step down (1, 2, 4, 8 times the
+        accuracy below) until a speed holds. The row's best becomes the speed that held for the full time."""
+        b = row.get("best")
+        if not b:
+            return
+        prec = max(0.1, float(plan["sweep"].get("precision") or 1))
+        rate, tries = b["rate"], []
+        for i in range(CONFIRM_TRIES):
+            rf["current"] = {"size": row["size"], "rate": round(rate, 2)}
+            self._set("running", "Checking the %d-byte throughput: %.2f %% of the line for %d s"
+                      % (row["size"], rate, plan["confirm"]))
+            pt = step(row["size"], rate, plan["confirm"], True)
+            tries.append({"rate": pt["rate"], "loss_pct": pt["loss_pct"], "tester": pt["tester"]})
+            if pt["loss_pct"] == 0:
+                if i:
+                    row["search_best"] = dict(b)
+                    b.update(rate=pt["rate"], gbps=pt["gbps"], mpps=pt["mpps"], loss_pct=0.0)
+                b.update(lat_avg=pt["avg"], lat_max=pt["max"], lat_p99=pt["p99"])
+                break
+            rate -= prec * 2 ** i
+            if rate < prec:
+                break
+        ok = bool(tries) and tries[-1]["loss_pct"] == 0
+        row["confirm"] = {"secs": plan["confirm"], "tries": tries, "ok": ok}
+        if not ok:
+            row["status"] = "unconfirmed"
+            if any(x["tester"] for x in tries):
+                row["tester_limited"] = True
 
     # ------------------------------------------------------------------ failover / convergence
     def _plan_failover(self, prm):

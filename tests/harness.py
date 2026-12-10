@@ -89,6 +89,13 @@ def fake_result(kind, plan):
                           "drain_pct": 40, "buffer_bytes": 100000, "forward_gbps": 10, "tx_pct": 99.9} for s in plan["sizes"]]}
     if kind == "rfc2544":
         sw = fake_result("sweep", plan["sweep"])
+        if plan.get("confirm"):
+            for i, row in enumerate(sw["rows"]):
+                ok = i != 1                                  # the second size never holds for the full check
+                row["confirm"] = {"secs": plan["confirm"], "ok": ok,
+                                  "tries": [{"rate": 100, "loss_pct": 0 if ok else 0.1, "tester": False}]}
+                if not ok:
+                    row["status"] = "unconfirmed"
         return {"throughput": sw["rows"],
                 "latency": [{"size": s, "throughput_rate": 100, "points": [dict(lat, load=l, rate=l, loss_pct=0, gbps=1, mpps=1, tester=False)
                                                                             for l in plan["loads"]]} for s in plan["sweep"]["sizes"]],

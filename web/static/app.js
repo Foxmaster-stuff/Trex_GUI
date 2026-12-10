@@ -28,7 +28,7 @@ const int = (n) => nf.format(Math.round(n || 0));
 const gbps = (b) => ((b || 0) / 1e9).toFixed((b || 0) >= 1e10 ? 1 : 2);
 const pct = (p) => p === 0 ? '0 %' : p < 0.001 ? '< 0.001 %' : (p < 1 ? p.toFixed(3) : p.toFixed(2)) + ' %';
 const usec = (u) => u == null ? '–' : (u >= 1000 ? (u / 1000).toFixed(2) + ' ms' : Math.round(u) + ' µs');
-const secs = (s) => s >= 120 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+const secs = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 120 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 async function api(path, body) {
@@ -1060,10 +1060,14 @@ function syncMethod() {
 function sweepSteps() {
   return segValue('method') === 'fixed' ? 1 : 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1))));
 }
+// strict RFC 2544 times: fill in the RFC's values and lock them; going back restores what was there
+const RFC_STRICT = {'#sweepTrial': 60, '#rfcLatTrial': 120, '#bRepeats': 50, '#bMaxMs': 2000};
+let rfcSaved = null;
 function syncSweepMode() {
   const m = segValue('sweepmode');
   $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
   if (m === 'sweep') syncMethod();
+  syncRfcTiming();
   const ms = +$('#bMaxMs').value || 0, lg = lineGbps();
   $('#bMaxHelp').textContent = ms ? `${ms} ms at ${lg}G is ${int(lg * 1e9 * ms / 1000 / 8 / 1024 / 1024)} MB of data, or ${int(lg * 1e9 * ms / 1000 / (8 * 84))} packets of 64 B. If the device takes even this without loss, the result says so.` : '';
   updateEstimate();
@@ -1077,7 +1081,8 @@ function updateEstimate() {
     const steps = 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1)))), loads = rfcLoads().length;
     const ms = +$('#bMaxMs').value || 1000, rep = +$('#bRepeats').value || 3;
     const bsteps = Math.ceil(Math.log2(Math.max(2, ms / 0.1))) + Math.ceil(Math.log2(50)) + 1;
-    const parts = [['throughput', n * steps * (trial + 4)], ['delay', n * loads * (lt + 4)]];
+    const conf = segValue('rfctiming') === 'strict' ? 0 : +$('#rfcConfirm').value || 0;
+    const parts = [['throughput', n * steps * (trial + 4) + n * (conf ? conf + 4 : 0)], ['delay', n * loads * (lt + 4)]];
     if ($('#rfcLoss').checked) parts.push(['frame loss', n * 4 * (trial + 4)]);
     if ($('#rfcB2b').checked) parts.push(['bursts', n * (bsteps * (rep * 2.1 + ms / 2000) + 4 + ms / 250)]);
     const total = parts.reduce((a, [, v]) => a + v, 0);
@@ -1100,13 +1105,28 @@ function updateEstimate() {
   $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
     : `${n} packet size${n > 1 ? 's' : ''} × ${steps === 1 ? '1 step' : `up to ${steps} steps`} of ${trial} s · <b>about ${secs(total)}</b> in total`;
 }
-['#rfcLoads', '#rfcLatTrial', '#rfcLoss', '#rfcB2b'].forEach((q) => $(q).addEventListener('input', updateEstimate));
+['#rfcLoads', '#rfcLatTrial', '#rfcLoss', '#rfcB2b', '#rfcConfirm'].forEach((q) => $(q).addEventListener('input', updateEstimate));
+function syncRfcTiming() {
+  const rfc = segValue('sweepmode') === 'rfc', on = rfc && segValue('rfctiming') === 'strict';
+  if (on && !rfcSaved) {
+    rfcSaved = {};
+    Object.entries(RFC_STRICT).forEach(([q, v]) => { rfcSaved[q] = $(q).value; $(q).value = q === '#bMaxMs' ? Math.max(v, +$(q).value || 0) : v; });
+  } else if (!on && rfcSaved) {
+    Object.entries(rfcSaved).forEach(([q, v]) => { $(q).value = v; });
+    rfcSaved = null;
+  }
+  Object.keys(RFC_STRICT).forEach((q) => { $(q).disabled = on; });
+  $$('#sweepForm .chips button[data-t]').forEach((b) => { b.disabled = on; });
+  $$('#sweepForm .rfc-quick').forEach((e) => { e.hidden = !rfc || on; });
+}
+$$('[data-name="rfctiming"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
 $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
       trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value, loads: rfcLoads(),
       lat_trial: +$('#rfcLatTrial').value, frameloss: $('#rfcLoss').checked, b2b: $('#rfcB2b').checked,
+      strict: segValue('rfctiming') === 'strict', confirm: +$('#rfcConfirm').value || 0,
       repeats: +$('#bRepeats').value, max_ms: +$('#bMaxMs').value, ...pktOpts('sweep')}, $('#sweepMsg'));
     return;
   }
@@ -1803,7 +1823,7 @@ $('#capRun').onclick = async () => {
 };
 
 // ------------------------------------------------------------------ RFC 2544
-const RFC_PART = {throughput: '1. Throughput', latency: '2. Delay', frameloss: '3. Frame loss', b2b: '4. Back-to-back'};
+const RFC_PART = {throughput: '1. Throughput', confirm: '1b. Throughput check (60 s)', latency: '2. Delay', frameloss: '3. Frame loss', b2b: '4. Back-to-back'};
 function renderRfc(T) {
   progress($('#sweepProg'), T);
   if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left (estimate)`;
@@ -1813,8 +1833,8 @@ function renderRfc(T) {
   const cur = rf.phase === 'throughput' ? sc : rf.phase === 'b2b' ? bc : rf.current;
   const pairs = T ? dirsOf(T.params.direction, T.params.pairs || [0]) : dirsOf(segValue('sdirection'), selectedPairs('sweep'));
   tiles[0].querySelector('small').textContent = 'Part';
-  $('#swSize').textContent = live ? (RFC_PART[rf.phase] || '–').slice(3) : '–';
-  $('#swSize').nextElementSibling.textContent = live && cur ? `${cur.size} B packets` : 'of 4';
+  $('#swSize').textContent = live ? (RFC_PART[rf.phase] || '–').replace(/^\S+\s/, '').replace(/ \(.*\)$/, '') : '–';
+  $('#swSize').nextElementSibling.textContent = live && cur ? `${cur.size} B packets` : `of ${(rf.phases || []).length || 4}`;
   tiles[1].querySelector('small').textContent = rf.phase === 'b2b' ? 'Burst now' : 'At speed';
   $('#swRate').textContent = live && cur ? (rf.phase === 'b2b' ? int(cur.frames) : `${+(+cur.rate).toFixed(2)} %`) : '–';
   $('#swStep').textContent = rf.phase === 'b2b' ? 'packets' : rf.phase === 'latency' && cur ? `of the line · ${cur.load} % of throughput` : '% of the line';
@@ -1841,7 +1861,9 @@ function renderRfc(T) {
   el.innerHTML = verdict(cl, icon, sm.status === 'pass' ? 'Full line rate at every size' : sm.status === 'fail' ? 'Some sizes did not get through' : 'RFC 2544 finished', esc(sm.headline || '')) +
     `<table><thead><tr><th>Size</th><th>Throughput</th><th>Packets/s</th><th>Delay avg at ${T.params.loads ? T.params.loads[T.params.loads.length - 1] : 100} %</th><th>Longest burst</th></tr></thead><tbody>
     ${(R.throughput || []).map((r) => { const b = r.best || {}, e = lat[r.size], top = e && e.points && e.points[e.points.length - 1], bb = (R.b2b || []).find((x) => x.size === r.size);
-      return `<tr><th>${r.size} B</th><td>${r.best ? `${gbps(b.gbps)} Gbit/s (${+b.rate.toFixed(2)} %)` : esc(r.status)}</td><td>${r.best ? `${b.mpps.toFixed(3)} M` : '–'}</td>
+      const ck = r.confirm ? (r.confirm.ok ? `<br><small>held for ${secs(r.confirm.secs)}${r.search_best ? ` (search found ${+r.search_best.rate.toFixed(2)} %)` : ''}</small>`
+        : `<br><small class="warntxt">lost packets in every ${secs(r.confirm.secs)} check</small>`) : '';
+      return `<tr><th>${r.size} B</th><td>${r.best ? `${gbps(b.gbps)} Gbit/s (${+b.rate.toFixed(2)} %)` : esc(r.status)}${ck}</td><td>${r.best ? `${b.mpps.toFixed(3)} M` : '–'}</td>
         <td>${top && top.avg != null ? usec(top.avg) : '–'}</td><td>${bb && bb.max_frames != null ? (bb.cap_reached ? 'no limit found' : `${int(bb.max_frames)} packets`) : '–'}</td></tr>`; }).join('')}</tbody></table>
     ${testerNote(R)}<div class="explain">The full tables (delay at every load, the frame loss curve, burst details) are in the report: <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">open the RFC 2544 report</a>.</div>`;
 }

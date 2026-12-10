@@ -207,8 +207,10 @@ class Pages(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.dt.s.close()
         cls.proc.kill()
         cls.proc.wait()
+        cls.proc.stderr.close()
 
     def open(self, path, wait=2.5):
         self.dt.events = []
@@ -245,6 +247,29 @@ class Pages(unittest.TestCase):
                 self.assertNoErrors("the report " + rid)
         self.open("/report?ids=%s,%s" % (ids[0], ids[0]))
         self.assertNoErrors("comparing two results")
+
+    def test_4_strict_rfc_times(self):
+        self.open("/")
+        out = self.dt.js(r"""(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          document.querySelector('[data-tab="sweep"]').click(); await sleep(150);
+          document.querySelector('[data-name="sweepmode"] [data-v="rfc"]').click(); await sleep(150);
+          const quick = document.getElementById('sweepEstimate').textContent;
+          document.querySelector('[data-name="rfctiming"] [data-v="strict"]').click(); await sleep(150);
+          const strict = [document.getElementById('sweepTrial').value, document.getElementById('rfcLatTrial').value,
+                          document.getElementById('bRepeats').value, document.getElementById('sweepTrial').disabled,
+                          document.querySelector('.rfc-quick').hidden, document.getElementById('sweepEstimate').textContent];
+          document.querySelector('[data-name="sweepmode"] [data-v="sweep"]').click(); await sleep(150);
+          const back = [document.getElementById('sweepTrial').value, document.getElementById('sweepTrial').disabled];
+          document.querySelector('[data-name="sweepmode"] [data-v="rfc"]').click(); await sleep(150);
+          document.querySelector('[data-name="rfctiming"] [data-v="quick"]').click(); await sleep(150);
+          return {quick, strict, back};
+        })()""")
+        self.assertEqual(out["strict"][:5], ["60", "120", "50", True, True])
+        self.assertRegex(out["strict"][5], r"about \d+ h \d+ min in total")
+        self.assertRegex(out["quick"], r"about \d+ min \d+ s in total")
+        self.assertEqual(out["back"], ["10", False])             # the plain sweep gets its own step length back
+        self.assertNoErrors("switching RFC 2544 step lengths")
 
     def test_3_dashboard_and_versions(self):
         for path in ("/dashboard", "/versions"):

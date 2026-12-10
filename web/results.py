@@ -308,6 +308,11 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             st, h = "stopped" if stopped else "error", "The throughput part did not finish"
         elif blocked:
             st, h = "fail", "Nothing got through at %s B" % ", ".join(str(x) for x in blocked)
+        elif any(x["status"] == "unconfirmed" for x in rows):
+            un = [x for x in rows if x["status"] == "unconfirmed"]
+            secs = (un[0].get("confirm") or {}).get("secs", 60)
+            st, h = "warn", "No speed held for %d s without loss at %s B (the short search steps passed)" % (
+                secs, ", ".join(str(x["size"]) for x in un))
         elif len(full) == len(rows):
             st, h = "pass", "Full line rate at every packet size" + tail
         else:
