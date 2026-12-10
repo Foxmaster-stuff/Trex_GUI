@@ -15,6 +15,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Long test, packets:** check that packets still on their way are never counted as loss at full speed. If they are, tune the noise floor in `web/soak.py`.
 - [ ] **Long test, packets:** pull a cable during a run and check that the link drop and recovery events and alerts appear.
 - [ ] **Long test, connections:** run overnight against a firewall.
+- [ ] **Packets per second:** check that the charts, tiles and reports match the speed that was set. For example, 64-byte packets at 10 % of a 25G line should show about 3.72 million packets/s per sending port.
 
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
