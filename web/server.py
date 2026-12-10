@@ -92,6 +92,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "TRexWeb/1.0"
     conf = None
     engine = None
+    tokens = None
+    sched = None
     fails = {}                      # ip -> [count, first_ts]  (simple login throttle)
     fails_lock = threading.Lock()
 
@@ -99,12 +101,59 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # --- helpers
-    def _authed(self):
+    def _cookie_authed(self):
         for part in self.headers.get("Cookie", "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == COOKIE and token_ok(self.conf, v):
                 return True
         return False
+
+    def _authed(self):
+        """Signed-in browser, or a script with an API token (Authorization: Bearer trex_...)."""
+        if self._cookie_authed():
+            return True
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and self.tokens is not None:
+            return self.tokens.check(auth[7:].strip()) is not None
+        return False
+
+    def _base_url(self):
+        return "http://%s" % (self.headers.get("Host") or "localhost")
+
+    def _run_api(self, body):
+        """Start a test (or repeat a saved one); with wait=true, answer only when it has finished."""
+        if body.get("from_result"):
+            kind, params, device, version = self.engine.repeat_request(str(body["from_result"]))
+            params = dict(params, **(body.get("params") or {}))
+        else:
+            kind, params, device, version = body.get("kind"), body.get("params") or {}, "", ""
+        device = body.get("device", device) or ""
+        version = body.get("version", version) or ""
+        rid = self.engine.start(kind, params, device, version)
+        out = {"id": rid, "state": "running", "report_url": "%s/report?id=%s" % (self._base_url(), rid)}
+        if not body.get("wait"):
+            return out
+        try:
+            timeout = min(float(body.get("timeout") or 3 * 3600), 8 * 86400)
+        except Exception:
+            raise ValueError("timeout must be a number of seconds")
+        end = time.time() + timeout
+        while time.time() < end:
+            t = self.engine.test or {}
+            if t.get("id") != rid or t.get("saved"):
+                break
+            time.sleep(2)
+        t = self.engine.test or {}
+        if t.get("id") == rid and not t.get("saved"):
+            return dict(out, state="running", note="Still running after the timeout; ask again with GET /api/results/%s later." % rid)
+        time.sleep(0.5)
+        rec = self.engine.get_result(rid)
+        sm = rec.get("summary") or {}
+        prev = rec.get("previous") or {}
+        return dict(out, state="done", kind=rec["kind"], title=rec.get("title"), device=rec.get("device"),
+                    version=rec.get("version"), status=sm.get("status"), headline=sm.get("headline"),
+                    ok=sm.get("status") not in ("fail", "error"), metrics=sm.get("metrics", []),
+                    worse_than_last_time=[c for c in prev.get("worse", [])], error=rec.get("error"))
 
     def _send(self, code, body, ctype="application/json", headers=None):
         if isinstance(body, (dict, list)):
@@ -193,6 +242,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.engine.alert_settings())
+        if p == "/api/schedules":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.sched.list())
+        if p == "/api/tokens":
+            if not self._cookie_authed():
+                return self._send(401, {"error": "sign in on the page to manage tokens"})
+            return self._send(200, {"tokens": self.tokens.list()})
         if p == "/api/soak":
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -252,6 +309,27 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/results/"):
                 e = self.engine.update_result(p[len("/api/results/"):], body.get("device"), body.get("notes"), body.get("version"))
                 return self._send(200, e)
+            if p == "/api/run":
+                return self._send(200, self._run_api(body))
+            if p == "/api/schedules":
+                return self._send(200, self.sched.save(body))
+            if p.startswith("/api/schedules/"):
+                sid, _, act = p[len("/api/schedules/"):].partition("/")
+                if act == "delete":
+                    self.sched.delete(sid)
+                    return self._send(200, {"ok": True})
+                if act == "enable":
+                    return self._send(200, self.sched.set_enabled(sid, body.get("on", True)))
+                if act == "run":
+                    return self._send(200, {"id": self.sched.run_now(sid)})
+            if p in ("/api/tokens", "/api/password") or p.startswith("/api/tokens/"):
+                if not self._cookie_authed():
+                    return self._send(403, {"error": "Sign in on the page for this; API tokens cannot do it"})
+            if p == "/api/tokens":
+                return self._send(200, self.tokens.create(body.get("name")))
+            if p.startswith("/api/tokens/") and p.endswith("/delete"):
+                self.tokens.delete(p[len("/api/tokens/"):-len("/delete")])
+                return self._send(200, {"ok": True})
             if p == "/api/alerts":
                 return self._send(200, self.engine.save_alert_settings(body))
             if p == "/api/alerts/test":
@@ -289,6 +367,9 @@ def main():
     from engine import Engine
     Handler.conf = conf
     Handler.engine = Engine(DATA)
+    from automation import TokenStore, Scheduler
+    Handler.tokens = TokenStore(DATA)
+    Handler.sched = Scheduler(Handler.engine, DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])
     srv = ThreadingHTTPServer((conf["listen"], port), Handler)
     srv.daemon_threads = True

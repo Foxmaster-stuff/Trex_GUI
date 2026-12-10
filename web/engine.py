@@ -622,15 +622,26 @@ class Engine:
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
 
-    def start(self, kind, params, device="", version=""):
+    _start_lock = threading.Lock()
+
+    def start(self, kind, params, device="", version="", schedule=None):
+        """Start a test in the background; returns its result id."""
+        with self._start_lock:
+            return self._start(kind, params, device, version, schedule)
+
+    def _start(self, kind, params, device, version, schedule):
         if self.state in ("running", "stopping", "switching"):
             raise ValueError("A test is already running. Stop it first or wait until it ends.")
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        request = json.loads(json.dumps(params))
         plan = self._plan(kind, params)
         self._stop_req.clear()
         self._new_samples(None)
         self.test = {"id": self.results.new_id(), "kind": kind, "params": plan["summary"], "started": time.time(),
                      "duration": plan["duration"], "result": None, "error": None, "phase": "preparing",
-                     "device": str(device or "")[:200], "version": str(version or "")[:100], "epoch": 0, "saved": False}
+                     "device": str(device or "")[:200], "version": str(version or "")[:100], "epoch": 0, "saved": False,
+                     "request": request, "schedule": schedule}
         self.test["title"] = title_of(kind, plan["summary"])
         if kind == "suite":
             self.test["suite"] = {"current": None, "steps": [
@@ -639,6 +650,7 @@ class Engine:
                 for st in plan["steps"]]}
         self._set("running", "Preparing the test...")
         threading.Thread(target=self._run, args=(kind, plan), daemon=True).start()
+        return self.test["id"]
 
     def _new_samples(self, t):
         """Start a fresh live sample series (new test or new suite step)."""
@@ -674,7 +686,8 @@ class Engine:
             p = t["params"]
             used = sorted(q for k in (p.get("pairs") or [0]) for q in (2 * k, 2 * k + 1))
             hw = self.hardware.get("ports", [])
-            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "result", "error",
+            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "request", "schedule",
+                                         "result", "error",
                                          "stopped_by_user", "duration")}
             rec.update(notes="", ended=time.time(), host=self.hostname, mode=self.mode,
                        ports=[{"port": q, "cfg": self.port_cfg[q], "speed": self.port_info[q].get("speed"),
@@ -1673,12 +1686,19 @@ class Engine:
             worse = (t.get("regression") or {}).get("worse") or []
             want_end = a.cfg["on_end"] and (t["kind"] == "soak" or ran >= a.cfg["end_min_minutes"] * 60)
             want_worse = worse and a.cfg.get("on_worse", True)
+            sch = t.get("schedule")
+            if sch:                                      # scheduled tests: the schedule decides
+                st0 = (t.get("summary") or {}).get("status") or ("error" if t.get("error") else "info")
+                if sch.get("alert") == "never":
+                    return
+                want_end = sch.get("alert") == "always" or st0 in ("fail", "error")
+                want_worse = bool(worse)
             if not (want_end or want_worse):
                 return
             sm = t.get("summary") or {"status": "error" if t.get("error") else "info", "headline": t.get("error") or ""}
             word = {"pass": "Passed", "fail": "Failed", "error": "Could not finish", "warn": "Finished with remarks",
                     "stopped": "Stopped", "info": "Finished"}.get(sm["status"], "Finished")
-            lines = [t.get("title", ""), "Device: %s%s" % (t.get("device") or "(no name)", (", version %s" % t["version"]) if t.get("version") else ""),
+            lines = (["Scheduled: %s" % t["schedule"]["name"]] if t.get("schedule") else []) + [t.get("title", ""), "Device: %s%s" % (t.get("device") or "(no name)", (", version %s" % t["version"]) if t.get("version") else ""),
                      "Ran for %s" % self._dur(ran), "", sm.get("headline", "")]
             if t.get("error"):
                 lines.append("Error: %s" % t["error"])
@@ -1868,3 +1888,10 @@ class Engine:
         t["burst"]["current"] = None
         t["result"] = {"rows": rows}
         t["phase"] = "done"
+
+    def repeat_request(self, rid):
+        """kind, params, device and version of a saved result, to run the same test again."""
+        rec = self.results.get(rid)
+        if not rec.get("request"):
+            raise ValueError("This result was saved by an older version and cannot be repeated. Run the test once from the page.")
+        return rec["kind"], rec["request"], rec.get("device") or "", rec.get("version") or ""

@@ -16,6 +16,7 @@
   <div id="engine" class="pill" title="Status of the traffic engine"><i></i><span>Connecting…</span></div>
   <div class="menu">
     <a class="ghost dashlink" href="/dashboard" target="_blank" title="Live view for a wall screen, and trends over time">▦ Dashboard</a>
+    <button class="ghost" id="btnAuto" title="Scheduled tests and the API for scripts">🕑 Automation</button>
     <button class="ghost" id="btnHelp">How it works</button>
     <button class="ghost" id="btnPw">Change password</button>
     <button class="ghost" id="btnLogout">Sign out</button>
@@ -182,6 +183,7 @@
 
       <div class="go">
         <button type="submit" class="primary big" id="stlStart">▶ Start test</button>
+        <button type="button" class="schedbtn" data-form="stlForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="danger big" id="stlStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="stlMsg" role="alert"></p>
@@ -306,6 +308,7 @@
       <p class="estimate" id="sweepEstimate"></p>
       <div class="go">
         <button type="submit" class="primary big" id="sweepStart">▶ Start sweep</button>
+        <button type="button" class="schedbtn" data-form="sweepForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="danger big" id="sweepStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="sweepMsg" role="alert"></p>
@@ -439,6 +442,7 @@
 
       <div class="go">
         <button type="submit" class="primary big" id="astfStart">▶ Start test</button>
+        <button type="button" class="schedbtn" data-form="astfForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="danger big" id="astfStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="astfMsg" role="alert"></p>
@@ -523,6 +527,7 @@
 
       <div class="go">
         <button type="submit" class="primary big" id="suiteStart">▶ Start suite</button>
+        <button type="button" class="schedbtn" data-form="suiteForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="danger big" id="suiteStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="suiteMsg" role="alert"></p>
@@ -643,6 +648,7 @@
 
       <div class="go">
         <button type="submit" class="primary big" id="soakStart">▶ Start long test</button>
+        <button type="button" class="schedbtn" data-form="soakForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="danger big" id="soakStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="soakMsg" role="alert"></p>
@@ -733,6 +739,52 @@
     </fieldset>
     <p class="formmsg" id="alertMsg" role="alert"></p>
     <div class="actions"><button class="primary" value="ok">Save</button><button type="button" class="secondary" id="btnTestAlert">Save and send a test message</button><button class="secondary" value="cancel" formnovalidate>Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgSched">
+  <form method="dialog" id="schedForm">
+    <h2 id="schedTitle">Schedule this test</h2>
+    <p class="sub" id="schedWhat"></p>
+    <label>Name<input id="sName" maxlength="80" required></label>
+    <div class="field">
+      <label>When</label>
+      <div class="seg" data-name="swhen">
+        <button type="button" data-v="once">Once</button>
+        <button type="button" data-v="daily" class="on">Every day</button>
+        <button type="button" data-v="weekly">Some days of the week</button>
+        <button type="button" data-v="interval">Every few hours</button>
+      </div>
+    </div>
+    <div class="row2">
+      <label class="sm w-once" hidden>Date and time<input type="datetime-local" id="sAt"></label>
+      <label class="sm w-daily w-weekly">Time<input type="time" id="sTime" value="02:00"></label>
+      <label class="sm w-interval" hidden>Every<span class="row"><input type="number" id="sEvery" value="6" min="0.25" max="720" step="any"><span class="unit">hours</span></span></label>
+      <label class="sm w-interval" hidden>First run<input type="datetime-local" id="sStart"></label>
+    </div>
+    <div class="days w-weekly" hidden><label><input type="checkbox" value="0" checked> Mon</label><label><input type="checkbox" value="1" checked> Tue</label><label><input type="checkbox" value="2" checked> Wed</label><label><input type="checkbox" value="3" checked> Thu</label><label><input type="checkbox" value="4" checked> Fri</label><label><input type="checkbox" value="5"> Sat</label><label><input type="checkbox" value="6"> Sun</label></div>
+    <label class="sm">Alerts
+      <select id="sAlert"><option value="fail">Only when it fails or is worse than last time</option><option value="always">After every run</option><option value="never">Never</option></select></label>
+    <p class="help" id="sNext"></p>
+    <p class="formmsg" id="schedMsg" role="alert"></p>
+    <div class="actions"><button class="primary" value="ok">Save schedule</button><button class="secondary" value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgAuto">
+  <form method="dialog">
+    <h2>Automation</h2>
+    <p class="sub">Tests that run by themselves at set times, and an API so scripts (for example a CI pipeline) can start tests and read the results. Times are the tester's own clock: <b id="aClock"></b>.</p>
+    <h3>Scheduled tests</h3>
+    <div id="schedList"></div>
+    <p class="help">To add one, set up a test on any tab and press <b>🕑 Schedule…</b> next to the Start button. If another test is running when one is due, it waits up to an hour, then it is skipped.</p>
+    <h3>API for scripts</h3>
+    <div id="tokList"></div>
+    <div class="row"><input id="tokName" placeholder="Name for a new token, e.g. CI pipeline" maxlength="60"><button type="button" class="secondary" id="btnTok">Create token</button></div>
+    <div id="tokNew" hidden></div>
+    <details class="adv"><summary>Examples</summary><div id="apiHelp"></div></details>
+    <p class="formmsg" id="autoMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel">Close</button></div>
   </form>
 </dialog>
 

@@ -113,6 +113,118 @@ function renderHardware() {
     This is not done from the web page because picking the wrong port could cut the server off the network.`;
 }
 
+// ------------------------------------------------------------------ schedules and API tokens
+$$('.schedbtn').forEach((b) => b.onclick = () => { pendingSched = true; $('#' + b.dataset.form).requestSubmit(); pendingSched = false; });
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const dt = (t) => t ? new Date(t * 1000).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '–';
+const toLocalInput = (t) => { const d = new Date(t * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+function whenText(w) {
+  if (w.type === 'once') return `Once, ${dt(w.at)}`;
+  if (w.type === 'daily') return `Every day at ${w.time}`;
+  if (w.type === 'weekly') return `${w.days.map((d) => DAYS[d]).join(', ')} at ${w.time}`;
+  return w.every_hours < 1 ? `Every ${Math.round(w.every_hours * 60)} min` : `Every ${w.every_hours} h`;
+}
+let schedJob = null;
+function syncWhen() {
+  const v = segValue('swhen');
+  ['once', 'daily', 'weekly', 'interval'].forEach((k) => $$('#dlgSched .w-' + k).forEach((e) => { e.hidden = !e.className.split(' ').includes('w-' + v); }));
+  $$('#dlgSched .w-daily.w-weekly').forEach((e) => { e.hidden = !['daily', 'weekly'].includes(v); });
+}
+$('[data-name="swhen"]').addEventListener('click', () => setTimeout(syncWhen));
+function openSched(job, existing) {
+  schedJob = {...job, id: existing ? existing.id : undefined};
+  $('#schedTitle').textContent = existing ? 'Edit schedule' : 'Schedule this test';
+  $('#schedWhat').innerHTML = `<b>${esc(KIND_NAME[job.kind] || job.kind)}</b> with the settings ${existing ? 'saved in this schedule' : 'on the page right now'}` +
+    `${job.device ? ` · device <b>${esc(job.device)}</b>${job.version ? ` (${esc(job.version)})` : ''}` : ' · <span class="warntxt">no device name: "worse than last time" needs one</span>'}.`;
+  const w = existing ? existing.when : {type: 'daily', time: '02:00'};
+  $('#sName').value = existing ? existing.name : `${KIND_NAME[job.kind] || job.kind}${job.device ? ' – ' + job.device : ''}`;
+  $$('[data-name="swhen"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === w.type));
+  $('#sTime').value = w.time || '02:00';
+  $('#sAt').value = toLocalInput(w.at || Date.now() / 1000 + 3600);
+  $('#sEvery').value = w.every_hours || 6;
+  $('#sStart').value = toLocalInput(w.start || Date.now() / 1000 + 300);
+  $$('#dlgSched .days input').forEach((c) => { c.checked = w.days ? w.days.includes(+c.value) : +c.value < 5; });
+  $('#sAlert').value = existing ? existing.alert : 'fail';
+  $('#schedMsg').textContent = ''; $('#sNext').textContent = '';
+  syncWhen(); $('#dlgSched').showModal();
+}
+$('#schedForm').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  const v = segValue('swhen'), ep = (x) => new Date(x).getTime() / 1000;
+  const when = v === 'once' ? {type: v, at: ep($('#sAt').value)} : v === 'interval' ? {type: v, every_hours: +$('#sEvery').value, start: ep($('#sStart').value)}
+    : v === 'daily' ? {type: v, time: $('#sTime').value} : {type: v, time: $('#sTime').value, days: $$('#dlgSched .days input:checked').map((c) => +c.value)};
+  try {
+    const r = await api('/api/schedules', {id: schedJob.id, name: $('#sName').value.trim(), kind: schedJob.kind, params: schedJob.params,
+      device: schedJob.device, version: schedJob.version, when, alert: $('#sAlert').value});
+    $('#dlgSched').close();
+    if ($('#dlgAuto').open) loadAuto(); else alert(`Saved. Next run: ${dt(r.next)}.\n\nSee and change your schedules under 🕑 Automation at the top.`);
+  } catch (x) { $('#schedMsg').textContent = x.message; }
+});
+let AUTO = {schedules: []};
+async function loadAuto() {
+  try { AUTO = await api('/api/schedules'); } catch (x) { $('#autoMsg').textContent = x.message; return; }
+  $('#aClock').textContent = new Date(AUTO.now * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'}) + (AUTO.tz ? ` (${AUTO.tz})` : '');
+  const offDiff = AUTO.utc_offset_min + new Date().getTimezoneOffset();
+  if (offDiff) $('#aClock').textContent += ` · ${offDiff > 0 ? 'ahead of' : 'behind'} your clock by ${Math.abs(offDiff / 60)} h`;
+  const sl = AUTO.schedules;
+  $('#schedList').innerHTML = !sl.length ? '<p class="empty">No scheduled tests yet.</p>' : `<table class="res"><thead><tr><th>Name</th><th>When</th><th>Next run</th><th>Last runs</th><th></th></tr></thead><tbody>
+    ${sl.map((x) => `<tr class="${x.enabled ? '' : 'off'}"><td><b>${esc(x.name)}</b><small>${esc(KIND_NAME[x.kind] || x.kind)}${x.device ? ' · ' + esc(x.device) : ''}</small></td>
+      <td>${esc(whenText(x.when))}<small>alerts: ${{fail: 'on failure', always: 'every run', never: 'off'}[x.alert]}</small></td>
+      <td>${x.enabled ? dt(x.next) + (x.waiting_since ? '<small class="warntxt">waiting for the running test</small>' : '') : '<span class="muted">paused</span>'}</td>
+      <td>${(x.runs || []).slice(-3).reverse().map((r) => r.skipped ? `<small class="warntxt">${dt(r.due)}: skipped, ${esc(r.skipped)}</small>`
+        : `<small>${dt(r.started)} <a class="badge ${r.status || 'running'}" href="/report?id=${encodeURIComponent(r.id)}" target="_blank">${STATUS_TEXT[r.status] || 'running'}</a></small>`).join('') || '<span class="muted">not yet</span>'}</td>
+      <td class="act"><button type="button" class="linkbtn" data-run="${x.id}">Run now</button><button type="button" class="linkbtn" data-tog="${x.id}">${x.enabled ? 'Pause' : 'Resume'}</button>
+        <button type="button" class="linkbtn" data-edit="${x.id}">Edit</button><button type="button" class="linkbtn del" data-sdel="${x.id}">Delete</button></td></tr>`).join('')}</tbody></table>`;
+  try {
+    const tk = (await api('/api/tokens')).tokens;
+    $('#tokList').innerHTML = !tk.length ? '<p class="empty">No API tokens yet. Create one to let a script use the tester.</p>' : `<table class="res"><thead><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>
+      ${tk.map((t) => `<tr><td><b>${esc(t.name)}</b><small><code>${esc(t.prefix)}…</code></small></td><td>${dt(t.created)}</td><td>${t.last_used ? dt(t.last_used) : '<span class="muted">never</span>'}</td>
+        <td class="act"><button type="button" class="linkbtn del" data-tdel="${t.id}">Delete</button></td></tr>`).join('')}</tbody></table>`;
+  } catch (x) { $('#tokList').textContent = x.message; }
+  apiHelp();
+}
+function apiHelp(tok) {
+  const o = location.origin, T = tok || '$TOKEN', H = `-H "Authorization: Bearer ${T}" -H "Content-Type: application/json"`;
+  $('#apiHelp').innerHTML = `<p>Every call needs the token in the <code>Authorization</code> header. ${tok ? '' : 'Put your token in <code>$TOKEN</code>, or create one above to see the examples with it filled in.'}</p>
+    <p><b>Run the quick health check and wait for the result</b> (for a CI step; fails the step if the test failed):</p>
+    <pre>curl -s -X POST ${H} \\
+  -d '{"kind":"suite","params":{"suite":"quick"},"device":"FW-01","version":"7.4.2","wait":true}' \\
+  ${o}/api/run | tee result.json | jq -e '.ok'</pre>
+    <p><b>Run a saved test again with exactly the same settings</b> (the id is in the report's address):</p>
+    <pre>curl -s -X POST ${H} -d '{"from_result":"20261210-140500","wait":true}' ${o}/api/run</pre>
+    <p><b>Start without waiting</b>, then follow it:</p>
+    <pre>curl -s -X POST ${H} -d '{"kind":"stl","params":{"frame_size":64,"rate_value":50,"duration":60}}' ${o}/api/run
+curl -s -H "Authorization: Bearer ${T}" ${o}/api/status
+curl -s -H "Authorization: Bearer ${T}" ${o}/api/results/&lt;id&gt;
+curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
+    <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
+      <code>worse_than_last_time</code> and <code>report_url</code>. Test types: <code>stl</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
+}
+$('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
+$('#btnTok').onclick = async () => {
+  try {
+    const r = await api('/api/tokens', {name: $('#tokName').value.trim()});
+    $('#tokName').value = '';
+    $('#tokNew').hidden = false;
+    $('#tokNew').innerHTML = `<div class="regress better"><b>Token "${esc(r.name)}" created.</b> Copy it now: it is shown only this once.<pre>${esc(r.token)}</pre></div>`;
+    await loadAuto(); apiHelp(r.token);
+  } catch (x) { $('#autoMsg').textContent = x.message; }
+};
+$('#dlgAuto').addEventListener('click', async (e) => {
+  const d = e.target.dataset || {};
+  try {
+    if (d.run) { await api(`/api/schedules/${d.run}/run`, {}); poll(); }
+    else if (d.tog) { const x = AUTO.schedules.find((y) => y.id === d.tog); await api(`/api/schedules/${d.tog}/enable`, {on: !x.enabled}); }
+    else if (d.edit) { const x = AUTO.schedules.find((y) => y.id === d.edit); openSched({kind: x.kind, params: x.params, device: x.device, version: x.version}, x); return; }
+    else if (d.sdel) { if (!confirm('Delete this schedule? Its past results stay saved.')) return; await api(`/api/schedules/${d.sdel}/delete`, {}); }
+    else if (d.tdel) { if (!confirm('Delete this token? Scripts that use it stop working.')) return; await api(`/api/tokens/${d.tdel}/delete`, {}); }
+    else return;
+    $('#autoMsg').textContent = ''; loadAuto();
+  } catch (x) { $('#autoMsg').textContent = x.message; }
+});
+
 // ------------------------------------------------------------------ chart unit: Gbit/s or packets/s
 let UNIT = localStorage.getItem('unit') === 'pkts' ? 'pkts' : 'bits';
 const rk = (k) => UNIT === 'pkts' ? k + 'p' : k;                 // sample key: 'tx' -> 'txp' (packets/s)
@@ -357,8 +469,10 @@ function syncAstfMode() {
 }
 ['#cpsStart', '#cpsTop', '#cpsTrial', '#cpsPrec', '#concTarget', '#concRamp', '#concHold'].forEach((q) => $(q).addEventListener('input', syncAstfMode));
 $$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
+let pendingSched = false;
 async function startTest(kind, params, msg) {
   msg.textContent = '';
+  if (pendingSched) { pendingSched = false; openSched({kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); return; }
   try { await api('/api/start', {kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); samples = []; testId = null; poll(); }
   catch (x) { msg.textContent = x.message; }
 }

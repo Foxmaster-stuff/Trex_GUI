@@ -22,6 +22,8 @@ These need checking once cables or a device under test are connected.
 - [ ] **Burst / buffer test:** run it against a firewall or router that is slower than line rate. Check that the longest burst repeats within a few %, and that TRex really sends at full line rate at 64 B (the result warns if not).
 - [ ] **Burst test against a switch:** it should pass every burst at one port to one port. Measuring a switch's real buffer needs a two-into-one setup with a second port pair; build that if it is wanted.
 
+- [ ] **Schedules:** let a nightly schedule run against a real device for a few days. Check the runs, skips while another test is running, and alerts.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [ ] **Slack and Teams:** check that the messages look right.

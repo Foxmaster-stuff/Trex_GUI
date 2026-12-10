@@ -297,3 +297,19 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 .badge.worse { background: var(--bad-l); color: var(--bad); text-decoration: none; }
 .badge.better { background: var(--ok-l); color: var(--ok); }
 .warntxt { color: var(--warn); }
+
+/* schedules and automation */
+.schedbtn { background: none; border: 1px solid var(--line2); border-radius: 10px; padding: 0 16px; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.schedbtn:hover { border-color: var(--accent); color: var(--accent); }
+#dlgAuto { width: min(980px, 96vw); }
+#dlgAuto h3 { margin: 18px 0 6px; font-size: 16px; }
+#dlgAuto table.res tr.off td { color: var(--muted); }
+#dlgAuto table.res small { display: block; }
+#dlgAuto td.act { white-space: nowrap; } #dlgAuto td.act .linkbtn { margin-left: 10px; }
+#dlgAuto .row { margin-top: 8px; } #dlgAuto #tokName { flex: 1; }
+#dlgAuto pre { background: #f4f6f9; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; overflow-x: auto; font-size: 12.5px; white-space: pre; }
+#dlgSched .days { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+#dlgSched .days label { display: flex; gap: 4px; align-items: center; font-weight: 400; margin: 0; }
+#dlgSched .days input { width: auto; display: inline; margin: 0; }
+#dlgSched .field { margin-top: 12px; }
+#dlgSched label.sm .row input { width: 6em; display: inline-block; }
