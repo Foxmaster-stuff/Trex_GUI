@@ -28,6 +28,10 @@ These need checking once cables or a device under test are connected.
 
 - [ ] **Backup:** restore a backup on the ConnectX-7 server when it is set up, and set up a nightly `GET /api/backup` from another machine.
 
+- [ ] **VLAN / QinQ:** run a blast through a trunk port with one tag and with QinQ. Check that ARP resolves through the tag and that delay is still measured (TRex flow stats on tagged packets).
+- [ ] **IPv6:** run a blast and a sweep with IPv6 through a dual-stack router. Check that the device forwards it, that the latency packets are counted (UDP checksum), and that 78 B works at line rate.
+- [ ] **QoS / priority test:** run against a device with a priority queue on a slower egress (or a shaper). Expect voice and video to have no loss while normal traffic drops; then turn the QoS policy off and check that the test fails. Check that 10,000 timestamped packets/s per class is light enough at 25G and on the ConnectX-7 server.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).

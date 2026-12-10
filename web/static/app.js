@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -260,6 +260,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'astfmode') syncAstfMode();
   if (g.dataset.name === 'sweepmode') syncSweepMode();
+  if (g.dataset.name === 'stlmode') syncStlMode();
   if (g.dataset.name === 'soaktraffic') syncSoak();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
   updateRateHelp();
@@ -370,6 +371,7 @@ function portBox(p) {
     rows.push(['Test IP', cfg.ip]);
     rows.push(['Sends to', cfg.dst_mac ? cfg.dst_mac : `TRex port ${p ^ 1}`]);
   }
+  if (cfg.vlan) rows.push(['VLAN', cfg.vlan_outer ? `${cfg.vlan_outer} / ${cfg.vlan} (QinQ)` : String(cfg.vlan)]);
   return `<h3><span class="led ${up ? 'up' : ''}"></span>TRex port ${p}</h3>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${k === 'Gateway' ? v : esc(v)}</dd>`).join('')}</dl>
     ${warning ? `<div class="warn">${esc(warning)}</div>` : ''}`;
@@ -401,7 +403,12 @@ function buildPortForm() {
       <div class="f l3only"><label>Gateway (the device's IP on this cable)<input name="gw" value="${esc(c.gw)}"></label></div>
       <div class="f l2only"><label>Send to MAC address <span class="muted">(optional)</span>
         <input name="dst_mac" value="${esc(c.dst_mac)}" placeholder="empty = TRex port ${p ^ 1}"></label>
-        <p class="help">Leave empty when the device is a normal switch.</p></div>`;
+        <p class="help">Leave empty when the device is a normal switch.</p></div>
+      <div class="f"><label>VLAN <span class="muted">(optional)</span><input name="vlan" value="${esc(c.vlan || '')}" placeholder="none" inputmode="numeric"></label>
+        <p class="help">Tags every test packet (and TRex's own ARP) with this VLAN, for a trunk port on the device. Realistic-traffic tests stay untagged.</p></div>
+      <div class="f"><label>Outer VLAN for QinQ <span class="muted">(optional)</span><input name="vlan_outer" value="${esc(c.vlan_outer || '')}" placeholder="none" inputmode="numeric"></label></div>
+      <div class="f"><label>IPv6 address <span class="muted">(for IPv6 tests)</span><input name="ipv6" value="${esc(c.ipv6 || '')}"></label>
+        <p class="help l3only">An address on the device's IPv6 network on this cable. TRex sends IPv6 to the same MAC address it found for the IPv4 gateway, so this interface needs IPv4 as well.</p></div>`;
     const sync = () => {
       const l3 = $(`input[name=mode${p}]:checked`, fs).value === 'L3';
       $$('.l3only', fs).forEach((e) => e.hidden = !l3);
@@ -425,7 +432,8 @@ $('#portForm').onsubmit = async (e) => {
   const ports = $$('#portForm fieldset').map((fs) => {
     const p = +fs.dataset.port;
     return {mode: $(`input[name=mode${p}]:checked`, fs).value, ip: $('[name=ip]', fs).value.trim(),
-            gw: $('[name=gw]', fs).value.trim(), dst_mac: $('[name=dst_mac]', fs).value.trim()};
+            gw: $('[name=gw]', fs).value.trim(), dst_mac: $('[name=dst_mac]', fs).value.trim(),
+            vlan: $('[name=vlan]', fs).value.trim(), vlan_outer: $('[name=vlan_outer]', fs).value.trim(), ipv6: $('[name=ipv6]', fs).value.trim()};
   });
   const msg = $('#portMsg'); msg.className = 'formmsg'; msg.textContent = 'Saving…';
   try {
@@ -439,14 +447,21 @@ $('#portForm').onsubmit = async (e) => {
 };
 
 // ------------------------------------------------------------------ start / stop
+const pktOpts = (f) => ({ip_version: +segValue('ipv_' + f), dscp: +$('#dscp_' + f).value || 0});
 $('#stlForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (segValue('stlmode') === 'qos') {
+    await startTest('qos', {pairs: selectedPairs('stl'), direction: segValue('direction'), classes: qosClasses.map((c) => ({...c})),
+      duration: +$('#duration').value, flows: +$('#flows').value, max_loss_pct: +$('#qosLoss').value || 0,
+      max_delay_us: $('#qosDelay').value || null, ip_version: pktOpts('stl').ip_version}, $('#stlMsg'));
+    return;
+  }
   let fs = segValue('frame_size');
   if (fs === 'custom') fs = +$('#customSize').value;
   else if (fs !== 'mix') fs = +fs;
   const params = {pairs: selectedPairs('stl'), direction: segValue('direction'), frame_size: fs, mix: fs === 'mix' ? mixRows() : undefined, rate_value: +$('#rateValue').value,
     rate_unit: $('#rateUnit').value, duration: +$('#duration').value, flows: +$('#flows').value,
-    latency: $('#latency').checked};
+    latency: $('#latency').checked, ...pktOpts('stl')};
   await startTest('stl', params, $('#stlMsg'));
 };
 $('#astfForm').onsubmit = async (e) => {
@@ -626,7 +641,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
@@ -734,6 +749,7 @@ function describeStl(p) {
 
 function renderStlResult(T) {
   const el = $('#stlResult');
+  if ((T && T.kind === 'qos') || (!T && segValue('stlmode') === 'qos')) return renderQosResult(T, el);
   if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
   el.hidden = false;
   if (T.error) {
@@ -879,7 +895,7 @@ $('#soakForm').onsubmit = async (e) => {
   const fs = $('#soakSize').value;
   const params = {traffic: tr, hours: +$('#soakHours').value, pairs: selectedPairs('soak')};
   if (tr === 'packets') Object.assign(params, {direction: segValue('soakdir'), frame_size: fs === 'imix' ? 'imix' : +fs,
-    rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null});
+    rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null, ...pktOpts('soak')});
   else Object.assign(params, {profile: segValue('soakprofile'), cps: +$('#soakCps').value, conn_ok_pct: +$('#soakConnOk').value,
     client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()});
   SOAK = {minutes: [], events: []};
@@ -1054,13 +1070,13 @@ $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
   if (segValue('sweepmode') === 'burst') {
     await startTest('burst', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
-      max_ms: +$('#bMaxMs').value, repeats: +$('#bRepeats').value, precision: +$('#bPrec').value, flows: +$('#sweepFlows').value}, $('#sweepMsg'));
+      max_ms: +$('#bMaxMs').value, repeats: +$('#bRepeats').value, precision: +$('#bPrec').value, flows: +$('#sweepFlows').value, ...pktOpts('sweep')}, $('#sweepMsg'));
     return;
   }
   const params = {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
     method: segValue('method'), rate: +$('#sweepRate').value, trial: +$('#sweepTrial').value,
     tolerance: +$('#sweepTol').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value,
-    latency: $('#sweepLatency').checked};
+    latency: $('#sweepLatency').checked, ...pktOpts('sweep')};
   await startTest('sweep', params, $('#sweepMsg'));
 };
 drawSizeChips(); syncMethod();
@@ -1330,7 +1346,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1448,3 +1464,79 @@ $('#bkFile').onchange = () => {
   };
   x.send(f);
 };
+
+// ------------------------------------------------------------------ priority (QoS) test
+const QOS_PRESETS = {
+  voice_video: [{name: 'Voice', dscp: 46, size: 128, rate: 2, priority: true}, {name: 'Video', dscp: 34, size: 1024, rate: 18, priority: true},
+    {name: 'Normal traffic', dscp: 0, size: 'imix', rate: 80, priority: false}],
+  voice: [{name: 'Voice', dscp: 46, size: 128, rate: 5, priority: true}, {name: 'Normal traffic', dscp: 0, size: 'imix', rate: 95, priority: false}],
+};
+let qosClasses = QOS_PRESETS.voice_video.map((c) => ({...c}));
+const QOS_SIZES = [64, 128, 256, 512, 1024, 1518, 'imix'];
+function drawQos() {
+  $('#qosRows').innerHTML = qosClasses.map((c, i) => `<tr data-i="${i}">
+    <td><input class="qn" value="${esc(c.name)}" maxlength="40"></td>
+    <td><input class="qd" type="number" min="0" max="63" value="${c.dscp}" style="width:70px"></td>
+    <td><select class="qs">${QOS_SIZES.map((z) => `<option value="${z}" ${String(z) === String(c.size) ? 'selected' : ''}>${z === 'imix' ? 'IMIX' : z + ' B'}</option>`).join('')}</select></td>
+    <td><input class="qr" type="number" min="0.01" max="100" step="any" value="${c.rate}" style="width:80px"> %</td>
+    <td><input class="qp" type="checkbox" ${c.priority ? 'checked' : ''}></td>
+    <td>${qosClasses.length > 2 ? '<button type="button" class="del" title="Remove this class">×</button>' : ''}</td></tr>`).join('');
+  const tot = qosClasses.reduce((a, c) => a + (+c.rate || 0), 0), lg = lineGbps();
+  $('#qosSum').innerHTML = `Total: <b style="color:${tot > 100.0001 ? 'var(--bad)' : 'inherit'}">${+tot.toFixed(2)} %</b> of the line (${(lg * tot / 100).toFixed(2)} Gbit/s per sending port)` +
+    (tot > 100.0001 ? ' · at most 100 % fits on one port' : tot < 99 ? ' · below 100 %: a device as fast as the line will not be congested' : '');
+  $('#qosAdd').hidden = qosClasses.length >= 4;
+}
+$('#qosRows').addEventListener('input', (e) => {
+  const tr = e.target.closest('tr'); if (!tr) return;
+  const c = qosClasses[+tr.dataset.i];
+  c.name = $('.qn', tr).value; c.dscp = +$('.qd', tr).value; c.rate = +$('.qr', tr).value; c.priority = $('.qp', tr).checked;
+  const z = $('.qs', tr).value; c.size = z === 'imix' ? 'imix' : +z;
+  $('#qosPreset').value = 'custom';
+  const tot = qosClasses.reduce((a, x) => a + (+x.rate || 0), 0);
+  $('#qosSum').querySelector('b').textContent = `${+tot.toFixed(2)} %`;
+});
+$('#qosRows').addEventListener('change', () => drawQos());
+$('#qosRows').addEventListener('click', (e) => {
+  if (!e.target.classList.contains('del')) return;
+  qosClasses.splice(+e.target.closest('tr').dataset.i, 1); $('#qosPreset').value = 'custom'; drawQos();
+});
+$('#qosAdd').onclick = () => {
+  const used = new Set(qosClasses.map((c) => c.dscp)), d = [26, 18, 10, 24, 16, 8].find((x) => !used.has(x)) || 1;
+  qosClasses.push({name: `Class ${qosClasses.length + 1}`, dscp: d, size: 512, rate: 5, priority: true}); $('#qosPreset').value = 'custom'; drawQos();
+};
+$('#qosPreset').onchange = () => { const p = QOS_PRESETS[$('#qosPreset').value]; if (p) { qosClasses = p.map((c) => ({...c})); drawQos(); } };
+function syncStlMode() {
+  const q = segValue('stlmode') === 'qos';
+  $$('#stlForm .w-blast').forEach((e) => { e.hidden = q; });
+  $$('#stlForm .w-qos').forEach((e) => { e.hidden = !q; });
+  if (q) { drawQos(); if (+$('#duration').value < 30) $('#duration').value = 60; }
+  if (S) render();
+}
+function renderQosResult(T, el) {
+  const last = samples[samples.length - 1];
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const cls = T.params.classes || [];
+  if (!T.result) {                       // running: live delay per class
+    const tx = dirsOf(T.params.direction, T.params.pairs || [0]).map(([t]) => t);
+    el.innerHTML = `<table><thead><tr><th>Class</th><th>DSCP</th><th>Share</th><th>Delay now (average, µs)</th></tr></thead><tbody>
+      ${cls.map((c, ci) => { const v = last ? tx.map((t) => last[`q${ci}_${t}`]).filter((x) => x != null) : [];
+        return `<tr><th>${esc(c.name)}${c.priority ? ' <span class="badge better">priority</span>' : ''}</th><td>${c.dscp}</td><td>${c.rate} %</td><td>${v.length ? Math.round(Math.max(...v)) : '–'}</td></tr>`; }).join('')}</tbody></table>`;
+    return;
+  }
+  const sm = T.summary || {}, rc = T.result.classes || [];
+  const st = sm.status || 'info';
+  const icon = {pass: '✔', fail: '✖', warn: '!'}[st] || 'i', cl = {pass: 'ok', fail: 'bad', warn: 'warn'}[st] || 'warn';
+  const title = {pass: 'Priority traffic was protected', fail: 'Priority traffic suffered', warn: 'Nothing was congested'}[st] || 'Finished';
+  const worst = (c, f) => { const v = c.per_dir.map(f).filter((x) => x != null); return v.length ? Math.max(...v) : null; };
+  el.innerHTML = verdict(cl, icon, title, esc(sm.headline || '')) + `<table>
+    <thead><tr><th>Class</th><th>DSCP</th><th>Share of the line</th><th>Lost</th><th>Delay avg / 99 % / max</th><th>Jitter</th></tr></thead>
+    <tbody>${rc.map((c) => { const loss = worst(c, (x) => x.loss_pct), a = worst(c, (x) => x.latency && x.latency.avg), p = worst(c, (x) => x.latency && x.latency.p99),
+      mx = worst(c, (x) => x.latency && x.latency.max), j = worst(c, (x) => x.latency && x.latency.jitter);
+      const bad = c.priority && loss != null && loss > (T.params.max_loss_pct || 0);
+      return `<tr class="${bad ? 'worse' : ''}"><th>${esc(c.name)}${c.priority ? ' <span class="badge better">priority</span>' : ''}</th><td>${c.dscp}</td><td>${c.rate} %</td>
+        <td>${loss == null ? '–' : pct(loss)}</td><td>${a == null ? '–' : `${usec(a)} / ${p != null ? usec(p) : '–'} / ${usec(mx)}`}</td><td>${j == null ? '–' : usec(j)}</td></tr>`; }).join('')}</tbody></table>
+    <div class="explain">Loss and delay per class are measured on its timestamped packets (up to 10,000 per second per class). Total over all traffic: ${int(T.result.directions.reduce((a, d) => a + d.lost, 0))} of ${int(T.result.directions.reduce((a, d) => a + d.sent, 0))} packets lost.</div>`;
+}
+drawQos();

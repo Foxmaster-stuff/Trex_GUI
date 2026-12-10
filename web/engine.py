@@ -30,6 +30,8 @@ sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interac
 from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXSingleBurst,  # noqa: E402
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
                           Ether, IP, UDP)
+from scapy.layers.inet6 import IPv6  # noqa: E402
+from scapy.layers.l2 import Dot1Q  # noqa: E402
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
 from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
@@ -41,7 +43,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
@@ -54,6 +56,16 @@ IMIX = [(64, 7), (594, 4), (1518, 1)]          # classic "simple IMIX": size, we
 MIN_FRAME, MAX_FRAME = 64, 9216                 # frame size incl. CRC; trex_cfg port_mtu must cover MAX_FRAME
 MAX_MIX_ROWS = 10
 LAT_PG_BASE = 100                   # latency stream pg_id = LAT_PG_BASE + sending port
+QOS_PG_BASE = 200                   # QoS: pg_id = QOS_PG_BASE + 8 * sending port + class
+QOS_MAX_CLASSES = 4
+QOS_SAMPLE_PPS = 10000              # timestamped packets per class and port (the rest of the class is plain)
+QOS_PRESETS = {
+    "voice_video": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 2, "priority": True},
+                    {"name": "Video", "dscp": 34, "size": 1024, "rate": 18, "priority": True},
+                    {"name": "Normal traffic", "dscp": 0, "size": "imix", "rate": 80, "priority": False}],
+    "voice": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 5, "priority": True},
+              {"name": "Normal traffic", "dscp": 0, "size": "imix", "rate": 95, "priority": False}],
+}
 AVL = os.path.join(TREX_DIR, "avl")
 
 ASTF_PROFILES = {
@@ -227,7 +239,21 @@ def port_hardware(pci, model=""):
 def default_port_cfg(p):
     """Port p gets 192.168.<10*(p+1)>.2 with gateway .1 (pair 0: .10/.20, pair 1: .30/.40, ...)."""
     net = 10 * (p + 1) if p < 25 else 250
-    return {"mode": "L2", "ip": "192.168.%d.2" % net, "gw": "192.168.%d.1" % net, "dst_mac": ""}
+    return {"mode": "L2", "ip": "192.168.%d.2" % net, "gw": "192.168.%d.1" % net, "dst_mac": "",
+            "vlan": "", "vlan_outer": "", "ipv6": "2001:db8:%d::2" % net}
+
+
+def _vlan_id(v, label):
+    v = str(v if v is not None else "").strip()
+    if not v:
+        return ""
+    try:
+        n = int(v)
+    except ValueError:
+        raise ValueError("%s must be a number from 1 to 4094" % label)
+    if not 1 <= n <= 4094:
+        raise ValueError("%s must be a number from 1 to 4094" % label)
+    return n
 
 
 def _valid_ip(s):
@@ -476,9 +502,19 @@ class Engine:
             cfg = self.port_cfg[p]
             try:
                 c.set_service_mode(ports=[p], enabled=True)
+                tags = self._tags(p)
+                try:
+                    c.set_vlan(ports=[p], vlan=tags or None)       # tags TRex's own ARP / neighbour packets
+                except Exception as e:
+                    warns[p] = "Could not set the VLAN: %s" % e
+                if cfg["mode"] == "L3" and cfg.get("ipv6"):
+                    try:
+                        c.conf_ipv6(p, True, cfg["ipv6"])           # answer the device's IPv6 neighbour requests
+                    except Exception:
+                        pass
                 if cfg["mode"] == "L3":
                     try:
-                        c.set_l3_mode(p, cfg["ip"], cfg["gw"])
+                        c.set_l3_mode(p, cfg["ip"], cfg["gw"], vlan=tags or None)
                     except Exception as e:
                         if "link is DOWN" in str(e):
                             warns[p] = "Link is down, so the gateway %s could not be checked yet." % cfg["gw"]
@@ -591,7 +627,17 @@ class Engine:
                                               for h in hexes):
                     raise ValueError("Port %d: '%s' is not a valid MAC address (aa:bb:cc:dd:ee:ff)" % (p, mac))
                 mac = ":".join(hexes)
-            new.append({"mode": mode, "ip": ip, "gw": gw, "dst_mac": mac})
+            vlan = _vlan_id(cfg.get("vlan"), "Port %d: VLAN" % p)
+            outer = _vlan_id(cfg.get("vlan_outer"), "Port %d: outer VLAN" % p)
+            if outer and not vlan:
+                raise ValueError("Port %d: an outer VLAN (QinQ) needs the inner VLAN too" % p)
+            v6 = str(cfg.get("ipv6", "")).strip()
+            if v6:
+                try:
+                    v6 = str(ipaddress.IPv6Address(v6))
+                except Exception:
+                    raise ValueError("Port %d: '%s' is not a valid IPv6 address" % (p, v6))
+            new.append({"mode": mode, "ip": ip, "gw": gw, "dst_mac": mac, "vlan": vlan, "vlan_outer": outer, "ipv6": v6})
         self.port_cfg = new
         self._save_ports()
         with self.lock:
@@ -614,6 +660,8 @@ class Engine:
             return self._plan_sweep(params)
         if kind == "burst":
             return self._plan_burst(params)
+        if kind == "qos":
+            return self._plan_qos(params)
         if kind == "suite":
             return self._plan_suite(params)
         if kind == "soak":
@@ -788,14 +836,85 @@ class Engine:
         if not 1 <= flows <= 60000:
             raise ValueError("Number of flows must be between 1 and 60000")
         latency = bool(prm.get("latency", True))
+        opts = self._pkt_opts(prm, dirs)
+        mix = self._fit_mix(mix, dirs, opts)
         streams, avg_l2 = self._stream_rates(dirs, mix, unit, value)
         return {
             "dirs": dirs, "pairs": pairs, "mix": mix, "streams": streams, "duration": duration, "flows": flows,
-            "latency": latency,
-            "summary": {"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size"),
-                        "rate_value": value, "mix": [[s, w] for s, w in mix], "avg_size": round(avg_l2, 1),
-                        "rate_unit": unit, "duration": duration, "flows": flows, "latency": latency},
+            "latency": latency, "pkt": opts,
+            "summary": dict({"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size"),
+                             "rate_value": value, "mix": [[s, w] for s, w in mix], "avg_size": round(avg_l2, 1),
+                             "rate_unit": unit, "duration": duration, "flows": flows, "latency": latency},
+                            **self._pkt_summary(opts, dirs)),
         }
+
+    def _plan_qos(self, prm):
+        """Priority classes (DSCP) next to normal traffic; checks that priority traffic is not lost or delayed."""
+        pairs = self._pairs_param(prm)
+        direction, dirs = self._directions(prm.get("direction", "ab"), pairs)
+        opts = self._pkt_opts(dict(prm, dscp=0), dirs)
+        raw = prm.get("classes") or QOS_PRESETS["voice_video"]
+        if not isinstance(raw, list) or not 2 <= len(raw) <= QOS_MAX_CLASSES:
+            raise ValueError("Use 2 to %d traffic classes" % QOS_MAX_CLASSES)
+        classes, total = [], 0.0
+        for i, c in enumerate(raw):
+            name = str(c.get("name") or "Class %d" % (i + 1)).strip()[:40]
+            try:
+                dscp, rate = int(c.get("dscp", 0)), float(c.get("rate", 0))
+            except Exception:
+                raise ValueError("%s: DSCP and share must be numbers" % name)
+            if not 0 <= dscp <= 63:
+                raise ValueError("%s: DSCP must be from 0 to 63" % name)
+            if not 0 < rate <= 100:
+                raise ValueError("%s: the share of the line must be above 0 and at most 100 %%" % name)
+            size = c.get("size", 64)
+            if size == "imix":
+                mix = self._fit_mix(IMIX, dirs, opts, True)
+            else:
+                try:
+                    size = int(size)
+                except Exception:
+                    raise ValueError("%s: packet size must be a number or imix" % name)
+                if not MIN_FRAME <= size <= MAX_FRAME:
+                    raise ValueError("%s: packet size must be between %d and %d bytes" % (name, MIN_FRAME, MAX_FRAME))
+                self._check_sizes([size], dirs, opts)
+                mix = [(size, 1)]
+            wsum = float(sum(w for _, w in mix))
+            classes.append({"name": name, "dscp": dscp, "rate": rate, "size": size, "mix": mix,
+                            "priority": bool(c.get("priority")), "avg_size": sum(s * w for s, w in mix) / wsum})
+            total += rate
+        if total > 100.0001:
+            raise ValueError("The classes add up to %g %% of the line; at most 100 %% fits on one port" % total)
+        if not any(c["priority"] for c in classes):
+            raise ValueError("Mark at least one class as priority traffic")
+        if all(c["priority"] for c in classes):
+            raise ValueError("Leave at least one class as normal (not priority) traffic")
+        if len(set(c["dscp"] for c in classes)) < len(classes):
+            raise ValueError("Give every class its own DSCP value")
+        duration = int(prm.get("duration", 60))
+        if not 5 <= duration <= 86400:
+            raise ValueError("Duration must be between 5 seconds and 24 hours")
+        flows = int(prm.get("flows", 100))
+        if not 1 <= flows <= 60000:
+            raise ValueError("Number of flows must be between 1 and 60000")
+        try:
+            max_loss = float(prm.get("max_loss_pct", 0) or 0)
+            max_delay = prm.get("max_delay_us")
+            max_delay = float(max_delay) if max_delay not in (None, "", 0, "0") else None
+        except Exception:
+            raise ValueError("The limits must be numbers")
+        class_pps, streams = {}, {}
+        for tx, rx in dirs:
+            l1 = self._line_gbps(tx) * 1e9 / 8
+            class_pps[tx] = [c["rate"] / 100.0 * l1 / (sum((s + 20) * w for s, w in c["mix"]) / sum(w for _, w in c["mix"]))
+                             for c in classes]
+            streams[tx] = (rx, sum(class_pps[tx]))
+        summary = dict({"direction": direction, "pairs": pairs, "duration": duration, "flows": flows,
+                        "classes": [{k: c[k] for k in ("name", "dscp", "rate", "size", "priority")} for c in classes],
+                        "total_rate": round(total, 2), "max_loss_pct": max_loss, "max_delay_us": max_delay},
+                       **self._pkt_summary(opts, dirs))
+        return {"dirs": dirs, "pairs": pairs, "streams": streams, "classes": classes, "class_pps": class_pps,
+                "duration": duration, "flows": flows, "latency": True, "pkt": opts, "mix": [(64, 1)], "summary": summary}
 
     def _stream_rates(self, dirs, mix, unit, value):
         """packets/s each sending port must send for the requested speed. Returns ({tx: (rx, pps)}, avg size)."""
@@ -823,6 +942,91 @@ class Engine:
                 raise ValueError("Unknown speed unit")
             streams[tx] = (rx, pps)
         return streams, avg_l2
+
+    # ------------------------------------------------------------------ packets: VLAN tags, IPv4 / IPv6, DSCP
+    def _tags(self, p):
+        cfg = self.port_cfg[p]
+        return [int(v) for v in (cfg.get("vlan_outer"), cfg.get("vlan")) if str(v or "").strip()]
+
+    def _pkt_opts(self, prm, dirs):
+        """Per-test packet options: IP version and DSCP. VLAN tags come from the port settings."""
+        ipv6 = str(prm.get("ip_version", 4)) == "6"
+        try:
+            dscp = int(prm.get("dscp", 0) or 0)
+        except Exception:
+            raise ValueError("DSCP must be a number from 0 to 63")
+        if not 0 <= dscp <= 63:
+            raise ValueError("DSCP must be a number from 0 to 63")
+        if ipv6:
+            for p in sorted({q for d in dirs for q in d}):
+                if not self.port_cfg[p].get("ipv6"):
+                    raise ValueError("Port %d has no IPv6 address. Add one under Change port settings." % p)
+        return {"ipv6": ipv6, "dscp": dscp}
+
+    def _min_frame(self, dirs, opts):
+        """Smallest frame that holds the headers (Ethernet, VLAN tags, IP, UDP) plus the 4-byte FCS."""
+        return max(MIN_FRAME, max(14 + 4 * len(self._tags(tx)) + (40 if opts["ipv6"] else 20) + 8 + 4 for tx, _ in dirs))
+
+    def _check_sizes(self, sizes, dirs, opts):
+        low = self._min_frame(dirs, opts)
+        bad = [x for x in sizes if x < low]
+        if bad:
+            what = ("IPv6" if opts["ipv6"] else "IPv4") + (" and VLAN tags" if any(self._tags(t) for t, _ in dirs) else "")
+            hint = " 78 B is the usual smallest IPv6 test size." if opts["ipv6"] else ""
+            raise ValueError("With %s, packets must be at least %d bytes to hold the headers (got %d).%s"
+                             % (what, low, bad[0], hint))
+
+    def _fit_mix(self, mix, dirs, opts, preset=False):
+        """A packet mix with IPv6: its smallest packets grow to 78 bytes (the usual IPv6 IMIX). One size: checked."""
+        low = self._min_frame(dirs, opts)
+        if len(mix) > 1 or preset:
+            floor = max(low, 78) if opts["ipv6"] else low
+            return [(max(sz, floor), w) for sz, w in mix]
+        self._check_sizes([sz for sz, _ in mix], dirs, opts)
+        return mix
+
+    def _pkt_summary(self, opts, dirs):
+        out = {}
+        if opts.get("ipv6"):
+            out["ip_version"] = 6
+        if opts.get("dscp"):
+            out["dscp"] = opts["dscp"]
+        tags = {str(tx): self._tags(tx) for tx, _ in dirs if self._tags(tx)}
+        if tags:
+            out["vlans"] = tags
+        return out
+
+    def _pkt(self, tx, rx, size, opts, sport=1025, dport=5001, dscp=None, fill="x", payload=None):
+        """One test packet from port tx to port rx: Ethernet, VLAN tag(s), IPv4 or IPv6 (with DSCP), UDP."""
+        tags = self._tags(tx)
+        l2 = Ether(type=0x88A8) if len(tags) == 2 else Ether()
+        for i, v in enumerate(tags):
+            l2 = l2 / Dot1Q(vlan=v)
+        d = (opts.get("dscp", 0) if dscp is None else dscp) << 2
+        if opts.get("ipv6"):
+            l3 = IPv6(src=self.port_cfg[tx]["ipv6"], dst=self.port_cfg[rx]["ipv6"], tc=d)
+            l4 = UDP(sport=sport, dport=dport)                       # IPv6 needs a real UDP checksum
+        else:
+            l3 = IP(src=self.port_cfg[tx]["ip"], dst=self.port_cfg[rx]["ip"], tos=d)
+            l4 = UDP(sport=sport, dport=dport, chksum=0)
+        base = l2 / l3 / l4
+        return base / (payload if payload is not None else fill * max(0, size - 4 - len(base)))
+
+    def _flow_vm(self, flows, opts):
+        """Vary the UDP ports over `flows` flows. IPv6: the source port goes up while the destination port goes
+        down by the same amount, so the UDP checksum of the packet stays right without recomputing it."""
+        if flows <= 1:
+            return None
+        ins = [STLVmFlowVar(name="sp", min_value=1025, max_value=1024 + flows, size=2, op="inc", init_value=1025),
+               STLVmWrFlowVar(fv_name="sp", pkt_offset="UDP.sport")]
+        if opts.get("ipv6"):
+            ins += [STLVmFlowVar(name="dp", min_value=5001, max_value=5000 + flows, size=2, op="dec", init_value=5000 + flows),
+                    STLVmWrFlowVar(fv_name="dp", pkt_offset="UDP.dport")]
+        return STLScVmRaw(ins)
+
+    def _data_pkt(self, tx, rx, size, opts, flows, dscp=None):
+        dport = 5000 + flows if (opts.get("ipv6") and flows > 1) else 5001
+        return STLPktBuilder(pkt=self._pkt(tx, rx, size, opts, 1025, dport, dscp), vm=self._flow_vm(flows, opts))
 
     def _plan_sweep(self, prm):
         pairs = self._pairs_param(prm)
@@ -857,13 +1061,15 @@ class Engine:
         if not 1 <= flows <= 60000:
             raise ValueError("Number of flows must be between 1 and 60000")
         latency = bool(prm.get("latency", True))
+        opts = self._pkt_opts(prm, dirs)
+        self._check_sizes(sizes, dirs, opts)
         steps = 1 if method == "fixed" else 1 + max(1, math.ceil(math.log2(100.0 / prec)))
         estimate = len(sizes) * steps * (trial + SWEEP_GAP + 2)
         return {"dirs": dirs, "pairs": pairs, "sizes": sizes, "method": method, "rate": rate, "trial": trial,
-                "tolerance": tol, "precision": prec, "flows": flows, "latency": latency, "duration": estimate,
-                "summary": {"direction": direction, "pairs": pairs, "sizes": sizes, "method": method, "rate": rate,
-                            "trial": trial, "tolerance": tol, "precision": prec, "flows": flows,
-                            "latency": latency, "estimate": estimate, "max_steps": steps}}
+                "tolerance": tol, "precision": prec, "flows": flows, "latency": latency, "duration": estimate, "pkt": opts,
+                "summary": dict({"direction": direction, "pairs": pairs, "sizes": sizes, "method": method, "rate": rate,
+                                 "trial": trial, "tolerance": tol, "precision": prec, "flows": flows,
+                                 "latency": latency, "estimate": estimate, "max_steps": steps}, **self._pkt_summary(opts, dirs))}
 
     def _plan_astf(self, prm):
         pairs = self._pairs_param(prm)
@@ -903,7 +1109,7 @@ class Engine:
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -1072,34 +1278,43 @@ class Engine:
             c.reset(ports=self._all_ports())
             self._apply_ports()
             tx_ports = []
-            wsum = float(sum(w for _, w in plan["mix"]))
+            opts = plan.get("pkt") or {}
             for tx, (rx, pps) in plan["streams"].items():
-                src, dst = self.port_cfg[tx]["ip"], self.port_cfg[rx]["ip"]
                 streams = []
-                for i, (size, w) in enumerate(plan["mix"]):
-                    base = Ether() / IP(src=src, dst=dst) / UDP(sport=1025, dport=5001, chksum=0)
-                    pkt = base / ("x" * max(0, size - 4 - len(base)))
-                    vm = None
-                    if plan["flows"] > 1:
-                        vm = STLScVmRaw([
-                            STLVmFlowVar(name="sp", min_value=1025, max_value=1024 + plan["flows"],
-                                         size=2, op="inc"),
-                            STLVmWrFlowVar(fv_name="sp", pkt_offset="UDP.sport"),
-                        ])
-                    streams.append(STLStream(packet=STLPktBuilder(pkt=pkt, vm=vm),
-                                             mode=STLTXCont(pps=pps * w / wsum), name="s%d_%d" % (tx, i)))
-                if plan["latency"]:
-                    lpkt = Ether() / IP(src=src, dst=dst) / UDP(sport=1024, dport=5002, chksum=0) / ("y" * 82)
-                    streams.append(STLStream(packet=STLPktBuilder(pkt=lpkt), mode=STLTXCont(pps=1000),
-                                             flow_stats=STLFlowLatencyStats(pg_id=LAT_PG_BASE + tx),
-                                             name="lat%d" % tx))
+                if plan.get("classes"):                   # QoS: one set of streams per traffic class
+                    for ci, cl in enumerate(plan["classes"]):
+                        cpps = plan["class_pps"][tx][ci]
+                        lat_pps = min(QOS_SAMPLE_PPS, cpps / 2.0)
+                        wsum = float(sum(w for _, w in cl["mix"]))
+                        for i, (size, w) in enumerate(cl["mix"]):
+                            streams.append(STLStream(packet=self._data_pkt(tx, rx, size, opts, plan["flows"], cl["dscp"]),
+                                                     mode=STLTXCont(pps=(cpps - lat_pps) * w / wsum), name="q%d_%d_%d" % (tx, ci, i)))
+                        lsize = max(cl["mix"][0][0], 128)
+                        streams.append(STLStream(packet=STLPktBuilder(pkt=self._pkt(tx, rx, lsize, opts, 1024, 5002, cl["dscp"], "y")),
+                                                 mode=STLTXCont(pps=lat_pps), name="ql%d_%d" % (tx, ci),
+                                                 flow_stats=STLFlowLatencyStats(pg_id=QOS_PG_BASE + 8 * tx + ci)))
+                else:
+                    wsum = float(sum(w for _, w in plan["mix"]))
+                    for i, (size, w) in enumerate(plan["mix"]):
+                        streams.append(STLStream(packet=self._data_pkt(tx, rx, size, opts, plan["flows"]),
+                                                 mode=STLTXCont(pps=pps * w / wsum), name="s%d_%d" % (tx, i)))
+                    if plan["latency"]:
+                        lpkt = self._pkt(tx, rx, 0, opts, 1024, 5002, payload="y" * 82)
+                        streams.append(STLStream(packet=STLPktBuilder(pkt=lpkt), mode=STLTXCont(pps=1000),
+                                                 flow_stats=STLFlowLatencyStats(pg_id=LAT_PG_BASE + tx),
+                                                 name="lat%d" % tx))
                 c.add_streams(streams, ports=[tx])
                 tx_ports.append(tx)
             c.clear_stats()
             c.start(ports=tx_ports, mult="1", duration=plan["duration"], force=True)
         self._set("running", "Sending traffic")
 
-        pg_ids = [LAT_PG_BASE + tx for tx in tx_ports] if plan["latency"] else []
+        ncl = len(plan.get("classes") or [])
+        if ncl:
+            pg_ids = [QOS_PG_BASE + 8 * tx + ci for tx in tx_ports for ci in range(ncl)]
+        else:
+            pg_ids = [LAT_PG_BASE + tx for tx in tx_ports] if plan["latency"] else []
+        top = min(range(ncl), key=lambda ci: (not plan["classes"][ci]["priority"], ci)) if ncl else None
 
         def extra(st, prev):
             out = {}
@@ -1108,6 +1323,13 @@ class Engine:
                     lat = c.get_pgid_stats(pg_ids).get("latency", {})
                 for pg in pg_ids:
                     l = lat.get(pg, {}).get("latency", {})
+                    if ncl:                                # QoS: q<class>_<port> = delay; lat<port> = top priority class
+                        tx, ci = (pg - QOS_PG_BASE) // 8, (pg - QOS_PG_BASE) % 8
+                        if l:
+                            out["q%d_%d" % (ci, tx)] = l.get("average", 0)
+                            if ci == top:
+                                out["lat%d" % tx] = l.get("average", 0)
+                        continue
                     if l:
                         out["lat%d" % (pg - LAT_PG_BASE)] = l.get("average", 0)
                         out["lmax%d" % (pg - LAT_PG_BASE)] = l.get("last_max", 0)
@@ -1147,20 +1369,41 @@ class Engine:
             rxp = [s.get("rxp%d" % rx, 0) for s in mine if s.get("rxp%d" % rx, 0) > 0]
             d["avg_tx_pps"] = sum(txp) / len(txp) if txp else 0
             d["avg_rx_pps"] = sum(rxp) / len(rxp) if rxp else 0
-            if pg_ids:
-                l = lat.get("latency", {}).get(LAT_PG_BASE + tx, {})
-                li = l.get("latency", {})
-                ec = l.get("err_cntrs", {})
-                if li:
-                    hist = li.get("histogram") or {}
-                    pc = percentiles(hist, li.get("total_min"), li.get("total_max"))
-                    d["latency"] = {"min": li.get("total_min"), "avg": li.get("average"),
-                                    "max": li.get("total_max"), "jitter": li.get("jitter"),
-                                    "p50": pc.get("50"), "p90": pc.get("90"), "p99": pc.get("99"), "p999": pc.get("99.9"),
-                                    "hist": sorted([int(k), int(v)] for k, v in hist.items() if int(v) > 0),
-                                    "out_of_order": ec.get("out_of_order", 0), "dup": ec.get("dup", 0)}
+            if pg_ids and not ncl:
+                lt = self._lat_of(lat, LAT_PG_BASE + tx)
+                if lt:
+                    d["latency"] = lt
             res["directions"].append(d)
+        if ncl:
+            res["classes"] = []
+            for ci, cl in enumerate(plan["classes"]):
+                per = []
+                for tx, (rx, _) in plan["streams"].items():
+                    pg = QOS_PG_BASE + 8 * tx + ci
+                    fs = lat.get("flow_stats", {}).get(pg, {})
+                    sent_s = (fs.get("tx_pkts") or {}).get("total", 0)
+                    got_s = (fs.get("rx_pkts") or {}).get("total", 0)
+                    drop = (lat.get("latency", {}).get(pg, {}).get("err_cntrs") or {}).get("dropped", 0)
+                    lost_s = max(drop, sent_s - got_s, 0) if sent_s else drop
+                    per.append({"from": tx, "to": rx, "sample_sent": sent_s, "sample_lost": lost_s,
+                                "loss_pct": 100.0 * lost_s / sent_s if sent_s else None, "latency": self._lat_of(lat, pg),
+                                "rate_gbps": plan["class_pps"][tx][ci] * cl["avg_size"] * 8 / 1e9})
+                res["classes"].append({"name": cl["name"], "dscp": cl["dscp"], "priority": cl["priority"], "size": cl["size"],
+                                       "rate": cl["rate"], "avg_size": round(cl["avg_size"], 1), "per_dir": per})
         return res
+
+    @staticmethod
+    def _lat_of(lat, pg):
+        l = lat.get("latency", {}).get(pg, {}) if lat else {}
+        li, ec = l.get("latency", {}), l.get("err_cntrs", {})
+        if not li:
+            return None
+        hist = li.get("histogram") or {}
+        pc = percentiles(hist, li.get("total_min"), li.get("total_max"))
+        return {"min": li.get("total_min"), "avg": li.get("average"), "max": li.get("total_max"), "jitter": li.get("jitter"),
+                "p50": pc.get("50"), "p90": pc.get("90"), "p99": pc.get("99"), "p999": pc.get("99.9"),
+                "hist": sorted([int(k), int(v)] for k, v in hist.items() if int(v) > 0),
+                "out_of_order": ec.get("out_of_order", 0), "dup": ec.get("dup", 0)}
 
     # ------------------------------------------------------------------ packet size sweep (RFC 2544 style)
     def _run_sweep(self, plan, t):
@@ -1177,7 +1420,7 @@ class Engine:
                 time.sleep(SWEEP_GAP)
             streams, _ = self._stream_rates(plan["dirs"], [(size, 1)], "percent", rate)
             tp = {"mix": [(size, 1)], "streams": streams, "duration": plan["trial"],
-                  "flows": plan["flows"], "latency": plan["latency"]}
+                  "flows": plan["flows"], "latency": plan["latency"], "pkt": plan.get("pkt") or {}}
             t["sweep"]["current"] = {"size": size, "rate": round(rate, 2),
                                              "step": len(rows[-1]["trials"]) + 1}
             self._set("running", "Testing %d-byte packets at %.1f %% of the line" % (size, rate))
@@ -1794,14 +2037,16 @@ class Engine:
             raise ValueError("Accuracy must be between 0.5 and 20 %")
         if not 1 <= flows <= 60000:
             raise ValueError("Number of flows must be between 1 and 60000")
+        opts = self._pkt_opts(prm, dirs)
+        self._check_sizes(sizes, dirs, opts)
         # doubling from 0.1 ms up to max_ms, then halving the gap down to the accuracy, each step `repeats` times
         steps = math.ceil(math.log2(max(2, max_ms / 0.1))) + math.ceil(math.log2(100.0 / prec)) + 1
         per_step = repeats * (self.BURST_GAP + 0.6) + max_ms / 1000.0 / 2
         estimate = int(len(sizes) * (steps * per_step + 4 + max_ms / 1000.0 * 4))
         return {"dirs": dirs, "pairs": pairs, "sizes": sizes, "repeats": repeats, "max_ms": max_ms, "precision": prec,
-                "flows": flows, "duration": estimate,
-                "summary": {"direction": direction, "pairs": pairs, "sizes": sizes, "repeats": repeats, "max_ms": max_ms,
-                            "precision": prec, "flows": flows, "estimate": estimate}}
+                "flows": flows, "duration": estimate, "pkt": opts,
+                "summary": dict({"direction": direction, "pairs": pairs, "sizes": sizes, "repeats": repeats, "max_ms": max_ms,
+                                 "precision": prec, "flows": flows, "estimate": estimate}, **self._pkt_summary(opts, dirs))}
 
     def _burst_once(self, plan, size, n_by_tx, pps_by_tx):
         """Send one burst of n packets at line rate from every sending port. -> ({tx: (sent, received)}, seconds)"""
@@ -1810,14 +2055,7 @@ class Engine:
             c.reset(ports=self._all_ports())
             self._apply_ports()
             for tx, rx in plan["dirs"]:
-                src, dst = self.port_cfg[tx]["ip"], self.port_cfg[rx]["ip"]
-                base = Ether() / IP(src=src, dst=dst) / UDP(sport=1025, dport=5001, chksum=0)
-                pkt = base / ("x" * max(0, size - 4 - len(base)))
-                vm = None
-                if plan["flows"] > 1:
-                    vm = STLScVmRaw([STLVmFlowVar(name="sp", min_value=1025, max_value=1024 + plan["flows"], size=2, op="inc"),
-                                     STLVmWrFlowVar(fv_name="sp", pkt_offset="UDP.sport")])
-                c.add_streams([STLStream(packet=STLPktBuilder(pkt=pkt, vm=vm),
+                c.add_streams([STLStream(packet=self._data_pkt(tx, rx, size, plan.get("pkt") or {}, plan["flows"]),
                                          mode=STLTXSingleBurst(total_pkts=int(n_by_tx[tx]), pps=pps_by_tx[tx]),
                                          name="burst%d" % tx)], ports=[tx])
             c.clear_stats()

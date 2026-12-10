@@ -97,6 +97,14 @@
       </div>
 
       <div class="field">
+        <label>What do you want to find out?</label>
+        <div class="cards stack" data-name="stlmode">
+          <button type="button" data-v="blast" class="on"><b>Steady traffic at one speed</b><small>Packet loss, delay and throughput at the speed you choose</small></button>
+          <button type="button" data-v="qos"><b>Does priority traffic survive congestion? (QoS)</b><small>Voice or video traffic, marked with DSCP, next to normal traffic that fills the line</small></button>
+        </div>
+      </div>
+
+      <div class="field">
         <label>Direction</label>
         <div class="seg" data-name="direction">
           <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
@@ -106,7 +114,28 @@
         <p class="help">Which way the traffic flows through the device. "Both ways" sends from both ports at the same time.</p>
       </div>
 
-      <div class="field">
+      <div class="field w-qos" hidden>
+        <label>Traffic classes</label>
+        <div class="row"><select id="qosPreset">
+          <option value="voice_video">Voice + video + normal traffic</option>
+          <option value="voice">Voice + normal traffic</option>
+          <option value="custom">My own classes</option>
+        </select></div>
+        <table class="mixtable qostable">
+          <thead><tr><th>Name</th><th>DSCP</th><th>Packet size</th><th>Share of the line</th><th>Priority</th><th></th></tr></thead>
+          <tbody id="qosRows"></tbody>
+        </table>
+        <div class="row mixfoot"><button type="button" class="secondary small" id="qosAdd">+ Add a class</button><span id="qosSum" class="help"></span></div>
+        <p class="help"><b>How it works:</b> every class is sent at its share of the line, each marked with its DSCP value. Where the device is slower than the line (a firewall, a router, a shaped or slower port), it has to drop something: a working priority setup drops normal traffic and keeps priority traffic without loss and with a low delay.
+          On a plain switch with equal port speeds nothing is congested; the test then tells you so. Loss and delay are measured per class with up to 10,000 timestamped packets per second per class.</p>
+      </div>
+      <div class="field w-qos" hidden>
+        <label>Pass when priority traffic</label>
+        <div class="row">loses at most <input type="number" id="qosLoss" value="0" min="0" max="100" step="any" style="width:90px"><span class="unit">%</span></div>
+        <div class="row">and 99 % of it arrives within <input type="number" id="qosDelay" min="1" step="any" placeholder="optional" style="width:110px"><span class="unit">µs</span></div>
+      </div>
+
+      <div class="field w-blast">
         <label>Packet size</label>
         <div class="seg" data-name="frame_size">
           <button type="button" data-v="64" class="on">64 B</button>
@@ -146,7 +175,7 @@
           To test real TCP connections instead, use the <i>Realistic traffic</i> tab.</p>
       </div>
 
-      <div class="field">
+      <div class="field w-blast">
         <label for="rateValue">Speed <span class="muted">(per direction)</span></label>
         <div class="row">
           <input type="number" id="rateValue" value="10" min="0.001" step="any">
@@ -177,7 +206,17 @@
           <input type="number" id="flows" value="100" min="1" max="60000">
           <p class="help">Each flow uses a different UDP source port. Devices spread flows over their CPU cores, so more flows usually give a fairer result. Use 1 to test a single connection.</p>
         </div>
-        <div class="field check">
+        <div class="field">
+          <label>IP version</label>
+          <div class="seg" data-name="ipv_stl"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
+          <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
+        </div>
+        <div class="field w-blast">
+          <label for="dscp_stl">DSCP marking <span class="muted">(traffic class)</span></label>
+          <input type="number" id="dscp_stl" value="0" min="0" max="63">
+          <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>
+        </div>
+        <div class="field check w-blast">
           <label><input type="checkbox" id="latency" checked> Measure delay (latency)</label>
           <p class="help">Adds 1000 small timestamped packets per second to measure how long packets take through the device.</p>
         </div>
@@ -284,6 +323,16 @@
 
       <details class="adv">
         <summary>More options</summary>
+        <div class="field">
+          <label>IP version</label>
+          <div class="seg" data-name="ipv_sweep"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
+          <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
+        </div>
+        <div class="field">
+          <label for="dscp_sweep">DSCP marking <span class="muted">(traffic class)</span></label>
+          <input type="number" id="dscp_sweep" value="0" min="0" max="63">
+          <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>
+        </div>
         <div class="field w-burst" hidden>
           <label for="bRepeats">Repeat each burst</label>
           <div class="row"><input type="number" id="bRepeats" value="3" min="1" max="50"><span class="unit">times</span></div>
@@ -621,6 +670,20 @@
           <p class="help">Client and server addresses come from the <i>Realistic traffic</i> tab.</p>
         </div>
       </div>
+
+      <details class="adv s-packets">
+        <summary>Packet options (IPv6, DSCP)</summary>
+        <div class="field">
+          <label>IP version</label>
+          <div class="seg" data-name="ipv_soak"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
+          <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
+        </div>
+        <div class="field">
+          <label for="dscp_soak">DSCP marking <span class="muted">(traffic class)</span></label>
+          <input type="number" id="dscp_soak" value="0" min="0" max="63">
+          <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>
+        </div>
+      </details>
 
       <details class="adv">
         <summary>When does a minute count as a problem?</summary>

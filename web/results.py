@@ -139,7 +139,28 @@ def _dir_text(p):
     return ", ".join("port %d → %d" % ((2 * k, 2 * k + 1) if d == "ab" else (2 * k + 1, 2 * k)) for k in pairs)
 
 
+def _pkt_text(p):
+    """', IPv6, DSCP 46, VLAN 100' — part of the title, so such tests are only compared with the same kind."""
+    out = []
+    if str(p.get("ip_version", 4)) == "6":
+        out.append("IPv6")
+    if p.get("dscp"):
+        out.append("DSCP %s" % p["dscp"])
+    tags = sorted({"/".join(str(v) for v in t) for t in (p.get("vlans") or {}).values()})
+    if tags:
+        out.append("VLAN " + ", ".join(tags))
+    return (", " + ", ".join(out)) if out else ""
+
+
 def title_of(kind, p, suite_name=None):
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak") else "")
+
+
+def _title(kind, p, suite_name=None):
+    if kind == "qos":
+        cl = p.get("classes") or []
+        return "Priority (QoS): %s, %s" % (" + ".join("%s (DSCP %s)" % (c["name"], c["dscp"]) for c in cl if c.get("priority")),
+                                          _dir_text(p))
     if kind == "stl":
         fs = p.get("frame_size")
         size = SIZE_NAMES.get(fs, "%s B" % fs)
@@ -221,6 +242,53 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             st, h = "fail", "%s lost (%.3f %%)" % (_pk(lost), loss)
         if sent:
             h += " · %.2f Gbit/s received" % (sum(d["avg_rx_bps"] for d in ds) / 1e9)
+    elif kind == "qos":
+        ds = r.get("directions", [])
+        cls = r.get("classes", [])
+        m.append(["Throughput received", _g(sum(d["avg_rx_bps"] for d in ds)), "Gbit/s", "higher"])
+        sent = sum(d["sent"] for d in ds)
+        tot_loss = 100.0 * sum(d["lost"] for d in ds) / sent if sent else 0.0
+        m.append(["Packets lost, all traffic", round(tot_loss, 6), "%", "lower"])
+        lim, dlim = p.get("max_loss_pct", 0) or 0, p.get("max_delay_us")
+        bad, worst_normal = [], 0.0
+        for c in cls:
+            per = c.get("per_dir", [])
+            ls = [x["loss_pct"] for x in per if x.get("loss_pct") is not None]
+            loss = max(ls) if ls else None
+            lats = [x["latency"] for x in per if x.get("latency")]
+            avg = max(l["avg"] or 0 for l in lats) if lats else None
+            p99 = max((l.get("p99") or 0) for l in lats) if lats else None
+            c["loss_pct"], c["delay_avg"], c["delay_p99"] = loss, avg, p99
+            if loss is not None:
+                m.append(["%s: packets lost" % c["name"], round(loss, 6), "%", "lower"])
+            if avg is not None:
+                m.append(["%s: average delay" % c["name"], round(avg, 1), "µs", "lower"])
+            if p99:
+                m.append(["%s: delay for 99 %% of packets" % c["name"], round(p99, 1), "µs", "lower"])
+            if c.get("priority"):
+                if loss is None:
+                    bad.append("%s: nothing measured" % c["name"])
+                elif loss > lim:
+                    bad.append("%s lost %.3g %%" % (c["name"], loss))
+                if dlim and (p99 or avg or 0) > dlim:
+                    bad.append("%s delay %.0f µs (limit %g)" % (c["name"], p99 or avg, dlim))
+            elif loss is not None:
+                worst_normal = max(worst_normal, loss)
+        congested = worst_normal > 0 or tot_loss > 0
+        prio = [c for c in cls if c.get("priority")]
+        pdelay = max((c["delay_p99"] or c["delay_avg"] or 0) for c in prio) if prio else 0
+        if not sent:
+            st, h = "stopped" if stopped else "fail", "No packets were sent (are the links up?)"
+        elif bad:
+            st, h = "fail", "Priority traffic suffered: " + "; ".join(bad)
+            if congested:
+                h += " (normal traffic lost %.3g %%)" % worst_normal
+        elif congested:
+            st = "pass"
+            h = "Priority traffic got through untouched (delay ≤ %.0f µs for 99 %%) while normal traffic lost %.3g %%" % (pdelay, worst_normal)
+        else:
+            st = "warn"
+            h = "Nothing was congested: all traffic got through, so priority handling was not really tested"
     elif kind == "sweep":
         rows = r.get("rows", [])
         for row in rows:

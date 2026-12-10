@@ -14,6 +14,8 @@ import hashlib
 import secrets
 import getpass
 import mimetypes
+import socket
+import ssl
 import re
 import shutil
 import threading
@@ -614,6 +616,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+class QuietServer(ThreadingHTTPServer):
+    """Browsers that do not trust the self-signed certificate drop the TLS handshake, and clients hang up
+    mid-request: both are normal, so they are not logged as tracebacks."""
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if isinstance(e, (ssl.SSLError, ConnectionError, TimeoutError, socket.timeout)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     conf = load_conf()
     if "--set-password" in sys.argv:
@@ -632,7 +644,7 @@ def main():
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])
-    srv = ThreadingHTTPServer((conf["listen"], port), Handler)
+    srv = QuietServer((conf["listen"], port), Handler)
     srv.daemon_threads = True
     h = conf.get("https") or {}
     if h.get("enabled"):
@@ -640,7 +652,7 @@ def main():
         try:
             hport = int(h.get("port") or 443)
             ctx = Handler.tls.context()
-            tsrv = ThreadingHTTPServer((conf["listen"], hport), Handler)
+            tsrv = QuietServer((conf["listen"], hport), Handler)
             tsrv.daemon_threads = True
             # the TLS handshake happens in each request's own thread, so a slow client blocks nobody
             tsrv.socket = ctx.wrap_socket(tsrv.socket, server_side=True, do_handshake_on_connect=False)
