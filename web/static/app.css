@@ -255,3 +255,24 @@ table.res small { display: block; color: var(--muted); }
 a.btnlink { display: inline-block; margin-left: 8px; padding: 7px 14px; border-radius: 8px; background: var(--accent); color: #fff !important; text-decoration: none; }
 #panel-results { display: block; }
 a.dashlink { text-decoration: none; font-size: 14px; color: var(--accent); font-weight: 600; }
+
+/* long test */
+ol.events { list-style: none; padding: 0; margin: 6px 0 14px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+ol.events li { display: grid; grid-template-columns: 9.5em 1fr; gap: 10px; padding: 7px 12px; border-top: 1px solid var(--line); font-size: 14px; }
+ol.events li:first-child { border-top: 0; }
+ol.events li.muted { display: block; }
+ol.events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+ol.events li.bad { background: #fdf0ef; }
+ol.events li.good { background: #eff8f1; }
+h3.evhead { font-size: 15px; margin: 14px 0 0; }
+#dlgAlerts { width: min(640px, 96vw); }
+#dlgAlerts fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 12px; margin: 12px 0 0; }
+#dlgAlerts legend { padding: 0 6px; font-weight: 600; }
+#dlgAlerts legend label { margin: 0; }
+#dlgAlerts label.check { margin-top: 8px; font-weight: 400; flex-wrap: wrap; }
+#dlgAlerts label.check input[type=number] { display: inline-block; width: 5em; margin: 0; }
+#dlgAlerts label.check input[type=checkbox] { display: inline-block; width: auto; margin: 0; }
+#dlgAlerts select { display: block; width: 100%; margin-top: 4px; }
+.alerton { color: #1d7a3a; font-weight: 600; }
+.formmsg.okmsg { color: var(--ok); }
+#alertState .bad { color: var(--bad); }

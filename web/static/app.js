@@ -5,8 +5,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
-const PANELS = ['stl', 'sweep', 'astf', 'suite', 'results'];
-const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', suite: 'suite'};   // test kind -> tab
+const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
+const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -122,6 +122,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'astfmode') syncAstfMode();
+  if (g.dataset.name === 'soaktraffic') syncSoak();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
   updateRateHelp();
 }));
@@ -337,7 +338,7 @@ async function startTest(kind, params, msg) {
   try { await api('/api/start', {kind, params, device: $('#devName').value.trim()}); samples = []; testId = null; poll(); }
   catch (x) { msg.textContent = x.message; }
 }
-$('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
+$('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
 
 // ------------------------------------------------------------------ header actions
 $('#btnLogout').onclick = () => api('/api/logout', {}).finally(() => location.reload());
@@ -421,21 +422,21 @@ function render() {
   const busy = ['running', 'switching', 'stopping'].includes(st);
   const note = $('#modeNote');
   if (st === 'error' || st === 'offline') { note.hidden = false; note.textContent = S.message; }
-  else if (!busy && S.mode && TAB_MODE[tab] && S.mode !== TAB_MODE[tab]) {
+  else if (!busy && S.mode && tabMode() && S.mode !== tabMode()) {
     note.hidden = false;
     note.textContent = `The traffic engine is set up for "${MODE_NAME[S.mode]}". Pressing Start here switches it over first, which takes about 15 seconds.`;
   } else note.hidden = true;
 
   const T = S.test, running = busy && T;
-  for (const k of ['stl', 'sweep', 'astf', 'suite']) {
+  for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
   }
-  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite();
+  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak();
   for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
   if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
@@ -660,6 +661,143 @@ function renderConcResult(T) {
     <div class="explain"><b>How it works:</b> TRex opens ${int(p.rate)} connections per second for ${secs(p.ramp)} and keeps every one of them open. The highest number that were fully set up at the same time is the result.</div>`;
 }
 
+// ------------------------------------------------------------------ long test
+const tabMode = () => tab === 'soak' ? (segValue('soaktraffic') === 'connections' ? 'astf' : 'stl') : TAB_MODE[tab];
+let SOAK = {minutes: [], events: []}, soakFetched = 0, soakKey = '';
+const clock = (t) => new Date(t * 1000).toLocaleString('en-GB', {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+const hm = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min` : secs(s);
+function syncSoak() {
+  const tr = segValue('soaktraffic');
+  $$('.s-packets').forEach((e) => { e.hidden = tr !== 'packets'; });
+  $$('.s-connections').forEach((e) => { e.hidden = tr !== 'connections'; });
+  const h = +$('#soakHours').value || 0;
+  $('#soakEnds').textContent = h > 0 ? `If started now, it ends ${clock(Date.now() / 1000 + h * 3600)}. You can stop it earlier; the results so far are kept.` : '';
+  if (S) render();
+}
+$('#soakHours').addEventListener('input', syncSoak);
+$$('#soakForm .chips button[data-h]').forEach((b) => b.onclick = () => { $('#soakHours').value = b.dataset.h; syncSoak(); });
+$('#soakForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const tr = segValue('soaktraffic');
+  const fs = $('#soakSize').value;
+  const params = {traffic: tr, hours: +$('#soakHours').value, pairs: selectedPairs('soak')};
+  if (tr === 'packets') Object.assign(params, {direction: segValue('soakdir'), frame_size: fs === 'imix' ? 'imix' : +fs,
+    rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null});
+  else Object.assign(params, {profile: segValue('soakprofile'), cps: +$('#soakCps').value, conn_ok_pct: +$('#soakConnOk').value,
+    client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()});
+  SOAK = {minutes: [], events: []};
+  await startTest('soak', params, $('#soakMsg'));
+};
+async function fetchSoak(T) {
+  const key = `${T.id}:${T.soak ? T.soak.minutes_n : 0}`;
+  if (key === soakKey && Date.now() - soakFetched < 60000) return;
+  soakKey = key; soakFetched = Date.now();
+  try { SOAK = await api('/api/soak'); renderSoak(); } catch (x) { /* next poll */ }
+}
+function renderSoak() {
+  const T = S.test && S.test.kind === 'soak' ? S.test : null;
+  progress($('#soakProg'), T);
+  if (!T) { drawMinutes($('#soakChart'), [], 0, 'stl'); return; }
+  if (T.soak && T.soak.minutes_n !== undefined && (T.soak.minutes_n !== SOAK.minutes.length)) fetchSoak(T);
+  const conn = T.params.traffic === 'connections', sm = (T.soak || {}).summary || {}, last = samples[samples.length - 1];
+  const ports = T.params.pairs.flatMap((k) => [2 * k, 2 * k + 1]);
+  $('#k1l').textContent = conn ? 'New connections' : 'Received';
+  $('#k1').textContent = !last ? '–' : conn ? int(last.cps || 0) : (ports.reduce((a, p) => a + (last['rx' + p] || 0), 0) / 1e9).toFixed(2);
+  $('#k1u').textContent = conn ? 'per second, right now' : 'Gbit/s, right now';
+  $('#k2').textContent = sm.minutes !== undefined ? int(sm.minutes) : '–';
+  $('#k3').textContent = sm.minutes !== undefined ? int(sm.problem_minutes) : '–';
+  $('#k3').parentElement.classList.toggle('bad', !!sm.problem_minutes);
+  $('#k3u').textContent = sm.ongoing && sm.ongoing.length ? 'a problem is going on now' : 'so far';
+  $('#k4').textContent = sm.minutes !== undefined ? int(sm.link_drops) : '–';
+  $('#k4').parentElement.classList.toggle('bad', !!sm.link_drops);
+  drawMinutes($('#soakChart'), SOAK.minutes, T.duration, conn ? 'astf' : 'stl');
+  legend($('#soakLegend'), [{color: 'var(--c0)', label: conn ? 'New connections per second (minute average)' : 'Gbit/s received (minute average)'}, {color: '#d64545', label: 'Minute with a problem'}]);
+  const evs = (SOAK.events.length >= ((T.soak || {}).events || []).length ? SOAK.events : (T.soak || {}).events) || [];
+  $('#soakEvents').innerHTML = evs.length ? evs.slice().reverse().map((e) => `<li class="${['ok', 'link_up'].includes(e.kind) ? 'good' : 'bad'}"><time>${clock(e.t)}</time><span>${esc(e.text)}</span></li>`).join('')
+    : '<li class="muted">Nothing yet. Problems and recoveries are listed here with the time.</li>';
+  const el = $('#soakResult');
+  if (T.phase !== 'done' && T.phase !== 'failed') { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const s = T.summary || {};
+  el.innerHTML = verdict(s.status === 'pass' ? 'ok' : s.status === 'fail' ? 'bad' : 'warn', s.status === 'pass' ? '✔' : s.status === 'fail' ? '✖' : '!',
+    esc(s.headline || 'Finished'), `Ran for ${hm(T.elapsed || 0)}.${T.stopped_by_user ? ' You stopped it early.' : ''}`);
+  savedLine(el, T);
+}
+function drawMinutes(canvas, ms, duration, kind) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const L = 52, R = 12, T = 12, B = 30, w = W - L - R, h = H - T - B;
+  const val = (m) => kind === 'astf' ? (m.cps || 0) : m.rx / 1e9;
+  const ymax = Math.max(0, ...ms.map(val));
+  const step = niceStep((ymax || 1) * 1.1 / 4), top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
+  const xmax = Math.max(duration || 0, 600, ...ms.map((m) => m.end || m.t + 60));
+  const X = (x) => L + x / xmax * w, Y = (y) => T + h - y / top * h;
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.lineWidth = 1;
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(kind === 'astf' ? 'conn/s' : 'Gbit/s', 0, 0); g.restore();
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  const hours = xmax >= 3 * 3600, xs = hours ? niceStep(xmax / 3600 / 6) * 3600 : niceStep(xmax / 60 / 6) * 60;
+  for (let v = 0; v <= xmax + 1e-9; v += xs) { g.textAlign = X(v) > L + w - 30 ? 'right' : 'center'; g.fillText(hours ? `${v / 3600} h` : `${v / 60} min`, X(v), T + h + 8); }
+  const bw = Math.max(1, w * 60 / xmax - (w * 60 / xmax > 4 ? 1 : 0));
+  const c0 = getComputedStyle(document.documentElement).getPropertyValue('--c0').trim() || '#2b5fd9';
+  ms.forEach((m) => {
+    const bad = m.bad && m.bad.length;
+    g.fillStyle = bad ? '#d64545' : c0;
+    const y = Y(val(m)), x = X(m.t);
+    if (bad) g.fillRect(x, T, bw, h);                       // problem minutes: full-height red band
+    else g.fillRect(x, y, bw, T + h - y);
+  });
+  if (!ms.length) {
+    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillText('A bar appears for every minute once the long test runs', L + w / 2, T + h / 2);
+  }
+}
+
+// ------------------------------------------------------------------ alert settings
+let ALERTS = null;
+async function loadAlerts() {
+  try { ALERTS = await api('/api/alerts'); } catch (x) { return; }
+  const a = ALERTS, ch = [];
+  if (a.email.enabled) ch.push(`e-mail to ${esc(a.email.to)}`);
+  if (a.webhook.enabled) ch.push({slack: 'Slack', teams: 'Teams', json: 'webhook'}[a.webhook.kind] + ' message');
+  $('#alertState').innerHTML = a.active ? `<span class="alerton">On:</span> ${ch.join(' and ')}.${a.last_error ? ` <span class="bad">Last message failed: ${esc(a.last_error)}</span>` : ''}`
+    : 'Off. Set up e-mail or a chat message to hear about problems without watching the page.';
+}
+$('#btnAlerts').onclick = () => {
+  const a = ALERTS || {email: {}, webhook: {}};
+  $('#aMail').checked = !!a.email.enabled; $('#aHost').value = a.email.host || ''; $('#aPort').value = a.email.port || 587;
+  $('#aSec').value = a.email.security || 'starttls'; $('#aUser').value = a.email.user || ''; $('#aPass').value = '';
+  $('#aPass').placeholder = a.email.has_password ? '(saved, leave empty to keep)' : '';
+  $('#aFrom').value = a.email.sender || ''; $('#aTo').value = a.email.to || '';
+  $('#aHook').checked = !!a.webhook.enabled; $('#aKind').value = a.webhook.kind || 'slack'; $('#aUrl').value = a.webhook.url || '';
+  $('#aProblem').checked = a.on_problem !== false; $('#aEnd').checked = a.on_end !== false; $('#aMin').value = a.end_min_minutes ?? 30;
+  $('#aPage').value = a.page_url || location.origin; $('#alertMsg').textContent = '';
+  $('#dlgAlerts').showModal();
+};
+$('#aSec').onchange = () => { $('#aPort').value = {starttls: 587, ssl: 465, none: 25}[$('#aSec').value]; };
+const alertBody = () => ({email: {enabled: $('#aMail').checked, host: $('#aHost').value.trim(), port: +$('#aPort').value, security: $('#aSec').value,
+  user: $('#aUser').value.trim(), password: $('#aPass').value, sender: $('#aFrom').value.trim(), to: $('#aTo').value.trim()},
+  webhook: {enabled: $('#aHook').checked, kind: $('#aKind').value, url: $('#aUrl').value.trim()},
+  on_problem: $('#aProblem').checked, on_end: $('#aEnd').checked, end_min_minutes: +$('#aMin').value, page_url: $('#aPage').value.trim()});
+$('#alertForm').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  try { await api('/api/alerts', alertBody()); await loadAlerts(); $('#dlgAlerts').close(); }
+  catch (x) { $('#alertMsg').textContent = x.message; }
+});
+$('#btnTestAlert').onclick = async () => {
+  const msg = $('#alertMsg');
+  msg.className = 'formmsg'; msg.textContent = 'Saving and sending… (can take up to a minute if the server does not answer)';
+  try {
+    await api('/api/alerts', alertBody()); await loadAlerts();
+    await api('/api/alerts/test', {});
+    msg.className = 'formmsg okmsg'; msg.textContent = 'Sent. Check that it arrived.';
+  } catch (x) { msg.className = 'formmsg'; msg.textContent = x.message; }
+};
+
 // ------------------------------------------------------------------ packet size sweep
 let sweepSizes = SWEEP_SIZES.map((v) => ({v, on: v <= 1518}));
 function drawSizeChips() {
@@ -881,7 +1019,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit'};
+const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -926,7 +1064,7 @@ async function poll() {
     if (st.samples.length) samples = samples.concat(st.samples);
     since = st.next;
     const first = !S; S = st;
-    if (first) { updateSuitePlan(); syncAstfMode(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

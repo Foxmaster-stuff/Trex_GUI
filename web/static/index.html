@@ -67,6 +67,9 @@
     <button role="tab" id="tab-astf" aria-selected="false" data-tab="astf">
       <b>Realistic traffic</b><small>Real web and business connections (TCP)</small>
     </button>
+    <button role="tab" id="tab-soak" aria-selected="false" data-tab="soak">
+      <b>Long test</b><small>Hours or overnight, with alerts</small>
+    </button>
     <button role="tab" id="tab-suite" aria-selected="false" data-tab="suite">
       <b>Test suites</b><small>Several tests in a row, one report</small>
     </button>
@@ -513,6 +516,127 @@
     </div>
   </section>
 
+  <!-- ============ LONG TEST ============ -->
+  <section class="panel" id="panel-soak" role="tabpanel" hidden>
+    <form class="card settings" id="soakForm">
+      <h2>1. Set up the long test</h2>
+      <p class="sub">Runs steady traffic for hours or days and watches every minute for packet loss, delay spikes, link drops and failing connections. Problems are listed with the time they happened, and you can get a message when one starts.</p>
+
+      <div class="field pairfield" hidden>
+        <label>Port pairs to use</label>
+        <div class="pairchips" data-form="soak"></div>
+      </div>
+
+      <div class="field">
+        <label>Traffic</label>
+        <div class="cards stack" data-name="soaktraffic">
+          <button type="button" data-v="packets" class="on"><b>Packets at a steady speed</b><small>Finds loss, delay spikes and link drops. Works for switches, routers and firewalls.</small></button>
+          <button type="button" data-v="connections"><b>Real connections (TCP)</b><small>Finds connection failures over time, for example a firewall's session table filling up or leaking.</small></button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="soakHours">How long</label>
+        <div class="row"><input type="number" id="soakHours" value="8" min="0.05" max="168" step="any"><span class="unit">hours</span></div>
+        <div class="chips">
+          <button type="button" data-h="1">1 hour</button><button type="button" data-h="8">Overnight (8 h)</button>
+          <button type="button" data-h="24">24 hours</button><button type="button" data-h="72">Weekend (72 h)</button>
+        </div>
+        <p class="help" id="soakEnds"></p>
+      </div>
+
+      <div class="s-packets">
+        <div class="field">
+          <label for="soakSize">Packet size</label>
+          <select id="soakSize">
+            <option value="imix" selected>IMIX: a realistic mix of sizes</option>
+            <option value="64">64 B: smallest, hardest for the device</option>
+            <option value="512">512 B</option>
+            <option value="1518">1518 B: largest normal size</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="soakRate">Speed</label>
+          <div class="row"><input type="number" id="soakRate" value="50" min="0.001" step="any">
+            <select id="soakUnit"><option value="percent">% of the line</option><option value="gbps">Gbit/s</option><option value="mpps">million packets/s</option></select></div>
+          <p class="help">Use a speed the device handles without loss in a short test (for example 80 % of what the Traffic blast or Sweep found). The long test then shows whether it keeps that up.</p>
+        </div>
+        <div class="field">
+          <label>Direction</label>
+          <div class="seg" data-name="soakdir">
+            <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
+            <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
+            <button type="button" data-v="both" class="on">Both ways</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="s-connections" hidden>
+        <div class="field">
+          <label>Traffic type</label>
+          <div class="seg" data-name="soakprofile">
+            <button type="button" data-v="http" class="on">Web browsing</button>
+            <button type="button" data-v="mix">Business mix</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="soakCps">New connections per second</label>
+          <input type="number" id="soakCps" value="1000" min="1" step="1">
+          <p class="help">Client and server addresses come from the <i>Realistic traffic</i> tab.</p>
+        </div>
+      </div>
+
+      <details class="adv">
+        <summary>When does a minute count as a problem?</summary>
+        <div class="s-packets">
+          <div class="field">
+            <label for="soakLoss">Allowed packet loss, %</label>
+            <input type="number" id="soakLoss" value="0" min="0" max="100" step="any">
+            <p class="help">0 = any lost packet counts. Packets still on their way when a minute is counted are not counted as lost.</p>
+          </div>
+          <div class="field">
+            <label for="soakLat">Delay limit, µs <span class="muted">(optional)</span></label>
+            <input type="number" id="soakLat" min="1" step="any" placeholder="e.g. 100">
+            <p class="help">A minute whose average delay goes above this counts as a problem. Empty = only record the delay.</p>
+          </div>
+        </div>
+        <div class="field s-connections" hidden>
+          <label for="soakConnOk">Connections that must succeed, %</label>
+          <input type="number" id="soakConnOk" value="99.9" min="50" max="100" step="any">
+        </div>
+      </details>
+
+      <div class="field">
+        <label>Alerts</label>
+        <p class="help" id="alertState">Loading…</p>
+        <button type="button" class="secondary" id="btnAlerts">Alert settings…</button>
+      </div>
+
+      <div class="go">
+        <button type="submit" class="primary big" id="soakStart">▶ Start long test</button>
+        <button type="button" class="danger big" id="soakStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="soakMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Watch it run</h2>
+      <div class="progress" id="soakProg" hidden><div></div><span></span></div>
+      <div class="tiles">
+        <div class="tile"><small id="k1l">Received</small><b id="k1">–</b><em id="k1u">Gbit/s, right now</em></div>
+        <div class="tile"><small>Minutes checked</small><b id="k2">–</b><em>so far</em></div>
+        <div class="tile"><small>Minutes with problems</small><b id="k3">–</b><em id="k3u">so far</em></div>
+        <div class="tile"><small>Link drops</small><b id="k4">–</b><em>so far</em></div>
+      </div>
+      <p class="help">Each bar is one minute. Red bars are minutes with a problem.</p>
+      <div class="chart"><canvas id="soakChart" aria-label="Throughput per minute"></canvas></div>
+      <div class="legend" id="soakLegend"></div>
+      <h3 class="evhead">What happened</h3>
+      <ol class="events" id="soakEvents"><li class="muted">Nothing yet. Problems and recoveries are listed here with the time.</li></ol>
+      <div id="soakResult" class="result" hidden></div>
+    </div>
+  </section>
+
   <!-- ============ SAVED RESULTS ============ -->
   <section class="panel" id="panel-results" role="tabpanel" hidden>
     <div class="card">
@@ -544,6 +668,43 @@
   </form>
 </dialog>
 
+<dialog id="dlgAlerts">
+  <form method="dialog" id="alertForm">
+    <h2>Alerts</h2>
+    <p class="sub">Get a message when a long test runs into a problem, when it is back to normal, and when a test ends. At most one message every 5 minutes, so a flapping link does not flood anyone.</p>
+    <fieldset>
+      <legend><label class="check"><input type="checkbox" id="aMail"> E-mail</label></legend>
+      <div class="row2">
+        <label class="sm">Mail server<input id="aHost" placeholder="smtp.example.com"></label>
+        <label class="sm">Port<input type="number" id="aPort" value="587"></label>
+      </div>
+      <label class="sm">Connection
+        <select id="aSec"><option value="starttls">STARTTLS (usually port 587)</option><option value="ssl">SSL/TLS (usually port 465)</option><option value="none">Not encrypted (port 25, inside your network only)</option></select></label>
+      <div class="row2">
+        <label class="sm">User name<input id="aUser" autocomplete="off" placeholder="if the server needs one"></label>
+        <label class="sm">Password<input type="password" id="aPass" autocomplete="new-password" placeholder=""></label>
+      </div>
+      <label class="sm">From<input id="aFrom" placeholder="trex@example.com"></label>
+      <label class="sm">Send to <span class="muted">(several: separate with commas)</span><input id="aTo" placeholder="you@example.com"></label>
+    </fieldset>
+    <fieldset>
+      <legend><label class="check"><input type="checkbox" id="aHook"> Chat message (webhook)</label></legend>
+      <label class="sm">Kind
+        <select id="aKind"><option value="slack">Slack (also Mattermost, Rocket.Chat)</option><option value="teams">Microsoft Teams</option><option value="json">Plain JSON (for your own scripts)</option></select></label>
+      <label class="sm">Webhook address<input id="aUrl" placeholder="https://hooks.slack.com/services/…"></label>
+    </fieldset>
+    <fieldset>
+      <legend>When to send</legend>
+      <label class="check"><input type="checkbox" id="aProblem" checked> Long test: when a problem starts and when it is back to normal</label>
+      <label class="check"><input type="checkbox" id="aEnd" checked> When a test ends: always for long tests, and for other tests that ran at least
+        <input type="number" id="aMin" value="30" min="0" class="tiny"> minutes</label>
+      <label class="sm">Address of this page in links <span class="muted">(optional)</span><input id="aPage" placeholder="http://trex.example.com"></label>
+    </fieldset>
+    <p class="formmsg" id="alertMsg" role="alert"></p>
+    <div class="actions"><button class="primary" value="ok">Save</button><button type="button" class="secondary" id="btnTestAlert">Save and send a test message</button><button class="secondary" value="cancel" formnovalidate>Close</button></div>
+  </form>
+</dialog>
+
 <dialog id="dlgHelp">
   <form method="dialog">
     <h2>How it works</h2>
@@ -556,6 +717,7 @@
         <ul><li><b>Traffic blast</b> sends as many packets as you ask for and checks how many come back. Use it to find the device's maximum speed, and to see packet loss and delay.</li>
             <li><b>Packet size sweep</b> tests one packet size after the other (64 B up to jumbo) and finds the highest speed without loss for each, like the numbers on a data sheet (RFC 2544).</li>
             <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking. It can also <b>find the limits</b>: the most new connections per second, and the most connections open at once.</li>
+            <li><b>Long test</b> runs steady traffic for hours or overnight and lists every minute with loss, delay spikes, link drops or failing connections. It can send an e-mail or a chat message when something goes wrong.</li>
             <li><b>Test suites</b> run several of these in a row and give one report. Not sure where to start? Run the <i>Quick health check</i>.</li></ul></li>
       <li><b>Press Start</b> and watch the graph. A summary with a clear pass/fail line appears when the test ends.</li>
       <li><b>Every result is saved.</b> Under <i>Saved results</i> you can open a printable report (or save it as PDF), add notes, and compare two runs, for example before and after a firmware update.</li>

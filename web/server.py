@@ -189,6 +189,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.engine.hardware_info())
+        if p == "/api/alerts":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.engine.alert_settings())
+        if p == "/api/soak":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.engine.soak_series())
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -244,6 +252,11 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/results/"):
                 e = self.engine.update_result(p[len("/api/results/"):], body.get("device"), body.get("notes"))
                 return self._send(200, e)
+            if p == "/api/alerts":
+                return self._send(200, self.engine.save_alert_settings(body))
+            if p == "/api/alerts/test":
+                self.engine.test_alert()
+                return self._send(200, {"ok": True})
             if p == "/api/stop":
                 self.engine.stop()
                 return self._send(200, {"ok": True})

@@ -60,7 +60,20 @@ def title_of(kind, p, suite_name=None):
             format(int(p.get("start_cps", 0)), ","), format(int(p.get("max_cps", 0)), ","))
     if kind == "concmax":
         return "Connection limit: most open connections (up to %s)" % format(int(p.get("target", 0)), ",")
+    if kind == "soak":
+        h = p.get("hours", 0)
+        dur = ("%g h" % h) if h >= 1 else ("%d min" % round(h * 60))
+        if p.get("traffic") == "connections":
+            return "Long test: %s, %s new connections/s" % (dur, format(int(p.get("cps", 0)), ","))
+        unit = {"percent": " %", "gbps": " Gbit/s", "mpps": " Mpps"}.get(p.get("rate_unit"), "")
+        size = SIZE_NAMES.get(p.get("frame_size"), "%s B" % p.get("frame_size"))
+        return "Long test: %s, %s at %g%s, %s" % (dur, size, p.get("rate_value", 0), unit, _dir_text(p))
     return kind
+
+
+def _hm(sec):
+    sec = int(sec)
+    return "%d h %02d min" % (sec // 3600, (sec % 3600) // 60) if sec >= 3600 else "%d min" % max(1, sec // 60)
 
 
 def summarize(kind, p, r, error=None, stopped=False, crit=None):
@@ -211,6 +224,39 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h += ", %d failed" % bad
         if ran < len(steps):
             h += ", %d not run" % (len(steps) - ran)
+    elif kind == "soak":
+        sm = r.get("soak") or {}
+        mins = sm.get("minutes", 0)
+        bad = sm.get("problem_minutes", 0)
+        drops = sm.get("link_drops", 0)
+        if p.get("traffic") == "connections":
+            ok = 100.0 * sm.get("conn", 0) / sm["att"] if sm.get("att") else 0.0
+            m.append(["Connections completed", round(ok, 4), "%", "higher"])
+            m.append(["Minutes with failing connections", sm.get("fail_minutes", 0), "min", "lower"])
+            nothing = not sm.get("att")
+        else:
+            loss = 100.0 * sm.get("lost", 0) / sm["sent"] if sm.get("sent") else 0.0
+            m.append(["Throughput received", _g(sm.get("avg_rx_bps", 0)), "Gbit/s", "higher"])
+            m.append(["Packets lost", round(loss, 6), "%", "lower"])
+            m.append(["Minutes with loss", sm.get("loss_minutes", 0), "min", "lower"])
+            if sm.get("lat_max"):
+                m.append(["Highest delay", round(sm["lat_max"], 1), "µs", "lower"])
+            nothing = not sm.get("sent")
+        m.append(["Link drops", drops, "", "lower"])
+        ran = _hm(mins * 60)
+        if nothing:
+            st, h = "stopped" if stopped else "fail", "Nothing was sent (are the links up?)"
+        elif bad or drops:
+            parts = []
+            if bad:
+                parts.append("problems in %d of %d minutes" % (bad, mins))
+            if drops:
+                parts.append("%d link drop%s" % (drops, "" if drops == 1 else "s"))
+            st, h = "fail", "%s: %s" % (ran, ", ".join(parts))
+        elif stopped:
+            st, h = "stopped", "No problems in %s (stopped early)" % ran
+        else:
+            st, h = "pass", "No problems in %s" % ran
     else:
         st, h = "info", ""
     if stopped and st not in ("fail", "error"):

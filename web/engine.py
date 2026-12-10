@@ -31,6 +31,8 @@ from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont,  # noq
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
                           Ether, IP, UDP)
 from results import ResultStore, summarize, title_of, downsample  # noqa: E402
+from alerts import Alerter, Throttle  # noqa: E402
+from soak import SoakWatcher  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -38,8 +40,9 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf",       # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
+MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
 CONN_RESP = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 LIMIT_GAP = 4                       # seconds between steps of the connection-rate search (old flows finish)
@@ -272,6 +275,8 @@ class Engine:
         self.test = None                     # dict describing current / last test
         self._step_samples = {}
         self.results = ResultStore(data_dir)
+        self.alerter = Alerter(data_dir, self.hostname)
+        self._soak = None
         self.samples = []
         self.sample_base = 0                 # index of samples[0] (for incremental polling)
         self._stop_req = threading.Event()
@@ -607,6 +612,8 @@ class Engine:
             return self._plan_sweep(params)
         if kind == "suite":
             return self._plan_suite(params)
+        if kind == "soak":
+            return self._plan_soak(params)
         if kind == "cpsmax":
             return self._plan_cpsmax(params)
         if kind == "concmax":
@@ -634,6 +641,8 @@ class Engine:
     def _new_samples(self, t):
         """Start a fresh live sample series (new test or new suite step)."""
         self.samples = []
+        if t is None or not t.get("suite"):
+            self._soak = None
         self.sample_base += 10 ** 6       # make old sample indexes invalid for pollers
         if t is not None:
             t["epoch"] = t.get("epoch", 0) + 1
@@ -669,6 +678,9 @@ class Engine:
                 rec["summary"] = summarize("suite", p, rec["result"], t.get("error"), t.get("stopped_by_user"))
             else:
                 rec["samples"] = downsample(self.samples)
+                if t["kind"] == "soak" and self._soak is not None:
+                    rec["soak"] = {"minutes": self._soak.minutes, "events": self._soak.events,
+                                   "limits": t["soak"]["limits"]}
                 rec["summary"] = summarize(t["kind"], p, t.get("result"), t.get("error"), t.get("stopped_by_user"))
             self.results.save(rec)
             t["saved"] = True
@@ -837,7 +849,7 @@ class Engine:
 
     def _runner(self, kind):
         return {"stl": self._run_stl, "sweep": self._run_sweep, "astf": self._run_astf,
-                "cpsmax": self._run_cpsmax, "concmax": self._run_concmax}[kind]
+                "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
         t = self.test
@@ -845,7 +857,7 @@ class Engine:
             if kind == "suite":
                 self._run_suite(plan, t)
             else:
-                self._switch(KIND_MODE[kind])
+                self._switch(KIND_MODE[kind] or plan["mode"])
                 self._set("running", "Running")
                 self._check_links(plan["pairs"])
                 self._runner(kind)(plan, t)
@@ -859,6 +871,7 @@ class Engine:
             self._set("ready" if ok else "error", "Ready" if ok else "Traffic engine problem: %s" % e)
         finally:
             self._save_result(t)
+            self._end_alert(t)
 
     # ------------------------------------------------------------------ test suites
     def _plan_suite(self, prm):
@@ -1040,6 +1053,13 @@ class Engine:
                     l = lat.get(pg, {}).get("latency", {})
                     if l:
                         out["lat%d" % (pg - LAT_PG_BASE)] = l.get("average", 0)
+                        out["lmax%d" % (pg - LAT_PG_BASE)] = l.get("last_max", 0)
+                    out["ldrop%d" % (pg - LAT_PG_BASE)] = lat.get(pg, {}).get("err_cntrs", {}).get("dropped", 0)
+            if plan.get("hook"):
+                try:
+                    plan["hook"](st, out)
+                except Exception:
+                    traceback.print_exc()
             return out
 
         try:
@@ -1191,9 +1211,15 @@ class Engine:
             tr = st.get("traffic", {})
             cl, sv = tr.get("client", {}), tr.get("server", {})
             g = st.get("global", {})
-            return {"cps": g.get("tx_cps", 0), "flows": cl.get("m_active_flows", 0),
-                    "est": cl.get("m_est_flows", 0),
-                    "drops": cl.get("tcps_conndrops", 0) + sv.get("tcps_conndrops", 0)}
+            out = {"cps": g.get("tx_cps", 0), "flows": cl.get("m_active_flows", 0),
+                   "est": cl.get("m_est_flows", 0),
+                   "drops": cl.get("tcps_conndrops", 0) + sv.get("tcps_conndrops", 0)}
+            if plan.get("hook"):
+                try:
+                    plan["hook"](st, out)
+                except Exception:
+                    traceback.print_exc()
+            return out
 
         def active():
             stt = c.get_profiles_state()
@@ -1495,3 +1521,151 @@ class Engine:
             res["limited_by"] = "device"
         t["result"] = res
         t["phase"] = "done"
+
+    # ------------------------------------------------------------------ long tests (soak) and alerts
+    def _plan_soak(self, prm):
+        traffic = prm.get("traffic", "packets")
+        if traffic not in ("packets", "connections"):
+            raise ValueError("Pick packets or connections")
+        try:
+            hours = float(prm.get("hours", 8))
+        except Exception:
+            raise ValueError("Duration must be a number of hours")
+        if not 0.05 <= hours <= MAX_SOAK_HOURS:
+            raise ValueError("A long test can last from 3 minutes to %d hours (7 days)" % MAX_SOAK_HOURS)
+        secs = int(hours * 3600)
+
+        def opt(key, lo, hi, label):
+            v = prm.get(key)
+            if v in (None, ""):
+                return None
+            try:
+                v = float(v)
+            except Exception:
+                raise ValueError("%s must be a number" % label)
+            if not lo <= v <= hi:
+                raise ValueError("%s must be between %g and %g" % (label, lo, hi))
+            return v
+        limits = {"loss_pct": opt("loss_pct", 0, 100, "Allowed loss") or 0.0,
+                  "lat_us": opt("lat_us", 1, 10_000_000, "Delay limit"),
+                  "conn_ok_pct": opt("conn_ok_pct", 50, 100, "Connection success") or 99.9}
+        inner_prm = dict(prm)
+        if traffic == "packets":
+            inner_prm.update(duration=60, latency=True)
+            inner = self._plan_stl(inner_prm)
+            mode = "stl"
+        else:
+            inner_prm.update(duration=60)
+            inner = self._plan_astf(inner_prm)
+            mode = "astf"
+        inner["duration"] = secs
+        summary = dict(inner["summary"], traffic=traffic, hours=hours, duration=secs, limits=limits)
+        return {"traffic": traffic, "mode": mode, "inner": inner, "pairs": inner["pairs"], "limits": limits,
+                "duration": secs, "summary": summary}
+
+    def _run_soak(self, plan, t):
+        c = self.client
+        inner = plan["inner"]
+        used = sorted(p for k in plan["pairs"] for p in (2 * k, 2 * k + 1))
+        name = t.get("title", "Long test") + (" on %s" % t["device"] if t.get("device") else "")
+        throttle = Throttle(self.alerter, t.get("id"), name)
+
+        def on_event(ev):
+            t["soak"]["events"] = w.events[-50:]
+            t["soak"]["summary"] = w.summary()
+            if ev["kind"] != "ok" or throttle.sent_problem:
+                self._set("running", ev["text"] if ev["kind"] not in ("ok", "link_up") else "Running")
+            throttle.add(ev)
+        w = SoakWatcher(plan["traffic"], plan["limits"], on_event)
+        self._soak = w
+        t["soak"] = {"events": [], "summary": w.summary(), "limits": plan["limits"]}
+        last_link = [0.0]
+
+        if plan["traffic"] == "packets":
+            txs = list(inner["streams"].keys())
+            rxs = [inner["streams"][x][0] for x in txs]
+
+            def hook(st, out):
+                lats = [out[k] for k in out if k.startswith("lat")]
+                w.on_second({"t": time.time(), "sent": sum(st[x]["opackets"] for x in txs),
+                             "recv": sum(st[x]["ipackets"] for x in rxs),
+                             "ldrop": sum(v for k, v in out.items() if k.startswith("ldrop")),
+                             "tx_bps": sum(st[x]["tx_bps"] for x in txs), "rx_bps": sum(st[x]["rx_bps"] for x in rxs),
+                             "lat": max(lats) if lats else None,
+                             "lat_max": max([v for k, v in out.items() if k.startswith("lmax")] or [0]) or None})
+                tick()
+        else:
+            def hook(st, out):
+                k = self._conn_counters(st)
+                w.on_second({"t": time.time(), "att": k["att"], "conn": k["conn"], "drops": k["drops"],
+                             "cps": out.get("cps", 0), "flows": out.get("flows", 0),
+                             "tx_bps": sum(st[p]["tx_bps"] for p in used if p in st),
+                             "rx_bps": sum(st[p]["rx_bps"] for p in used if p in st)})
+                tick()
+
+        def tick():
+            now = time.time()
+            if now - last_link[0] >= 5:                       # link check every 5 seconds
+                last_link[0] = now
+                with self.lock:
+                    for p in used:
+                        try:
+                            w.on_link(p, c.get_port_attr(p).get("link") == "UP", now)
+                        except Exception:
+                            pass
+            t["soak"]["summary"] = w.summary()
+            t["soak"]["minutes_n"] = len(w.minutes)
+            throttle.flush()
+
+        inner["hook"] = hook
+        try:
+            self._runner("stl" if plan["traffic"] == "packets" else "astf")(inner, t)
+        finally:
+            w.finish()
+            t["soak"]["summary"] = w.summary()
+            t["soak"]["events"] = w.events[-50:]
+            throttle.flush(force=True)
+        if isinstance(t.get("result"), dict):
+            t["result"]["soak"] = w.summary()
+
+    def soak_series(self):
+        w = self._soak
+        if w is None:
+            return {"minutes": [], "events": []}
+        return {"minutes": w.minutes, "events": w.events}
+
+    def _end_alert(self, t):
+        a = self.alerter
+        try:
+            if not (a.active() and a.cfg["on_end"]):
+                return
+            ran = time.time() - t["started"]
+            if t["kind"] != "soak" and ran < a.cfg["end_min_minutes"] * 60:
+                return
+            sm = t.get("summary") or {"status": "error" if t.get("error") else "info", "headline": t.get("error") or ""}
+            word = {"pass": "Passed", "fail": "Failed", "error": "Could not finish", "warn": "Finished with remarks",
+                    "stopped": "Stopped", "info": "Finished"}.get(sm["status"], "Finished")
+            lines = [t.get("title", ""), "Device: %s" % (t.get("device") or "(no name)"),
+                     "Ran for %s" % self._dur(ran), "", sm.get("headline", "")]
+            if t.get("error"):
+                lines.append("Error: %s" % t["error"])
+            a.send("%s: %s" % (word, t.get("title", "test")), "\n".join(lines), sm["status"], t.get("id"))
+        except Exception:
+            traceback.print_exc()
+
+    @staticmethod
+    def _dur(s):
+        s = int(s)
+        return "%d h %02d min" % (s // 3600, (s % 3600) // 60) if s >= 3600 else "%d min %02d s" % (s // 60, s % 60)
+
+    def alert_settings(self):
+        return self.alerter.public()
+
+    def save_alert_settings(self, cfg):
+        return self.alerter.update(cfg)
+
+    def test_alert(self):
+        errs = self.alerter.send("Test message", "This is a test from the TRex Traffic Tester. If you can read it, "
+                                 "alerts work.", "ok", None, wait=True)
+        if errs:
+            raise ValueError("; ".join(errs))

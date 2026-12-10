@@ -79,3 +79,4 @@ body.tv #liveChart { height: max(320px, calc(100vh - 560px)); } body.tv td, body
   .charts { grid-template-columns: 1fr; } .tiles.small { grid-template-columns: repeat(2, 1fr); }
   header { flex-wrap: wrap; }
 }
+.status span.bad { color: var(--bad); font-weight: 600; }

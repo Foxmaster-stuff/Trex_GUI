@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections'};
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -84,6 +84,19 @@ function settings(kind, p) {
     if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
     rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
     rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+  } else if (kind === 'soak') {
+    const L = p.limits || {};
+    rows.push(['Planned duration', hm(p.duration)]);
+    if (p.traffic === 'connections') {
+      rows.push(['Traffic', `Real connections: ${esc(p.profile_name || p.profile)}`], ['New connections per second', int(p.cps)],
+        ['A minute is a problem when', `fewer than ${L.conn_ok_pct} % of connections complete`]);
+    } else {
+      const size = p.frame_size === 'imix' ? `IMIX (average ${num(p.avg_size, 0)} B)` : `${p.frame_size} B`;
+      rows.push(['Traffic', 'Packets at a steady speed'], ['Packet size', size],
+        ['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`],
+        ['Direction', dirText(p)], ['A minute is a problem when', (L.loss_pct ? `more than ${L.loss_pct} % of packets are lost` : 'any packet is lost') +
+          (L.lat_us ? `, or the delay goes above ${L.lat_us} µs` : '')]);
+    }
   } else if (kind === 'sweep') {
     rows.push(['Packet sizes', (p.sizes || []).map((s) => s + ' B').join(', ')]);
     rows.push(['Method', p.method === 'fixed' ? `Fixed speed: ${p.rate} % of the line for every size` : `Search for the highest speed without loss (accuracy ${p.precision} % of the line)`]);
@@ -185,6 +198,40 @@ function concSection(p, r, samples) {
   return o;
 }
 
+const hm = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min` : secs(s);
+function soakSection(p, r, sk, started) {
+  const sm = (r || {}).soak || {}, ms = sk.minutes || [], evs = sk.events || [], conn = p.traffic === 'connections';
+  const when = (t) => new Date(t * 1000).toLocaleString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  let o = `<table class="kv"><tbody>
+    <tr><th>Minutes checked</th><td>${int(sm.minutes || 0)} (${hm((sm.minutes || 0) * 60)})</td></tr>
+    <tr><th>Minutes with a problem</th><td><b>${int(sm.problem_minutes || 0)}</b></td></tr>
+    <tr><th>Link drops</th><td>${int(sm.link_drops || 0)}</td></tr>`;
+  if (conn) o += `<tr><th>Connections tried / completed</th><td>${int(sm.att || 0)} / ${int(sm.conn || 0)}${sm.att ? ` (${num(100 * sm.conn / sm.att, 4)} %)` : ''}</td></tr>
+    <tr><th>Most open connections</th><td>${int(sm.peak_flows || 0)}</td></tr>`;
+  else o += `<tr><th>Packets sent / lost</th><td>${int(sm.sent || 0)} / ${int(sm.lost || 0)}${sm.sent ? ` (${num(100 * sm.lost / sm.sent, 6)} %)` : ''}</td></tr>
+    <tr><th>Average speed received</th><td>${num((sm.avg_rx_bps || 0) / 1e9, 3)} Gbit/s (lowest minute ${num((sm.min_rx_bps || 0) / 1e9, 3)})</td></tr>
+    ${sm.lat_max ? `<tr><th>Delay</th><td>worst minute average ${num(sm.lat_avg_worst, 1)} µs, highest single packet ${num(sm.lat_max, 1)} µs</td></tr>` : ''}`;
+  o += '</tbody></table>';
+  if (ms.length) {
+    const W = 900, H = 220, L = 54, R = 12, T = 10, B = 30, val = (m) => conn ? (m.cps || 0) : m.rx / 1e9;
+    const xmax = Math.max(60, ...ms.map((m) => m.end || m.t + 60)), ymax = niceMax(Math.max(...ms.map(val), 0) * 1.08);
+    const X = (x) => L + (W - L - R) * x / xmax, Y = (y) => T + (H - T - B) * (1 - y / ymax), bw = Math.max(0.6, (W - L - R) * 60 / xmax - 0.3);
+    o += `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
+    for (let i = 0; i <= 4; i++) { const y = ymax * i / 4; o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 2)}</text>`; }
+    for (let i = 0; i <= 6; i++) { const x = xmax * i / 6; o += `<text x="${X(x)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${hm(x)}</text>`; }
+    o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">${conn ? 'conn/s' : 'Gbit/s'}</text>`;
+    ms.forEach((m) => {
+      o += m.bad && m.bad.length ? `<rect x="${X(m.t)}" y="${T}" width="${bw}" height="${H - T - B}" fill="#d64545" opacity=".85"/>`
+        : `<rect x="${X(m.t)}" y="${Y(val(m))}" width="${bw}" height="${Y(0) - Y(val(m))}" fill="#2b5fd9"/>`;
+    });
+    o += `</svg><div class="legend"><span><i style="border-color:#2b5fd9"></i>${conn ? 'New connections per second' : 'Gbit/s received'}, minute average</span><span><i style="border-color:#d64545"></i>Minute with a problem</span></div>`;
+  }
+  o += '<h3>What happened</h3>';
+  o += evs.length ? `<table><thead><tr><th>Time</th><th>After</th><th>Event</th></tr></thead><tbody>${evs.map((e) => `<tr><td>${when(e.t)}</td><td>${hm(e.at)}</td><td>${esc(e.text)}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="note">Nothing: no loss, no link drops and no failing connections during the whole test.</p>';
+  return o;
+}
+
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
@@ -239,7 +286,7 @@ async function showOne(id) {
         ${resultSection(s.kind, s.params || {}, s.result, s.samples, s.error)}</div>`;
     });
   } else {
-    o += `<h2>Results</h2>${resultSection(rec.kind, p, r, rec.samples, rec.error)}`;
+    o += `<h2>Results</h2>${rec.kind === 'soak' && !rec.error ? soakSection(p, r, rec.soak || {}, rec.started) : resultSection(rec.kind, p, r, rec.samples, rec.error)}`;
   }
   o += `<h2>Key numbers</h2>${metricsTable((rec.summary || {}).metrics) || '<p class="note">None.</p>'}`;
   o += `<h2>Notes <span class="savestate noprint" id="saveState"></span></h2>
