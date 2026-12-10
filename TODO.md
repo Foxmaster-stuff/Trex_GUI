@@ -28,4 +28,5 @@ These need checking once cables or a device under test are connected.
 
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
-- [ ] **Slack and Teams:** check that the messages look right.
+- [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).
+- [ ] **Slack:** check that the messages look right.
