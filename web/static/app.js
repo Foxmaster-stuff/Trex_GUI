@@ -1486,10 +1486,10 @@ const QOS_SIZES = [64, 128, 256, 512, 1024, 1518, 'imix'];
 function drawQos() {
   $('#qosRows').innerHTML = qosClasses.map((c, i) => `<tr data-i="${i}">
     <td><input class="qn" value="${esc(c.name)}" maxlength="40"></td>
-    <td><input class="qd" type="number" min="0" max="63" value="${c.dscp}" style="width:70px"></td>
+    <td><input class="qd" type="number" min="0" max="63" value="${c.dscp}"></td>
     <td><select class="qs">${QOS_SIZES.map((z) => `<option value="${z}" ${String(z) === String(c.size) ? 'selected' : ''}>${z === 'imix' ? 'IMIX' : z + ' B'}</option>`).join('')}</select></td>
-    <td><input class="qr" type="number" min="0.01" max="100" step="any" value="${c.rate}" style="width:80px"> %</td>
-    <td><input class="qp" type="checkbox" ${c.priority ? 'checked' : ''}></td>
+    <td class="nw"><input class="qr" type="number" min="0.01" max="100" step="any" value="${c.rate}"> %</td>
+    <td class="c"><input class="qp" type="checkbox" ${c.priority ? 'checked' : ''}></td>
     <td>${qosClasses.length > 2 ? '<button type="button" class="del" title="Remove this class">×</button>' : ''}</td></tr>`).join('');
   const tot = qosClasses.reduce((a, c) => a + (+c.rate || 0), 0), lg = lineGbps();
   $('#qosSum').innerHTML = `Total: <b style="color:${tot > 100.0001 ? 'var(--bad)' : 'inherit'}">${+tot.toFixed(2)} %</b> of the line (${(lg * tot / 100).toFixed(2)} Gbit/s per sending port)` +
@@ -1521,7 +1521,7 @@ function syncStlMode() {
   $$('#stlForm .w-qos').forEach((e) => { e.hidden = !q; });
   $$('#stlForm .w-fo').forEach((e) => { e.hidden = m !== 'failover'; });
   $$('#stlForm .w-nqos').forEach((e) => { e.hidden = q; });
-  if (q) { drawQos(); if (+$('#duration').value < 30) $('#duration').value = 60; }
+  if (q) { drawQos(); if (+$('#duration').value < 60) $('#duration').value = 60; }
   if (m === 'failover') { if (+$('#duration').value < 60) $('#duration').value = 120; foHelp(); }
   if (S) render();
 }
@@ -1612,7 +1612,7 @@ function drawCheck() {
   const c = j.capture;
   if (c) {
     h += `<div class="row"><a class="btnlink" style="margin-left:0" href="/api/capture/${encodeURIComponent(c.file)}">⬇ Download capture (${int(c.count)} packets, for Wireshark)</a></div>`;
-    if (c.down && c.down.length) h += `<p class="help warntxt">Port ${c.down.join(', ')} has no link, so nothing could arrive there.</p>`;
+    if (c.down && c.down.length) h += `<p class="help warntxt">${c.down.length > 1 ? `Ports ${c.down.slice(0, -1).join(', ')} and ${c.down[c.down.length - 1]} have` : `Port ${c.down[0]} has`} no link, so nothing could arrive there.</p>`;
     if (c.rows.length) h += `<div class="captable"><table><thead><tr><th>Time</th><th>Port</th><th>In / out</th><th>Bytes</th><th>What</th></tr></thead><tbody>
       ${c.rows.map((r) => `<tr><td>${r.t.toFixed(3)}</td><td>${r.port}</td><td>${r.dir === 'rx' ? 'in' : 'out'}</td><td>${r.len}</td><td>${esc(r.info)}</td></tr>`).join('')}</tbody></table></div>
       ${c.count > c.rows.length ? `<p class="help">First ${c.rows.length} shown; the download has all ${int(c.count)}.</p>` : ''}`;

@@ -363,3 +363,19 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 .captable { max-height: 300px; overflow: auto; border: 1px solid #eef1f6; border-radius: 8px; }
 .captable table { font-size: 12.5px; width: 100%; }
 .captable td { font-family: ui-monospace, monospace; padding: 3px 8px; }
+
+/* QoS class table: fits the form column */
+.qostable { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.qostable th { font-size: 12px; text-align: left; padding: 2px 3px; white-space: nowrap; }
+.qostable td { padding: 3px; }
+.qostable th:nth-child(1) { width: auto; }
+.qostable th:nth-child(2) { width: 52px; }
+.qostable th:nth-child(3) { width: 84px; }
+.qostable th:nth-child(4) { width: 82px; }
+.qostable th:nth-child(5) { width: 52px; }
+.qostable th:nth-child(6) { width: 22px; }
+.qostable input:not([type=checkbox]), .qostable select { width: 100%; min-width: 0; box-sizing: border-box; padding-left: 6px; padding-right: 4px; }
+.qostable td.nw { white-space: nowrap; }
+.qostable td.nw input { width: calc(100% - 16px); }
+.qostable td.c { text-align: center; }
+.qostable .del { padding: 0 4px; }
