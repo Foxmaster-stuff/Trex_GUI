@@ -10,7 +10,7 @@ import json
 import time
 import threading
 
-MAX_RESULTS = 1000              # oldest results are removed beyond this
+MAX_RESULTS = 5000              # oldest results are removed beyond this (changeable under Backup)
 MAX_POINTS = 600                # samples kept per test / suite step
 ID_RE = re.compile(r"^\d{8}-\d{6}(-\d+)?$")
 SIZE_NAMES = {"imix": "IMIX", "mix": "custom mix"}
@@ -403,6 +403,7 @@ class ResultStore:
         os.makedirs(self.dir, exist_ok=True)
         self.index_file = os.path.join(self.dir, "index.json")
         self.lock = threading.Lock()
+        self.max_results = MAX_RESULTS
         self.index = self._load_index()
 
     def _path(self, rid):
@@ -457,7 +458,7 @@ class ResultStore:
             self._write(self._path(rec["id"]), rec)
             self.index = [e for e in self.index if e["id"] != rec["id"]] + [self._entry(rec)]
             self.index.sort(key=lambda e: e["id"])
-            while len(self.index) > MAX_RESULTS:
+            while len(self.index) > self.max_results:
                 old = self.index.pop(0)
                 try:
                     os.remove(self._path(old["id"]))
@@ -514,6 +515,21 @@ class ResultStore:
             rec["notes"] = str(notes)[:5000]
         self.save(rec)
         return self._entry(rec)
+
+    def trim(self):
+        """Remove the oldest results beyond max_results; returns how many."""
+        n = 0
+        with self.lock:
+            while len(self.index) > self.max_results:
+                old = self.index.pop(0)
+                n += 1
+                try:
+                    os.remove(self._path(old["id"]))
+                except OSError:
+                    pass
+            if n:
+                self._write(self.index_file, self.index)
+        return n
 
     def delete(self, rid):
         with self.lock:

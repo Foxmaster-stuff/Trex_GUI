@@ -26,6 +26,8 @@ These need checking once cables or a device under test are connected.
 
 - [ ] **Targets and version comparison:** set targets for a real device from its spec sheet, upgrade its firmware, rerun the same tests and check the Compare versions page. (Device-wide targets don't apply to suite steps, whose numbers are named after the step.)
 
+- [ ] **Backup:** restore a backup on the ConnectX-7 server when it is set up, and set up a nightly `GET /api/backup` from another machine.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).

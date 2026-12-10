@@ -17,6 +17,7 @@
   <div class="menu">
     <a class="ghost dashlink" href="/dashboard" target="_blank" title="Live view for a wall screen, and trends over time">▦ Dashboard</a>
     <button class="ghost" id="btnAuto" title="Scheduled tests and the API for scripts">🕑 Automation</button>
+    <button class="ghost" id="btnBackup" title="Download or restore everything the tester has saved, and clean up old results">💾 Backup</button>
     <button class="ghost" id="btnHelp">How it works</button>
     <button class="ghost" id="btnPw">Change password</button>
     <button class="ghost" id="btnLogout">Sign out</button>
@@ -786,6 +787,31 @@
     <div id="tokNew" hidden></div>
     <details class="adv"><summary>Examples</summary><div id="apiHelp"></div></details>
     <p class="formmsg" id="autoMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgBackup">
+  <form method="dialog">
+    <h2>Backup and cleanup</h2>
+    <p class="sub">A backup holds everything the tester has saved: results, targets, schedules, alert settings, API tokens and port settings. It does not hold the login password. Use it to keep a copy somewhere else, or to move everything to another tester.</p>
+    <h3>Download a backup</h3>
+    <p id="bkInfo" class="help"></p>
+    <label class="check"><input type="checkbox" id="bkResults" checked> Include all saved results (without them it is only the settings)</label>
+    <div class="row"><button type="button" class="primary" id="bkDownload">⬇ Download backup</button></div>
+    <p class="help">Keep it somewhere other than this tester, and keep it private: it also contains the alert e-mail password. Scripts can fetch one every night with <code>GET /api/backup</code> and an API token (see 🕑 Automation).</p>
+    <h3>Restore from a backup</h3>
+    <div class="row"><input type="file" id="bkFile" accept=".gz,.tgz,application/gzip"></div>
+    <div id="bkPreview" hidden></div>
+    <h3>Clean up old results</h3>
+    <div class="row hk">
+      <label>Keep results <select id="hkMonths"><option value="0">forever</option><option value="3">for 3 months</option><option value="6">for 6 months</option>
+        <option value="12">for 1 year</option><option value="24">for 2 years</option><option value="36">for 3 years</option></select></label>
+      <label>and at most <input id="hkMax" type="number" min="100" max="100000" step="100"> results</label>
+      <button type="button" class="secondary" id="hkSave">Save</button>
+    </div>
+    <p class="help" id="hkNote"></p>
+    <p class="formmsg" id="bkMsg" role="alert"></p>
     <div class="actions"><button class="secondary" value="cancel">Close</button></div>
   </form>
 </dialog>

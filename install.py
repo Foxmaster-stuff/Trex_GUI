@@ -621,8 +621,10 @@ def main():
         run(["systemctl", "stop", name + ".service"], check=False)
     os.makedirs(os.path.join(APP_DIR, "static"), exist_ok=True)
     os.makedirs(DATA_DIR, exist_ok=True)
-    for f in ("server.py", "engine.py", "results.py", "alerts.py", "soak.py", "automation.py", "targets.py"):
+    for f in ("server.py", "engine.py", "results.py", "alerts.py", "soak.py", "automation.py", "targets.py", "backup.py"):
         shutil.copy2(os.path.join(APP_SRC, f), os.path.join(APP_DIR, f))
+    if os.path.isfile(os.path.join(APP_SRC, "..", "VERSION")):
+        shutil.copy2(os.path.join(APP_SRC, "..", "VERSION"), os.path.join(APP_DIR, "VERSION"))
     for f in glob.glob(os.path.join(APP_SRC, "static", "*")):
         shutil.copy2(f, os.path.join(APP_DIR, "static"))
     shutil.rmtree(os.path.join(APP_DIR, "__pycache__"), ignore_errors=True)

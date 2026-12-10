@@ -14,14 +14,24 @@ import hashlib
 import secrets
 import getpass
 import mimetypes
+import re
+import shutil
 import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+import backup  # noqa: E402  (same folder, no TRex needed)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 DATA = os.environ.get("TREX_WEB_DATA", os.path.join(HERE, "data"))
 CONF_FILE = os.path.join(DATA, "config.json")
+UPLOAD = os.path.join(DATA, ".restore-upload.tar.gz")
+try:
+    with open(os.path.join(HERE, "VERSION")) as _f:
+        APP_VERSION = _f.read().strip()
+except OSError:
+    APP_VERSION = ""
 COOKIE = "trexweb"
 SESSION_DAYS = 30
 
@@ -218,6 +228,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("report.html" if self._authed() else "login.html")
         if p == "/versions":
             return self._static("versions.html" if self._authed() else "login.html")
+        if p == "/api/backup":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send_backup(parse_qs(url.query).get("results", ["1"])[0] != "0")
+        if p == "/api/housekeeping":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.house.info())
         if p in ("/api/targets", "/api/versions"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -272,8 +290,55 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.engine.soak_series())
         self._send(404, {"error": "not found"})
 
+    def _send_backup(self, with_results):
+        path = backup.make_backup(DATA, self.engine.results, with_results, APP_VERSION, self.engine.hostname)
+        try:
+            name = "trex-backup-%s-%s%s.tar.gz" % (re.sub(r"[^A-Za-z0-9_.-]", "_", self.engine.hostname),
+                                                   time.strftime("%Y%m%d-%H%M"), "" if with_results else "-settings")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(os.path.getsize(path)))
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(path, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+        finally:
+            os.remove(path)
+
+    def _restore_upload(self):
+        """Raw .tar.gz upload (Content-Type application/gzip: browsers cannot send that cross-site
+        without CORS, which this server never allows). Checked and kept until it is applied."""
+        if self.engine.state in ("running", "stopping", "switching"):
+            return self._send(409, {"error": "A test is running. Restore when it has finished."})
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if not 0 < n <= backup.MAX_UPLOAD:
+            return self._send(400, {"error": "The file is empty or too large"})
+        with open(UPLOAD, "wb") as f:
+            left = n
+            while left:
+                chunk = self.rfile.read(min(left, 1024 * 1024))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        try:
+            return self._send(200, backup.inspect(UPLOAD, self.engine.results))
+        except ValueError as e:
+            os.remove(UPLOAD)
+            return self._send(400, {"error": str(e)})
+
     def do_POST(self):
         p = urlparse(self.path).path
+        if p == "/api/restore/upload":
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+                return self._send(403, {"error": "cross-origin request refused"})
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/gzip":
+                return self._send(415, {"error": "Send the backup file as application/gzip"})
+            if not self._cookie_authed():
+                return self._send(401, {"error": "Sign in on the page to restore a backup"})
+            return self._restore_upload()
         # basic CSRF protection: require JSON content-type and same-origin requests
         if "application/json" not in self.headers.get("Content-Type", ""):
             return self._send(415, {"error": "JSON required"})
@@ -327,6 +392,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, e)
             if p == "/api/run":
                 return self._send(200, self._run_api(body))
+            if p == "/api/housekeeping":
+                return self._send(200, self.house.update(body))
+            if p == "/api/restore/apply":
+                if not self._cookie_authed():
+                    return self._send(401, {"error": "Sign in on the page to restore a backup"})
+                if self.engine.state in ("running", "stopping", "switching"):
+                    return self._send(409, {"error": "A test is running. Restore when it has finished."})
+                if not os.path.isfile(UPLOAD):
+                    return self._send(400, {"error": "Choose the backup file again"})
+                out = backup.apply(UPLOAD, DATA, self.engine.results, bool(body.get("results")), body.get("settings") or [])
+                os.remove(UPLOAD)
+                # restart (systemd brings the service back) so every part reads the restored files
+                threading.Timer(1.5, lambda: os._exit(0)).start()
+                return self._send(200, dict(out, restarting=True))
             if p == "/api/targets":
                 return self._send(200, self.engine.target_save(body))
             if p.startswith("/api/targets/") and p.endswith("/delete"):
@@ -391,6 +470,7 @@ def main():
     from automation import TokenStore, Scheduler
     Handler.tokens = TokenStore(DATA)
     Handler.sched = Scheduler(Handler.engine, DATA)
+    Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])
     srv = ThreadingHTTPServer((conf["listen"], port), Handler)
     srv.daemon_threads = True

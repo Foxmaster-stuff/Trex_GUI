@@ -198,8 +198,10 @@ function apiHelp(tok) {
 curl -s -H "Authorization: Bearer ${T}" ${o}/api/status
 curl -s -H "Authorization: Bearer ${T}" ${o}/api/results/&lt;id&gt;
 curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
+    <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
+    <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code> and <code>report_url</code>. Test types: <code>stl</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -1327,3 +1329,66 @@ async function poll() {
 }
 window.addEventListener('resize', render);
 poll(); setInterval(poll, 1000);
+
+// ------------------------------------------------------------------ backup, restore, cleanup
+const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${(b / 1e6).toFixed(1)} MB`;
+const dshort = (t) => new Date(t * 1000).toLocaleDateString([], {year: 'numeric', month: 'short', day: 'numeric'});
+async function loadBackup() {
+  const h = await api('/api/housekeeping');
+  $('#bkInfo').innerHTML = `${h.results.toLocaleString('en-US')} saved result${h.results === 1 ? '' : 's'} (${mb(h.results_bytes)})${h.oldest ? `, the oldest from ${esc(dshort(h.oldest))}` : ''}. Free disk space on the tester: ${mb(h.disk_free)}.`;
+  $('#hkMonths').value = String(h.keep_months); $('#hkMax').value = h.max_results;
+  $('#hkNote').innerHTML = (h.keep_months ? `Results older than ${h.keep_months} months are deleted once an hour.` : 'Results are kept until there are more than the maximum; then the oldest are deleted.') +
+    (h.last && h.last.time && h.last.deleted ? ` Last cleanup deleted ${h.last.deleted}.` : '');
+}
+$('#btnBackup').onclick = () => { $('#bkMsg').textContent = ''; $('#bkPreview').hidden = true; $('#bkFile').value = ''; loadBackup().catch((x) => $('#bkMsg').textContent = x.message); $('#dlgBackup').showModal(); };
+$('#bkDownload').onclick = () => { location.href = '/api/backup?results=' + ($('#bkResults').checked ? '1' : '0'); };
+$('#hkMonths').onchange = async () => {
+  const m = +$('#hkMonths').value, cut = Date.now() / 1000 - m * 30.44 * 86400;
+  const n = m ? (await api('/api/results')).filter((r) => r.started < cut).length : 0;
+  $('#hkNote').innerHTML = n ? `<span class="warntxt">Saving deletes ${n} result${n > 1 ? 's' : ''} older than ${m} months right away.</span> Download a backup first if you may need them.` : (m ? `Nothing is older than ${m} months yet.` : 'Results are kept until there are more than the maximum.');
+};
+$('#hkSave').onclick = async () => {
+  try {
+    const m = +$('#hkMonths').value;
+    if (m && /deletes/.test($('#hkNote').textContent) && !confirm($('#hkNote').textContent.split('.')[0] + '. Continue?')) return;
+    const h = await api('/api/housekeeping', {keep_months: m, max_results: +$('#hkMax').value});
+    await loadBackup();
+    $('#bkMsg').textContent = '✓ Saved' + (h.last && h.last.deleted ? `; ${h.last.deleted} old result${h.last.deleted > 1 ? 's' : ''} deleted.` : '.');
+  } catch (x) { $('#bkMsg').textContent = x.message; }
+};
+$('#bkFile').onchange = () => {
+  const f = $('#bkFile').files[0];
+  if (!f) return;
+  const box = $('#bkPreview'); box.hidden = false; box.innerHTML = '<p class="help">Uploading and checking the file… <b id="bkPct">0 %</b></p>';
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/restore/upload'); x.setRequestHeader('Content-Type', 'application/gzip');
+  x.upload.onprogress = (e) => { if (e.lengthComputable && $('#bkPct')) $('#bkPct').textContent = Math.round(100 * e.loaded / e.total) + ' %'; };
+  x.onerror = () => { box.innerHTML = '<p class="warntxt">The upload failed.</p>'; };
+  x.onload = () => {
+    let j = {}; try { j = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
+    if (x.status !== 200) { box.innerHTML = `<p class="warntxt">${esc(j.error || 'The upload failed (' + x.status + ')')}</p>`; return; }
+    const other = j.host && j.host !== (S && S.host);
+    box.innerHTML = `<div class="bkbox">
+      <p>Backup from <b>${esc(j.host || '?')}</b>, made ${esc(j.created ? new Date(j.created * 1000).toLocaleString() : '?')}${j.version ? ` (version ${esc(j.version)})` : ''}.</p>
+      <label class="check"><input type="checkbox" id="bkTakeRes" ${j.results_new ? 'checked' : 'disabled'}> Add its results: <b>${j.results_new}</b> new${j.results_here ? `, ${j.results_here} already here (kept as they are)` : ''}</label>
+      ${j.settings.map((s) => `<label class="check"><input type="checkbox" class="bkSet" value="${esc(s.file)}" ${s.file === 'ports.json' && other ? '' : 'checked'}> Replace: ${esc(s.name)}${s.file === 'ports.json' && other ? ' <span class="help">(only if this tester is cabled the same way)</span>' : ''}</label>`).join('')}
+      <p class="help">Results on this tester are never deleted by a restore. Ticked settings replace the ones here. The tester restarts afterwards (a few seconds).</p>
+      <div class="row"><button type="button" class="primary" id="bkApply">Restore</button></div></div>`;
+    $('#bkApply').onclick = async () => {
+      const sets = [...document.querySelectorAll('.bkSet:checked')].map((c) => c.value), res = $('#bkTakeRes').checked;
+      if (!res && !sets.length) { $('#bkMsg').textContent = 'Tick at least one thing to restore.'; return; }
+      if (!confirm(`Restore ${res ? j.results_new + ' results' : 'no results'}${sets.length ? ' and replace ' + sets.length + ' setting' + (sets.length > 1 ? 's' : '') : ''}? The tester restarts afterwards.`)) return;
+      try {
+        const r = await api('/api/restore/apply', {results: res, settings: sets});
+        box.innerHTML = `<p><b>✓ Restored.</b> ${r.added} result${r.added === 1 ? '' : 's'} added${r.replaced.length ? '; replaced: ' + esc(r.replaced.join(', ')) : ''}. The tester is restarting…</p>`;
+        await new Promise((ok) => setTimeout(ok, 4000));
+        for (let i = 0; i < 60; i++) {
+          try { const s = await fetch('/api/status'); if (s.ok) { location.reload(); return; } } catch (e) { /* still restarting */ }
+          await new Promise((ok) => setTimeout(ok, 1000));
+        }
+        location.reload();
+      } catch (e) { $('#bkMsg').textContent = e.message; }
+    };
+  };
+  x.send(f);
+};
