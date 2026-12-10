@@ -65,6 +65,24 @@
     </form>
   </section>
 
+  <!-- ============ QUEUE ============ -->
+  <section class="card queue" id="queueCard" hidden>
+    <div class="card-head">
+      <div>
+        <h2>Queue</h2>
+        <p class="sub" id="qSub"></p>
+      </div>
+      <div class="headbtns qctl">
+        <label class="qalert">Message when the queue is done
+          <select id="qAlert"><option value="always">always</option><option value="fail">only if a test failed or got worse</option><option value="never">never</option></select></label>
+        <button class="secondary" id="qPause" type="button">⏸ Pause</button>
+        <button class="secondary" id="qClear" type="button">Remove all waiting</button>
+      </div>
+    </div>
+    <ol id="qList" class="qlist"></ol>
+    <p class="help" id="qHelp"></p>
+  </section>
+
   <!-- ============ TABS ============ -->
   <nav class="tabs" role="tablist">
     <button role="tab" id="tab-stl" aria-selected="true" data-tab="stl">
@@ -314,6 +332,7 @@
       <div class="go">
         <button type="submit" class="primary big" id="stlStart">▶ Start test</button>
         <button type="button" class="schedbtn" data-form="stlForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="stlForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
         <button type="button" class="danger big" id="stlStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="stlMsg" role="alert"></p>
@@ -478,6 +497,7 @@
       <div class="go">
         <button type="submit" class="primary big" id="sweepStart">▶ Start sweep</button>
         <button type="button" class="schedbtn" data-form="sweepForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="sweepForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
         <button type="button" class="danger big" id="sweepStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="sweepMsg" role="alert"></p>
@@ -612,6 +632,7 @@
       <div class="go">
         <button type="submit" class="primary big" id="astfStart">▶ Start test</button>
         <button type="button" class="schedbtn" data-form="astfForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="astfForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
         <button type="button" class="danger big" id="astfStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="astfMsg" role="alert"></p>
@@ -697,6 +718,7 @@
       <div class="go">
         <button type="submit" class="primary big" id="suiteStart">▶ Start suite</button>
         <button type="button" class="schedbtn" data-form="suiteForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="suiteForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
         <button type="button" class="danger big" id="suiteStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="suiteMsg" role="alert"></p>
@@ -832,6 +854,7 @@
       <div class="go">
         <button type="submit" class="primary big" id="soakStart">▶ Start long test</button>
         <button type="button" class="schedbtn" data-form="soakForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="soakForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
         <button type="button" class="danger big" id="soakStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="soakMsg" role="alert"></p>
@@ -945,6 +968,18 @@
   </form>
 </dialog>
 
+<dialog id="dlgStop">
+  <form method="dialog">
+    <h2>Stop this test?</h2>
+    <p class="sub" id="stopText"></p>
+    <div class="actions">
+      <button class="danger" value="one">Stop this test, go on with the queue</button>
+      <button class="secondary" value="pause">Stop and pause the queue</button>
+      <button class="secondary" value="cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlgSched">
   <form method="dialog" id="schedForm">
     <h2 id="schedTitle">Schedule this test</h2>
@@ -1051,6 +1086,7 @@
             <li><b>Long test</b> runs steady traffic for hours or overnight and lists every minute with loss, delay spikes, link drops or failing connections. It can send an e-mail or a chat message when something goes wrong.</li>
             <li><b>Test suites</b> run several of these in a row and give one report. Not sure where to start? Run the <i>Quick health check</i>.</li></ul></li>
       <li><b>Press Start</b> and watch the graph. A summary with a clear pass/fail line appears when the test ends.</li>
+      <li><b>More than one test?</b> Set up each one and press <i>＋ Add to queue</i>: they run one after another, also while another test is running, and you get one message when they are all done.</li>
       <li><b>Every result is saved.</b> Under <i>Saved results</i> you can open a printable report (or save it as PDF), add notes, and compare two runs, for example before and after a firmware update.</li>
     </ol>
     <p class="sub"><b>Tip:</b> the <i>Packet size sweep</i> finds the maximum speed for you. In <i>Traffic blast</i>, start at 10 % and raise the speed until packets start getting lost.</p>

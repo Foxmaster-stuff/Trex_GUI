@@ -36,7 +36,7 @@
     <li><a href="#suites">Test suites</a></li>
     <li><a href="#results">Results and reports</a></li>
     <li><a href="#tester">Is the tester the limit?</a></li>
-    <li><a href="#auto">Schedules, alerts and the API</a></li>
+    <li><a href="#auto">Queue, schedules, alerts and the API</a></li>
     <li><a href="#access">Access and security</a></li>
     <li><a href="#backup">Backup and cleanup</a></li>
     <li><a href="#admin">For administrators</a></li>
@@ -71,7 +71,7 @@
 </ul>
 <p>Ports come in <b>pairs</b>: port 0 + 1, port 2 + 3, and so on. Each pair is one path through a device. A tester with several pairs can test several paths
   (or several devices) at the same time; you pick the pairs for each test.</p>
-<p class="tip">Only one test runs at a time. Everyone who opens the page sees the same running test, so a colleague can watch your test from their desk.</p>
+<p class="tip">Only one test runs at a time; more tests can wait in the <a href="#queue">queue</a>. Everyone who opens the page sees the same running test, so a colleague can watch your test from their desk.</p>
 
 <!-- ===================================================================== -->
 <h2 id="start">2. Getting started</h2>
@@ -145,6 +145,7 @@
     <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>Does it stay stable overnight or over a weekend?</td><td><a href="#soak">Long test</a></td><td>Long test tab</td></tr>
     <tr><td>Quick yes/no after cabling or a change, or a standard acceptance run.</td><td><a href="#suites">Test suites</a></td><td>Test suites tab</td></tr>
+    <tr><td>Several different tests in a row, for example overnight, with one message at the end.</td><td><a href="#queue">The queue</a></td><td>＋ Add to queue on any tab</td></tr>
     <tr><td>Did the new firmware make anything worse?</td><td><a href="#versions">Compare versions</a></td><td>Saved results tab</td></tr>
   </tbody>
 </table>
@@ -349,7 +350,22 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">18. Schedules, alerts and the API</h2>
+<h2 id="auto">18. Queue, schedules, alerts and the API</h2>
+<h3 id="queue">The queue</h3>
+<p>To run several tests one after another, set up each one on its tab and press <i>＋ Add to queue</i> next to the Start button, for example a strict RFC&nbsp;2544 run,
+  then a failover test, then a long test overnight. You can also add tests while another test is running: the settings on every tab stay editable.</p>
+<ul>
+  <li>The <b>Queue</b> card under <i>Your test setup</i> lists what is done, what is running and what is waiting, with an estimate of when each test starts.
+    Use ↑ and ↓ to change the order and ✕ to remove a test.</li>
+  <li><b>Pause</b> lets the running test finish and then starts nothing new until you press <i>Resume</i>.</li>
+  <li>Pressing <i>Stop</i> on a queued test asks whether to go on with the next test or pause the queue.</li>
+  <li>A scheduled test that is due goes before the next queued test.</li>
+  <li>A test that cannot start (for example because a link is down) is listed as <i>Could not start</i>, and the queue goes on.</li>
+  <li>Queued tests send no message of their own. When the queue is done, <b>one message</b> lists every test with its verdict, whether it got worse than last time,
+    and a link to its report. Choose <i>always</i>, <i>only if a test failed or got worse</i> or <i>never</i> on the Queue card. Messages need
+    <a href="#alerts">alerts</a> to be set up.</li>
+  <li>The queue survives a restart of the tester. A test that was running during the restart is listed as not finished.</li>
+</ul>
 <h3>Schedules</h3>
 <p>Set up a test on any tab and press <i>🕑 Schedule…</i> next to the Start button: run it once, every day, on chosen weekdays, or every few hours. Times are the tester's own clock.
   If another test is running when one is due, it waits up to an hour, then it is skipped. Per schedule, choose alerts only on failure or worse-than-last-time (default), after every run, or never.
@@ -366,7 +382,9 @@
   <tbody>
     <tr><td><code>POST /api/run</code></td><td>Run a test and wait for the verdict: <code>{"kind": "suite", "params": {"suite": "quick"}, "device": "FW-01", "wait": true}</code>,
       or repeat a saved result's settings with <code>{"from_result": "&lt;id&gt;", "wait": true}</code>. Returns ok, status, headline, key numbers, <i>worse than last time</i> and the report link. Good for a CI pipeline.</td></tr>
-    <tr><td><code>POST /api/start</code>, <code>POST /api/stop</code></td><td>Start a test without waiting; stop the running test.</td></tr>
+    <tr><td><code>POST /api/start</code>, <code>POST /api/stop</code></td><td>Start a test without waiting; stop the running test (add <code>{"pause_queue": true}</code> to pause the queue as well).</td></tr>
+    <tr><td><code>POST /api/queue</code>, <code>GET /api/queue</code></td><td>Add a test to the queue (same <code>kind</code>, <code>params</code>, <code>device</code>, <code>version</code> as <code>/api/start</code>); see the queue.
+      Also <code>POST /api/queue/settings</code> with <code>{"paused": true}</code> or <code>{"alert": "fail"}</code>, <code>/api/queue/clear</code>, <code>/api/queue/&lt;id&gt;/delete</code>.</td></tr>
     <tr><td><code>GET /api/status</code></td><td>What is running, live numbers, port links.</td></tr>
     <tr><td><code>GET /api/results</code>, <code>GET /api/results/&lt;id&gt;</code></td><td>The list of saved results; one result with every number.</td></tr>
     <tr><td><code>GET /api/backup</code></td><td>Download a backup (full-access token).</td></tr>

@@ -129,7 +129,7 @@ def fake_run(self, kind, plan):
         t["phase"] = "done"
         self._set("ready", "Ready")
     finally:
-        self._save_result(t)
+        self._finish(t)
 
 
 def make_engine(data=DATA):
@@ -172,7 +172,8 @@ def start_server():
     H.conf = conf
     H.engine = make_engine()
     H.tokens = automation.TokenStore(DATA)
-    H.sched = automation.Scheduler(H.engine, DATA)
+    H.queue = automation.Queue(H.engine, DATA)
+    H.sched = automation.Scheduler(H.engine, DATA, H.queue)
     H.house = backup.Housekeeping(DATA, H.engine.results)
     H.tls = access.Tls(DATA)
     srv = server.QuietServer(("127.0.0.1", 0), H)

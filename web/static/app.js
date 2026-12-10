@@ -114,7 +114,8 @@ function renderHardware() {
 }
 
 // ------------------------------------------------------------------ schedules and API tokens
-$$('.schedbtn').forEach((b) => b.onclick = () => { pendingSched = true; $('#' + b.dataset.form).requestSubmit(); pendingSched = false; });
+$$('.schedbtn:not(.queuebtn)').forEach((b) => b.onclick = () => { pendingSched = true; $('#' + b.dataset.form).requestSubmit(); pendingSched = false; });
+$$('.queuebtn').forEach((b) => b.onclick = () => { pendingQueue = true; $('#' + b.dataset.form).requestSubmit(); pendingQueue = false; });
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const dt = (t) => t ? new Date(t * 1000).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '–';
 const toLocalInput = (t) => { const d = new Date(t * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
@@ -499,14 +500,90 @@ function syncAstfMode() {
 }
 ['#cpsStart', '#cpsTop', '#cpsTrial', '#cpsPrec', '#concTarget', '#concRamp', '#concHold'].forEach((q) => $(q).addEventListener('input', syncAstfMode));
 $$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
-let pendingSched = false;
+let pendingSched = false, pendingQueue = false;
 async function startTest(kind, params, msg) {
-  msg.textContent = '';
+  msg.textContent = ''; msg.classList.remove('ok');
   if (pendingSched) { pendingSched = false; openSched({kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); return; }
+  if (pendingQueue) {
+    pendingQueue = false;
+    try {
+      const it = await api('/api/queue', {kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()});
+      const now = !(S && S.queue && S.queue.paused) && S && S.state === 'ready' && !(S.queue && (S.queue.items.length || S.queue.current));
+      msg.textContent = now ? 'Added to the queue: it starts in a few seconds.' : `Added to the queue as number ${it.position} in line.`;
+      msg.classList.add('ok'); poll();
+    } catch (x) { msg.textContent = x.message; }
+    return;
+  }
   try { await api('/api/start', {kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); samples = []; testId = null; poll(); }
   catch (x) { msg.textContent = x.message; }
 }
-$('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
+const doStop = (pause) => api('/api/stop', pause ? {pause_queue: true} : {}).then(poll).catch((x) => alert(x.message));
+$('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => {
+  const q = S && S.queue, n = q && !q.paused ? q.items.length : 0;
+  if (!n) return doStop(false);
+  $('#stopText').textContent = `${n} more test${n === 1 ? ' is' : 's are'} waiting in the queue. The next one starts a few seconds after this test stops, unless you pause the queue.`;
+  $('#dlgStop').returnValue = ''; $('#dlgStop').showModal();
+};
+$('#dlgStop').addEventListener('close', () => { const v = $('#dlgStop').returnValue; if (v === 'one' || v === 'pause') doStop(v === 'pause'); });
+
+// ------------------------------------------------------------------ the queue
+const QWORD = {pass: 'Passed', fail: 'Failed', error: 'Could not finish', warn: 'Remarks', stopped: 'Stopped', info: 'Finished'};
+const qClock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+const dayhm = (t) => new Date(t * 1000).toDateString() === new Date().toDateString() ? qClock(t)
+  : new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+function renderQueue() {
+  const Q = S && S.queue, card = $('#queueCard');
+  const items = Q ? Q.items : [], done = Q ? Q.batch : [], cur = Q && Q.current, last = Q && Q.last;
+  const active = !!(items.length || cur || done.length);
+  card.hidden = !Q || (!active && !last);
+  if (card.hidden) return;
+  const who = (x) => x.device ? ` · ${esc(x.device)}${x.version ? ` (${esc(x.version)})` : ''}` : '';
+  const doneRow = (b, i) => `<li class="done"><span class="qn">${i}</span><span class="badge ${esc(b.status)}">${QWORD[b.status] || 'Finished'}</span>
+    <span class="qt">${esc(b.title)}${who(b)}<small>${esc(b.headline)}${b.worse && b.worse.length ? ' · worse than last time' : ''}${b.missed && b.missed.length ? ` · missed ${b.missed.length} target${b.missed.length > 1 ? 's' : ''}` : ''}</small></span>
+    ${b.result ? `<a href="/report?id=${encodeURIComponent(b.result)}" target="_blank">Report</a>` : ''}</li>`;
+  let html = '', n = 0, sub, help;
+  if (!active) {
+    html = last.tests.map((b) => doneRow(b, ++n)).join('');
+    const bad = last.tests.filter((b) => ['fail', 'error'].includes(b.status)).length;
+    sub = `The last queue finished ${dayhm(last.ended)}: ${last.tests.length} test${last.tests.length === 1 ? '' : 's'}${bad ? `, ${bad} failed` : ''}.`;
+    help = 'Every result is also under <i>Saved results</i>. <button type="button" class="linkbtn qhide">Hide this list</button>';
+  } else {
+    html = done.map((b) => doneRow(b, ++n)).join('');
+    const now = Date.now() / 1000, T = S.test, running = ['running', 'switching', 'stopping'].includes(S.state) && T;
+    let t = running && T.duration ? Math.max(now + 10, T.started + T.duration + 15) : now;
+    if (cur) html += `<li class="now"><span class="qn">${++n}</span><span class="badge running">Running</span><span class="qt">${esc(cur.title)}${who(cur)}<small>started ${dayhm(cur.started)}</small></span></li>`;
+    else if (running) html += `<li class="now"><span class="qn"></span><span class="badge running">Running</span><span class="qt">${esc(T.title || '')}<small>not from the queue: the queue waits until it ends</small></span></li>`;
+    items.forEach((it, i) => {
+      html += `<li><span class="qn">${++n}</span><span class="badge waiting">Waiting</span><span class="qt">${esc(it.title)}${who(it)}<small>takes about ${secs(it.duration || 0)}</small></span>
+        <span class="qwhen">${Q.paused ? 'paused' : 'starts about ' + dayhm(t)}</span>
+        <span class="qact"><button type="button" data-q="${esc(it.id)}" data-a="up" title="Run earlier" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" data-q="${esc(it.id)}" data-a="down" title="Run later" ${i === items.length - 1 ? 'disabled' : ''}>↓</button><button type="button" data-q="${esc(it.id)}" data-a="del" title="Remove from the queue">✕</button></span></li>`;
+      t += (it.duration || 0) + 15;
+    });
+    sub = `${items.length} test${items.length === 1 ? '' : 's'} waiting${done.length ? `, ${done.length} done` : ''}` +
+      (Q.paused ? ' · paused' : items.length ? ` · all done about ${dayhm(t)}` : '') + '.';
+    help = Q.paused ? 'Paused: a running test finishes, then nothing new starts until you press <i>Resume</i>.'
+      : 'Tests run one after another; a scheduled test that is due goes first. Add more with <i>＋ Add to queue</i> on any tab. When the queue is done you get one message listing every result, if alerts are set up (<i>Long test</i> tab → <i>Alert settings</i>). The times are estimates.';
+  }
+  if ($('#qList').innerHTML !== html) $('#qList').innerHTML = html;
+  $('#qSub').textContent = sub;
+  if ($('#qHelp').innerHTML !== help) $('#qHelp').innerHTML = help;
+  $('#qPause').hidden = $('#qClear').hidden = !active;
+  $('.qalert').hidden = !active;
+  $('#qPause').textContent = Q.paused ? '▶ Resume' : '⏸ Pause';
+  $('#qClear').disabled = !items.length;
+  if (document.activeElement !== $('#qAlert')) $('#qAlert').value = Q.alert;
+}
+const qDo = (path, body) => api(path, body || {}).then(poll).catch((x) => alert(x.message));
+$('#qList').onclick = (e) => {
+  const b = e.target.closest('button[data-q]'); if (!b) return;
+  const id = encodeURIComponent(b.dataset.q);
+  if (b.dataset.a === 'del') qDo(`/api/queue/${id}/delete`);
+  else qDo(`/api/queue/${id}/move`, {by: b.dataset.a === 'up' ? -1 : 1});
+};
+$('#qHelp').onclick = (e) => { if (e.target.closest('.qhide')) qDo('/api/queue/dismiss'); };
+$('#qPause').onclick = () => qDo('/api/queue/settings', {paused: !S.queue.paused});
+$('#qClear').onclick = () => { const n = S.queue.items.length; if (confirm(`Remove the ${n} waiting test${n === 1 ? '' : 's'} from the queue? The running test goes on.`)) qDo('/api/queue/clear'); };
+$('#qAlert').onchange = () => qDo('/api/queue/settings', {alert: $('#qAlert').value});
 
 // ------------------------------------------------------------------ header actions
 $('#btnLogout').onclick = () => api('/api/logout', {}).finally(() => location.reload());
@@ -656,11 +733,12 @@ function render() {
     $(`#${k}Start`).disabled = busy;
     $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
-    $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
-    if (k === 'sweep' && !busy) rfcLock();
-    if (!busy && k === 'stl') updateMix();
+    // the form stays editable while a test runs: the next test can be set up and queued
+    $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
+    if (k === 'sweep') rfcLock();
+    if (k === 'stl') updateMix();
   }
-  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck();
+  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck(); renderQueue();
   for (const k of ['stl', 'sweep']) {                 // tester-limit note under the result (RFC 2544 has its own)
     const el = $(`#${k}Result`), T2 = S.test && PANEL_OF[S.test.kind] === k ? S.test : null;
     $$('.testernote.auto', el).forEach((x) => x.remove());

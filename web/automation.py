@@ -1,10 +1,13 @@
 """
-API tokens and scheduled tests.
+API tokens, scheduled tests and the test queue.
 
 Tokens: random secrets shown once; only a SHA-256 hash is stored (<data>/tokens.json).
 Schedules: <data>/schedules.json. A background thread starts due tests through Engine.start(); if another
 test is running, a due test waits up to WAIT_MAX seconds and is then skipped (and the skip is recorded).
 Times are the tester's local time.
+Queue: <data>/queue.json. Tests waiting to run one after another; the scheduler's loop starts the next one
+when the engine is idle (a due schedule goes first). When the queue runs empty, one message lists every
+test of the batch (queued tests send no message of their own).
 """
 import os
 import json
@@ -15,9 +18,14 @@ import threading
 import traceback
 from datetime import datetime, timedelta
 
+from results import change_text
+from targets import check_text
+
 WAIT_MAX = 3600
 KEEP_RUNS = 20
-KINDS = ("stl", "sweep", "burst", "astf", "cpsmax", "concmax", "soak", "suite")
+KINDS = ("stl", "qos", "failover", "replay", "sweep", "burst", "rfc2544", "astf", "cpsmax", "concmax", "soak", "suite")
+QUEUE_MAX = 50
+TICK = 2                                         # seconds between checks: the next queued test starts quickly
 
 
 def _load(path, default):
@@ -158,8 +166,9 @@ def check_when(w):
 
 
 class Scheduler:
-    def __init__(self, engine, data_dir):
+    def __init__(self, engine, data_dir, queue=None):
         self.engine = engine
+        self.queue = queue
         self.path = os.path.join(data_dir, "schedules.json")
         self.lock = threading.RLock()
         self.items = _load(self.path, [])
@@ -265,19 +274,21 @@ class Scheduler:
 
     def _loop(self):
         while True:
-            time.sleep(15)
+            time.sleep(TICK)
             try:
-                self._tick()
+                due = self._tick()
+                if self.queue and not due:          # a due schedule goes before the queue
+                    self.queue.tick()
             except Exception:
                 traceback.print_exc()
 
     def _tick(self):
+        """Start (or keep waiting with) due schedules. True if one is due."""
         now = time.time()
         with self.lock:
             due = [s for s in self.items if s.get("enabled") and s.get("next") and s["next"] <= now]
         for s in sorted(due, key=lambda x: x["next"]):
-            busy = self.engine.state in ("running", "stopping", "switching") or self.engine.state != "ready"
-            if busy:
+            if not self.engine.idle():
                 with self.lock:
                     s.setdefault("waiting_since", s["next"])
                     if now - s["waiting_since"] > WAIT_MAX:
@@ -297,9 +308,196 @@ class Scheduler:
                 self._advance(s, max(now, planned) + 1)
                 self._save()
             break                                    # one test at a time; others start on later ticks
+        return bool(due)
 
     def _advance(self, s, after):
         s.pop("waiting_since", None)
         s["next"] = next_run(s["when"], after)
         if s["next"] is None:
             s["enabled"] = False
+
+
+class Queue:
+    """Tests waiting to run one after another. `batch` collects what ran since the queue was last empty."""
+    ALERTS = ("always", "fail", "never")
+
+    def __init__(self, engine, data_dir):
+        self.engine = engine
+        self.path = os.path.join(data_dir, "queue.json")
+        self.lock = threading.RLock()
+        st = _load(self.path, {})
+        self.items = st.get("items") or []
+        self.paused = bool(st.get("paused"))
+        self.alert = st.get("alert") if st.get("alert") in self.ALERTS else "always"
+        self.batch = st.get("batch") or []
+        self.last = st.get("last")                  # the previous finished batch, shown until dismissed
+        self.current = None
+        if st.get("current"):                       # the tester restarted during a queued test
+            c = st["current"]
+            self.batch.append(dict(c, status="error", headline="Did not finish: the tester restarted during this test",
+                                   ended=time.time()))
+        engine.on_finished = self._finished
+        self._save()
+
+    def _save(self):
+        with self.lock:
+            _save(self.path, {"items": self.items, "paused": self.paused, "alert": self.alert, "batch": self.batch,
+                              "current": self.current, "last": self.last})
+
+    def public(self):
+        with self.lock:
+            return json.loads(json.dumps({"items": self.items, "paused": self.paused, "alert": self.alert,
+                                          "current": self.current, "batch": self.batch, "last": self.last}))
+
+    # ------------------------------------------------------------------ changes from the page or the API
+    def add(self, body):
+        kind = body.get("kind")
+        if kind not in KINDS:
+            raise ValueError("Unknown test type")
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        plan = self.engine._plan(kind, json.loads(json.dumps(params)))     # refuse settings that would not run
+        from results import title_of
+        with self.lock:
+            if len(self.items) >= QUEUE_MAX:
+                raise ValueError("At most %d tests can wait in the queue" % QUEUE_MAX)
+            it = {"id": secrets.token_hex(5), "kind": kind, "params": params, "added": time.time(),
+                  "device": str(body.get("device") or "")[:200], "version": str(body.get("version") or "")[:100],
+                  "title": title_of(kind, plan["summary"]), "duration": plan.get("duration") or 0}
+            self.items.append(it)
+            self._save()
+            return dict(it, position=len(self.items))
+
+    def _index(self, qid):
+        for i, it in enumerate(self.items):
+            if it["id"] == qid:
+                return i
+        raise ValueError("This test is not waiting in the queue (any more)")
+
+    def remove(self, qid):
+        with self.lock:
+            self.items.pop(self._index(qid))
+            self._save()
+
+    def move(self, qid, by):
+        with self.lock:
+            i = self._index(qid)
+            j = max(0, min(len(self.items) - 1, i + (-1 if int(by) < 0 else 1)))
+            self.items.insert(j, self.items.pop(i))
+            self._save()
+
+    def clear(self):
+        with self.lock:
+            self.items = []
+            self._save()
+
+    def settings(self, body):
+        with self.lock:
+            if "paused" in body:
+                self.paused = bool(body["paused"])
+            if "alert" in body:
+                if body["alert"] not in self.ALERTS:
+                    raise ValueError("Pick when to send a message")
+                self.alert = body["alert"]
+            self._save()
+        return self.public()
+
+    def dismiss(self):
+        with self.lock:
+            self.last = None
+            self._save()
+
+    # ------------------------------------------------------------------ running
+    def tick(self):
+        """Called every few seconds by the scheduler's loop."""
+        it = None
+        with self.lock:
+            if self.current is None and self.items and not self.paused and self.engine.idle():
+                it = self.items.pop(0)
+                self.current = {k: it[k] for k in ("id", "kind", "title", "device", "version")}
+                self.current["started"] = time.time()
+                self._save()
+            elif self.current is None and not self.items and self.batch:
+                self._batch_done()
+                return
+        if not it:
+            return
+        try:
+            rid = self.engine.start(it["kind"], json.loads(json.dumps(it["params"])), it["device"], it["version"],
+                                    queue=it["id"])
+            with self.lock:
+                if self.current and self.current["id"] == it["id"]:
+                    self.current["result"] = rid
+                self._save()
+        except ValueError as e:
+            with self.lock:
+                if self.engine.state in ("running", "stopping", "switching"):   # someone else started a test first
+                    self.items.insert(0, it)
+                else:
+                    self.batch.append(dict(self.current, status="error", headline="Could not start: %s" % e,
+                                           ended=time.time()))
+                self.current = None
+                self._save()
+
+    def _finished(self, t):
+        """Engine hook: a test ended (and was saved)."""
+        if not t.get("queue"):
+            return
+        sm = t.get("summary") or {"status": "error" if t.get("error") else "info", "headline": t.get("error") or ""}
+        worse = (t.get("regression") or {}).get("worse") or []
+        with self.lock:
+            entry = {"id": t["queue"], "kind": t["kind"], "title": t.get("title", ""), "device": t.get("device", ""),
+                     "version": t.get("version", ""), "started": t.get("started"), "ended": time.time(),
+                     "result": t["id"] if t.get("saved") else None, "status": sm["status"], "headline": sm.get("headline", ""),
+                     "worse": [change_text(c) for c in worse],
+                     "missed": [check_text(c) for c in t.get("targets_missed") or []]}
+            self.batch.append(entry)
+            if self.current and self.current["id"] == t["queue"]:
+                self.current = None
+            self._save()
+
+    def _batch_done(self):
+        with self.lock:
+            batch, self.batch = self.batch, []
+            self.last = {"ended": time.time(), "tests": batch}
+            self._save()
+        try:
+            self._send(batch)
+        except Exception:
+            traceback.print_exc()
+
+    def _send(self, batch):
+        a = self.engine.alerter
+        if self.alert == "never" or not a.active():
+            return
+        bad = [b for b in batch if b["status"] in ("fail", "error") or b.get("worse") or b.get("missed")]
+        if self.alert == "fail" and not bad:
+            return
+        n = len(batch)
+        count = lambda *st: len([b for b in batch if b["status"] in st])
+        passed, failed, stopped = count("pass"), count("fail", "error"), count("stopped")
+        parts = ["%d passed" % passed] + (["%d failed" % failed] if failed else []) + (["%d stopped" % stopped] if stopped else []) \
+            + (["%d with remarks" % count("warn")] if count("warn") else [])
+        worse = len([b for b in batch if b.get("worse") or b.get("missed")])
+        if worse:
+            parts.append("%d worse than last time or missing targets" % worse)
+        status = "fail" if failed else "warn" if (bad or stopped or count("warn")) else "pass"
+        word = {"pass": "Passed", "fail": "Failed", "error": "Could not finish", "warn": "Finished with remarks",
+                "stopped": "Stopped", "info": "Finished"}
+        lines = ["%d test%s ran from the queue: %s." % (n, "" if n == 1 else "s", ", ".join(parts)), ""]
+        for i, b in enumerate(batch, 1):
+            ran = (b["ended"] - b["started"]) if b.get("started") and b.get("ended") else 0
+            lines.append("%d. %s: %s" % (i, word.get(b["status"], "Finished"), b["title"]))
+            lines.append("   Device: %s%s%s" % (b["device"] or "(no name)", (", version %s" % b["version"]) if b["version"] else "",
+                                               (", ran for %s" % self.engine._dur(ran)) if ran else ""))
+            if b["headline"]:
+                lines.append("   " + b["headline"])
+            for w in b.get("worse") or []:
+                lines.append("   Worse than last time: " + w)
+            for m in b.get("missed") or []:
+                lines.append("   Missed target: " + m)
+            if b.get("result"):
+                lines.append("   Report: " + a.link(b["result"]))
+            lines.append("")
+        a.send("Queue done: %s" % ", ".join(parts[:3]), "\n".join(lines).rstrip(), status)

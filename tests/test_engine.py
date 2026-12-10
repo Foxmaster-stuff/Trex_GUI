@@ -17,6 +17,11 @@ class Planning(unittest.TestCase):
             self.e._plan(kind, params)
         self.assertIn(words, str(cm.exception))
 
+    def test_titles_without_a_packet_size(self):
+        # the API may leave the packet size out: 64 B is used, and the title must say so
+        for kind in ("stl", "soak"):
+            self.assertNotIn("None", results.title_of(kind, self.e._plan(kind, {})["summary"]), kind)
+
     def test_every_kind_plans_with_defaults(self):
         cases = {
             "stl": {"frame_size": 64, "rate_value": 10, "rate_unit": "percent", "duration": 10},

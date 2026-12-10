@@ -7,6 +7,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Self-test:** cable port 0 directly to port 1 and record a baseline, so later results can show what TRex itself can do.
 
 ## Verify with real traffic
+- [ ] **Queue:** queue a test that switches the engine mode (e.g. traffic blast, then realistic traffic) and check the next one starts cleanly after each switch; check the "Queue done" e-mail arrives.
 - [ ] **Traffic blast, packet size sweep, realistic traffic:** check the numbers against a known device.
 - [ ] **Test suites:** run Quick health check, Switch and Firewall end to end, including the engine switching between modes.
 - [ ] **Realistic traffic:** find out whether the connections-per-second setting is per pair or the total across pairs.

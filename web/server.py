@@ -153,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
     engine = None
     tokens = None
     sched = None
+    queue = None
     tls = None
     tls_active = False
     tls_error = None
@@ -374,7 +375,8 @@ class Handler(BaseHTTPRequestHandler):
                 since = int(since)
             except ValueError:
                 since = 0
-            return self._send(200, dict(self.engine.status(since), role=self._role()))
+            return self._send(200, dict(self.engine.status(since), role=self._role(),
+                                        queue=self.queue.public() if self.queue else None))
         if p == "/dashboard":
             return self._static("dashboard.html" if self._authed() else "login.html")
         if p == "/report":
@@ -448,6 +450,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.engine.alert_settings())
+        if p == "/api/queue":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.queue.public())
         if p == "/api/schedules":
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -615,6 +621,25 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/targets/") and p.endswith("/delete"):
                 self.engine.target_delete(p[len("/api/targets/"):-len("/delete")])
                 return self._send(200, {"ok": True})
+            if p == "/api/queue":
+                return self._send(200, self.queue.add(body))
+            if p == "/api/queue/clear":
+                self.queue.clear()
+                return self._send(200, self.queue.public())
+            if p == "/api/queue/settings":
+                return self._send(200, self.queue.settings(body))
+            if p == "/api/queue/dismiss":
+                self.queue.dismiss()
+                return self._send(200, self.queue.public())
+            if p.startswith("/api/queue/"):
+                qid, _, act = p[len("/api/queue/"):].partition("/")
+                if act == "delete":
+                    self.queue.remove(qid)
+                    return self._send(200, self.queue.public())
+                if act == "move":
+                    self.queue.move(qid, body.get("by", -1))
+                    return self._send(200, self.queue.public())
+                return self._send(404, {"error": "not found"})
             if p == "/api/schedules":
                 return self._send(200, self.sched.save(body))
             if p.startswith("/api/schedules/"):
@@ -645,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"id": self.engine.start_capture_job(body.get("ports"), body.get("seconds", 5),
                                                                             body.get("test_packets"))})
             if p == "/api/stop":
+                if body.get("pause_queue") and self.queue:
+                    self.queue.settings({"paused": True})
                 self.engine.stop()
                 return self._send(200, {"ok": True})
             if p == "/api/password":
@@ -686,9 +713,10 @@ def main():
     from engine import Engine
     Handler.conf = conf
     Handler.engine = Engine(DATA)
-    from automation import TokenStore, Scheduler
+    from automation import TokenStore, Scheduler, Queue
     Handler.tokens = TokenStore(DATA)
-    Handler.sched = Scheduler(Handler.engine, DATA)
+    Handler.queue = Queue(Handler.engine, DATA)
+    Handler.sched = Scheduler(Handler.engine, DATA, Handler.queue)
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])

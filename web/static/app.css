@@ -329,7 +329,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 #dlgBackup .row { display: flex; gap: 10px; margin-top: 8px; }
 
 /* read-only sign-in */
-body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
+body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
 body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }
@@ -393,3 +393,23 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 .rpinfo table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
 .rpinfo th { text-align: left; font-weight: 600; color: var(--muted, #666); padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; width: 1%; }
 .rpinfo td { padding: 3px 0; }
+
+/* the queue */
+.queue .card-head { align-items: flex-start; }
+.qctl { flex-wrap: wrap; align-items: center; }
+.qalert { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); font-weight: 600; }
+.qalert select { width: auto; max-width: 240px; }
+.qlist { list-style: none; margin: 8px 0 0; padding: 0; }
+.qlist li { display: flex; gap: 12px; align-items: center; padding: 8px 4px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.qlist li:first-child { border-top: 0; }
+.qlist .badge { min-width: 78px; text-align: center; }
+.qlist .qn { width: 22px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.qlist .qt { flex: 1; min-width: 240px; }
+.qlist .qt small { display: block; color: var(--muted); }
+.qlist .qwhen { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.qlist li.now { background: var(--accent-l); border-radius: 8px; }
+.qlist li.done .qt { color: var(--muted); }
+.qact { display: flex; gap: 4px; }
+.qact button { background: none; border: 1px solid var(--line2); border-radius: 6px; width: 30px; height: 28px; cursor: pointer; color: var(--text); }
+.qact button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.qact button:disabled { opacity: .35; cursor: default; }

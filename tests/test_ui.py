@@ -271,6 +271,43 @@ class Pages(unittest.TestCase):
         self.assertEqual(out["back"], ["10", False])             # the plain sweep gets its own step length back
         self.assertNoErrors("switching RFC 2544 step lengths")
 
+    def test_5_queue(self):
+        H = harness.start_server()["H"]
+        H.queue.dismiss()                                   # no list of an earlier queue
+        H.queue.settings({"paused": True})                 # so the queued tests wait and can be looked at
+        try:
+            self.open("/")
+            out = self.dt.js(r"""(async () => {
+              const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+              const hidden0 = document.getElementById('queueCard').hidden;
+              document.querySelector('[data-tab="stl"]').click(); await sleep(100);
+              document.querySelector('.queuebtn[data-form="stlForm"]').click(); await sleep(400);
+              document.querySelector('[data-tab="sweep"]').click(); await sleep(100);
+              document.querySelector('.queuebtn[data-form="sweepForm"]').click(); await sleep(400);
+              await poll(); await sleep(200);
+              const rows = [...document.querySelectorAll('#qList li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim());
+              const msg = document.getElementById('sweepMsg').textContent;
+              document.querySelector('#qList button[data-a="up"]:not([disabled])').click(); await sleep(400); await poll(); await sleep(200);
+              const first = document.querySelector('#qList li .qt').textContent;
+              document.querySelector('#qList button[data-a="del"]').click(); await sleep(400); await poll(); await sleep(200);
+              const left = document.querySelectorAll('#qList li').length;
+              return {hidden0, visible: !document.getElementById('queueCard').hidden, rows, msg, first, left,
+                      sub: document.getElementById('qSub').textContent, pause: document.getElementById('qPause').textContent};
+            })()""")
+        finally:
+            H.queue.clear()
+            H.queue.settings({"paused": False})
+        self.assertTrue(out["hidden0"], "the queue card only shows when something is queued")
+        self.assertTrue(out["visible"])
+        self.assertEqual(len(out["rows"]), 2, out["rows"])
+        self.assertIn("paused", out["rows"][0])
+        self.assertIn("number 2", out["msg"])
+        self.assertIn(out["first"][:25], out["rows"][1], "moving the second test up puts it first")
+        self.assertEqual(out["left"], 1)
+        self.assertIn("paused", out["sub"])
+        self.assertIn("Resume", out["pause"])
+        self.assertNoErrors("the queue")
+
     def test_3_dashboard_and_versions(self):
         for path in ("/dashboard", "/versions", "/manual"):
             with self.subTest(path=path):

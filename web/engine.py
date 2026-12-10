@@ -311,6 +311,7 @@ class Engine(ChecksMixin):
         self.targets = TargetStore(data_dir)
         self.pcaps = replay.Library(data_dir)
         self.alerter = Alerter(data_dir, self.hostname)
+        self.on_finished = None                  # called with the test when it has been saved (the queue uses it)
         self._soak = None
         self.job = None                      # last setup check / packet capture (not a saved test)
         self.samples = []
@@ -689,12 +690,16 @@ class Engine(ChecksMixin):
 
     _start_lock = threading.Lock()
 
-    def start(self, kind, params, device="", version="", schedule=None):
+    def start(self, kind, params, device="", version="", schedule=None, queue=None):
         """Start a test in the background; returns its result id."""
         with self._start_lock:
-            return self._start(kind, params, device, version, schedule)
+            return self._start(kind, params, device, version, schedule, queue)
 
-    def _start(self, kind, params, device, version, schedule):
+    def idle(self):
+        """Ready, and the last test is completely finished (saved, alerts sent)."""
+        return self.state == "ready" and (self.test is None or bool(self.test.get("finished")))
+
+    def _start(self, kind, params, device, version, schedule, queue=None):
         if self.state in ("running", "stopping", "switching"):
             raise ValueError("A test is already running. Stop it first or wait until it ends.")
         if not isinstance(params, dict):
@@ -706,7 +711,7 @@ class Engine(ChecksMixin):
         self.test = {"id": self.results.new_id(), "kind": kind, "params": plan["summary"], "started": time.time(),
                      "duration": plan["duration"], "result": None, "error": None, "phase": "preparing",
                      "device": str(device or "")[:200], "version": str(version or "")[:100], "epoch": 0, "saved": False,
-                     "request": request, "schedule": schedule}
+                     "request": request, "schedule": schedule, "queue": queue}
         self.test["title"] = title_of(kind, plan["summary"])
         if kind == "suite":
             self.test["suite"] = {"current": None, "steps": [
@@ -773,7 +778,7 @@ class Engine(ChecksMixin):
             p = t["params"]
             used = sorted(q for k in (p.get("pairs") or [0]) for q in (2 * k, 2 * k + 1))
             hw = self.hardware.get("ports", [])
-            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "request", "schedule",
+            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "request", "schedule", "queue",
                                          "result", "error",
                                          "stopped_by_user", "duration")}
             rec.update(notes="", ended=time.time(), host=self.hostname, mode=self.mode,
@@ -857,7 +862,7 @@ class Engine(ChecksMixin):
         return {
             "dirs": dirs, "pairs": pairs, "mix": mix, "streams": streams, "duration": duration, "flows": flows,
             "latency": latency, "pkt": opts,
-            "summary": dict({"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size"),
+            "summary": dict({"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size", 64),
                              "rate_value": value, "mix": [[s, w] for s, w in mix], "avg_size": round(avg_l2, 1),
                              "rate_unit": unit, "duration": duration, "flows": flows, "latency": latency},
                             **self._pkt_summary(opts, dirs)),
@@ -1661,8 +1666,18 @@ class Engine(ChecksMixin):
             ok = self.client is not None and self.mode is not None
             self._set("ready" if ok else "error", "Ready" if ok else "Traffic engine problem: %s" % e)
         finally:
-            self._save_result(t)
-            self._end_alert(t)
+            self._finish(t)
+
+    def _finish(self, t):
+        """After every test: save it, send its alert, tell the queue, then mark it finished."""
+        self._save_result(t)
+        self._end_alert(t)
+        if self.on_finished:
+            try:
+                self.on_finished(t)
+            except Exception:
+                traceback.print_exc()
+        t["finished"] = True
 
     # ------------------------------------------------------------------ test suites
     def _plan_suite(self, prm):
@@ -2499,7 +2514,7 @@ class Engine(ChecksMixin):
     def _end_alert(self, t):
         a = self.alerter
         try:
-            if not a.active():
+            if not a.active() or t.get("queue"):        # queued tests: one message when the queue is done
                 return
             ran = time.time() - t["started"]
             worse = (t.get("regression") or {}).get("worse") or []
