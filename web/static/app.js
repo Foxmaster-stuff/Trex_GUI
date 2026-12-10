@@ -1288,7 +1288,7 @@ function renderResults() {
       <td class="when">${when(r.started)}<small>${secs(Math.round((r.ended || r.started) - r.started))}</small></td>
       <td>${r.device ? esc(r.device) : '<span class="muted">–</span>'}${r.version ? ` <span class="muted">${esc(r.version)}</span>` : ''}${r.notes ? `<small>${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? '…' : ''}</small>` : ''}</td>
       <td><b>${KIND_NAME[r.kind] || esc(r.kind)}</b><small>${esc((r.title || '').replace(/^[^:]*: /, ''))}</small></td>
-      <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span>${r.vs_prev && r.vs_prev.worse ? ` <a class="badge worse" href="/report?ids=${encodeURIComponent(r.vs_prev.id)},${encodeURIComponent(r.id)}" target="_blank" title="Compare with the previous same test of this device">▼ worse than last time</a>` : r.vs_prev && r.vs_prev.better ? ` <span class="badge better">▲ better than last time</span>` : ''}<small>${esc(r.headline || '')}</small></td>
+      <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span>${r.vs_prev && r.vs_prev.worse ? ` <a class="badge worse" href="/report?ids=${encodeURIComponent(r.vs_prev.id)},${encodeURIComponent(r.id)}" target="_blank" title="Compare with the previous same test of this device">▼ worse than last time</a>` : r.vs_prev && r.vs_prev.better ? ` <span class="badge better">▲ better than last time</span>` : ''}${r.targets ? (r.targets.missed ? ` <span class="badge worse" title="Targets set for this device">✖ misses ${r.targets.missed} target${r.targets.missed > 1 ? 's' : ''}</span>` : ` <span class="badge better" title="Targets set for this device">✔ meets targets</span>`) : ''}<small>${esc(r.headline || '')}</small></td>
       <td class="act"><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Report</a><button class="linkbtn del" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('')}
     </tbody></table>`;
 }
@@ -1305,6 +1305,7 @@ $('#resList').addEventListener('click', async (e) => {
   if (!confirm(`Delete this result?\n\n${r ? r.title : id}\n\nThis cannot be undone.`)) return;
   try { await api(`/api/results/${encodeURIComponent(id)}/delete`, {}); resPicked.delete(id); loadResults(); } catch (x) { alert(x.message); }
 });
+$('#btnVersions').onclick = () => window.open('/versions', '_blank');
 $('#btnCompare').onclick = () => { const ids = [...resPicked]; if (ids.length === 2) window.open(`/report?ids=${ids.map(encodeURIComponent).join(',')}`, '_blank'); };
 
 // ------------------------------------------------------------------ polling

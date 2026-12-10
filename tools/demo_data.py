@@ -4,6 +4,7 @@ import sys, time, math, random
 sys.path.insert(0, "/opt/trex-web")
 from results import ResultStore, summarize, title_of, downsample, percentiles
 from soak import SoakWatcher
+from targets import TargetStore
 
 NOTE = "Sample data, not a real measurement. Delete with: sudo python3 /opt/trex-web/demo_data.py remove"
 LINE = 25.0
@@ -347,7 +348,26 @@ def add():
     # lab router: one failing quick check
     suite_quick(day(10, 13, 0), lab, "", imix_loss=0.012)
     stl(day(10, 13, 30), "imix", 30, "both", 30, 1.0, 31.0, lab, "")
+    add_targets()
     print("added; %d results in total now" % len(st.index))
+
+
+def add_targets():
+    ts = TargetStore("/opt/trex-web/data")
+    def title(dev, kind, start):
+        return next(e["title"] for e in st.index if e["device"] == dev and e["kind"] == kind and e["title"].startswith(start))
+    fw, sw = "DEMO FW-01", "DEMO SW-CORE-1"
+    for dev, kind, start, label, op, value, unit in (
+            (fw, "stl", "Traffic blast: 64 B", "Packets lost", "max", 0.001, "%"),
+            (fw, "stl", "Traffic blast: 64 B", "Throughput received", "min", 9.0, "Gbit/s"),
+            (fw, "stl", "Traffic blast: IMIX", "Throughput received", "min", 35, "Gbit/s"),
+            (fw, "cpsmax", "Connection limit", "Most new connections per second", "min", 45000, "conn/s"),
+            (fw, "concmax", "Connection limit", "Most open connections at once", "min", 700000, "connections"),
+            (fw, None, None, "Average delay", "max", 20, "µs"),
+            (sw, "stl", "Traffic blast: 1518 B", "Throughput received", "min", 49, "Gbit/s"),
+            (sw, None, None, "Packets lost", "max", 0, "%")):
+        ts.save({"device": dev, "label": label, "op": op, "value": value, "unit": unit, "this_test": bool(kind),
+                 "kind": kind or "", "title": title(dev, kind, start) if kind else ""})
 
 
 def remove():
@@ -360,8 +380,12 @@ def remove():
         if (rec.get("notes") or "").startswith("Sample data") or str(rec.get("device") or "").startswith("DEMO "):
             st.delete(e["id"])
             ids.append(e["id"])
-    print("removed %d sample results" % len(ids))
+    ts = TargetStore("/opt/trex-web/data")
+    gone = [t["id"] for t in ts.list() if t["device"].startswith("DEMO ")]
+    for t in gone:
+        ts.delete(t)
+    print("removed %d sample results and %d sample targets" % (len(ids), len(gone)))
 
 
 if __name__ == "__main__":
-    {"add": add, "remove": remove}[sys.argv[1] if len(sys.argv) > 1 else "add"]()
+    {"add": add, "remove": remove, "targets": add_targets}[sys.argv[1] if len(sys.argv) > 1 else "add"]()

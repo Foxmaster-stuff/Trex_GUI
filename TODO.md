@@ -24,6 +24,8 @@ These need checking once cables or a device under test are connected.
 
 - [ ] **Schedules:** let a nightly schedule run against a real device for a few days. Check the runs, skips while another test is running, and alerts.
 
+- [ ] **Targets and version comparison:** set targets for a real device from its spec sheet, upgrade its firmware, rerun the same tests and check the Compare versions page. (Device-wide targets don't apply to suite steps, whose numbers are named after the step.)
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [ ] **Slack and Teams:** check that the messages look right.

@@ -150,10 +150,13 @@ class Handler(BaseHTTPRequestHandler):
         rec = self.engine.get_result(rid)
         sm = rec.get("summary") or {}
         prev = rec.get("previous") or {}
+        tg = rec.get("targets") or []
+        missed = [c for c in tg if not c["ok"]]
         return dict(out, state="done", kind=rec["kind"], title=rec.get("title"), device=rec.get("device"),
                     version=rec.get("version"), status=sm.get("status"), headline=sm.get("headline"),
-                    ok=sm.get("status") not in ("fail", "error"), metrics=sm.get("metrics", []),
-                    worse_than_last_time=[c for c in prev.get("worse", [])], error=rec.get("error"))
+                    ok=sm.get("status") not in ("fail", "error") and not missed, metrics=sm.get("metrics", []),
+                    worse_than_last_time=[c for c in prev.get("worse", [])],
+                    targets=tg, meets_targets=(not missed) if tg else None, error=rec.get("error"))
 
     def _send(self, code, body, ctype="application/json", headers=None):
         if isinstance(body, (dict, list)):
@@ -213,6 +216,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("dashboard.html" if self._authed() else "login.html")
         if p == "/report":
             return self._static("report.html" if self._authed() else "login.html")
+        if p == "/versions":
+            return self._static("versions.html" if self._authed() else "login.html")
+        if p in ("/api/targets", "/api/versions"):
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            q = parse_qs(url.query)
+            one = lambda k: q[k][0] if k in q else None
+            try:
+                if p == "/api/targets":
+                    return self._send(200, {"targets": self.engine.target_list(one("device"))})
+                return self._send(200, self.engine.versions(one("device"), one("a") or "", one("b") or ""))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
         if p == "/api/results" or p.startswith("/api/results/"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -311,6 +327,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, e)
             if p == "/api/run":
                 return self._send(200, self._run_api(body))
+            if p == "/api/targets":
+                return self._send(200, self.engine.target_save(body))
+            if p.startswith("/api/targets/") and p.endswith("/delete"):
+                self.engine.target_delete(p[len("/api/targets/"):-len("/delete")])
+                return self._send(200, {"ok": True})
             if p == "/api/schedules":
                 return self._send(200, self.sched.save(body))
             if p.startswith("/api/schedules/"):

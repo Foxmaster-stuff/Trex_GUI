@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -296,10 +296,68 @@ function portsSection(rec) {
       <td>${esc(c.ip)}${c.mode === 'L3' ? ` via ${esc(c.gw)}` : c.dst_mac ? ` → ${esc(c.dst_mac)}` : ''}</td></tr>`; }).join('')}</tbody></table>`;
 }
 
-function metricsTable(m) {
+function metricsTable(m, rec) {
   if (!m || !m.length) return '';
-  return `<table><thead><tr><th>Key number</th><th class="n">Value</th></tr></thead><tbody>
-    ${m.map(([l, v, u]) => `<tr><td>${esc(l)}</td><td class="n">${esc(num(v, 4))} ${esc(u)}</td></tr>`).join('')}</tbody></table>`;
+  const can = rec && rec.device;
+  return `<table class="keys"><thead><tr><th>Key number</th><th class="n">Value</th>${rec ? '<th class="noprint"></th>' : ''}</tr></thead><tbody>
+    ${m.map(([l, v, u, better], i) => `<tr><td>${esc(l)}</td><td class="n">${esc(num(v, 4))} ${esc(u)}</td>${rec ? `<td class="noprint r">${
+      typeof v === 'number' && ['higher', 'lower'].includes(better)
+        ? (can ? `<a href="#" class="settgt" data-i="${i}">Set target</a>` : '<span class="note" title="Give the device a name at the top first">Set target</span>') : ''}</td>` : ''}</tr>
+      <tr class="tgtform" id="tf${i}" hidden><td colspan="3"></td></tr>`).join('')}</tbody></table>`;
+}
+const tgtVal = (c) => `${num(c.value, 4)}${c.unit === '%' ? ' %' : c.unit ? ' ' + c.unit : ''}`;
+function targetsSection(rec) {
+  if (!rec.device) return '';
+  const tg = rec.targets || [];
+  if (!tg.length) return `<p class="note noprint">No targets for ${esc(rec.device)} cover this test yet. Use <b>Set target</b> next to a key number below, for example "throughput at least 10 Gbit/s", and every later result is checked against it.</p>`;
+  const miss = tg.filter((c) => !c.ok);
+  const head = miss.length ? `<div class="regress worse"><b>✖ Misses ${miss.length} of ${tg.length} target${tg.length > 1 ? 's' : ''}</b> set for ${esc(rec.device)}.</div>`
+    : `<div class="regress better"><b>✔ Meets ${tg.length > 1 ? `all ${tg.length} targets` : 'the target'}</b> set for ${esc(rec.device)}.</div>`;
+  return `<h2>Targets for this device</h2>${head}
+    <table><thead><tr><th>Key number</th><th class="n">Target</th><th class="n">This test</th><th>Result</th><th class="noprint"></th></tr></thead><tbody>
+    ${tg.map((c) => `<tr class="${c.ok ? '' : 'worse'}"><td>${esc(c.label)}${c.this_test ? '' : ' <span class="note">(every test)</span>'}</td>
+      <td class="n">${c.op === 'min' ? 'at least' : 'at most'} ${esc(tgtVal(c))}</td>
+      <td class="n">${esc(num(c.actual, 4))}${c.unit === '%' ? ' %' : c.unit ? ' ' + esc(c.unit) : ''}</td>
+      <td>${c.ok ? '<b class="btxt">✔ met</b>' : `<b class="wtxt">✖ missed</b>${c.gap_pct != null && c.unit !== '%' && Math.abs(c.gap_pct) < 1000 ? ` <span class="note">by ${num(Math.abs(c.gap_pct), 1)} %</span>` : ''}`}</td>
+      <td class="noprint r"><a href="#" class="deltgt" data-id="${esc(c.id)}">Remove</a></td></tr>`).join('')}</tbody></table>`;
+}
+async function post(path, body) {
+  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Server error');
+  return j;
+}
+function wireTargets(rec) {
+  const m = (rec.summary || {}).metrics || [];
+  document.querySelectorAll('.settgt').forEach((a) => a.onclick = (ev) => {
+    ev.preventDefault();
+    const i = +a.dataset.i, [label, v, unit, better] = m[i], row = $('#tf' + i);
+    const have = (rec.targets || []).find((c) => c.label === label);
+    row.hidden = false;
+    row.firstElementChild.innerHTML = `<div class="tform">
+      <b>${esc(label)}</b> should be
+      <select class="op"><option value="min">at least</option><option value="max">at most</option></select>
+      <input class="val" type="number" step="any" value="${esc(have ? have.value : +(+v).toPrecision(4))}"> ${esc(unit)}
+      <span class="scope">for <label><input type="radio" name="sc${i}" value="1" checked> this test only</label>
+      <label><input type="radio" name="sc${i}" value="0"> every test of ${esc(rec.device)} that has this number</label></span>
+      <button class="primary sv">Save target</button> <a href="#" class="cx">Cancel</a> <span class="err2"></span></div>`;
+    $('.op', row).value = have ? have.op : (better === 'higher' ? 'min' : 'max');
+    if (have && !have.this_test) $(`input[value="0"]`, row).checked = true;
+    $('.cx', row).onclick = (e) => { e.preventDefault(); row.hidden = true; };
+    $('.sv', row).onclick = async () => {
+      try {
+        await post('/api/targets', {device: rec.device, label, unit, op: $('.op', row).value, value: $('.val', row).value,
+          this_test: $(`input[name="sc${i}"]:checked`, row).value === '1', kind: rec.kind, title: rec.title});
+        await showOne(rec.id);
+      } catch (x) { $('.err2', row).textContent = x.message; }
+    };
+  });
+  document.querySelectorAll('.deltgt').forEach((a) => a.onclick = async (ev) => {
+    ev.preventDefault();
+    if (!confirm('Remove this target? It no longer applies to any test of this device.')) return;
+    await post(`/api/targets/${encodeURIComponent(a.dataset.id)}/delete`);
+    await showOne(rec.id);
+  });
 }
 
 // ------------------------------------------------------------------ one result
@@ -321,6 +379,7 @@ async function showOne(id) {
     `<div class="dev">Device tested: <input id="dev" value="${esc(rec.device || '')}" placeholder="(click to add the device name)" maxlength="200"></div>
      <div class="dev ver">Version: <input id="ver" value="${esc(rec.version || '')}" placeholder="(click to add firmware or software version)" maxlength="100"></div>`);
   o += verdictBox(rec.summary || {status: 'info'});
+  o += targetsSection(rec);
   o += previousSection(rec);
   o += `<h2>What was tested</h2><p>${esc(rec.title || '')}</p>${settings(rec.kind, p)}`;
   if (rec.stopped_by_user) o += '<p class="note">The test was stopped by hand before it finished.</p>';
@@ -337,12 +396,13 @@ async function showOne(id) {
   } else {
     o += `<h2>Results</h2>${rec.kind === 'soak' && !rec.error ? soakSection(p, r, rec.soak || {}, rec.started) : resultSection(rec.kind, p, r, rec.samples, rec.error)}`;
   }
-  o += `<h2>Key numbers</h2>${metricsTable((rec.summary || {}).metrics) || '<p class="note">None.</p>'}`;
+  o += `<h2>Key numbers</h2>${metricsTable((rec.summary || {}).metrics, rec) || '<p class="note">None.</p>'}`;
   o += `<h2>Notes <span class="savestate noprint" id="saveState"></span></h2>
     <textarea id="notes" placeholder="Add notes for this test: device configuration, cabling, what changed since the last test…">${esc(rec.notes || '')}</textarea>
     <div class="notesprint" id="notesPrint">${esc(rec.notes || '–')}</div>`;
   o += `<footer><span>TRex Traffic Tester on ${esc(rec.host || '')}</span><span>${esc(rec.id)}</span></footer>`;
   $('#page').innerHTML = o;
+  wireTargets(rec);
   let timer = null;
   const save = () => {
     clearTimeout(timer); $('#saveState').textContent = 'Saving…';
@@ -372,7 +432,7 @@ function previousSection(rec) {
     : pv.better.length ? `<div class="regress better"><b>▲ Better than the previous same test of this device</b> in ${pv.better.length} key number${pv.better.length > 1 ? 's' : ''}, and nowhere worse.</div>`
     : '<div class="regress same"><b>= Same as the previous same test of this device</b> (no key number changed by more than 10 %).</div>';
   return `<h2>Compared with the previous test</h2>${head}
-    <p>Previous run: ${esc(when(pv.started))}${vtxt} · <a href="/report?id=${encodeURIComponent(pv.id)}">its report</a> · <a href="/report?ids=${encodeURIComponent(pv.id)},${encodeURIComponent(rec.id)}">side by side</a></p>
+    <p>Previous run: ${esc(when(pv.started))}${vtxt} · <a href="/report?id=${encodeURIComponent(pv.id)}">its report</a> · <a href="/report?ids=${encodeURIComponent(pv.id)},${encodeURIComponent(rec.id)}">side by side</a>${(pv.version || rec.version) && pv.version !== rec.version ? ` · <a href="/versions?device=${encodeURIComponent(rec.device)}&a=${encodeURIComponent(pv.version || '')}&b=${encodeURIComponent(rec.version || '')}">all tests of these two versions</a>` : ''}</p>
     <table><thead><tr><th>Key number</th><th class="n">Previous</th><th class="n">This test</th><th class="n">Change</th><th></th></tr></thead><tbody>
     ${pv.changes.map((c) => `<tr class="${c.verdict}"><td>${esc(c.label)}</td><td class="n">${f(c.old)}${u(c)}</td><td class="n">${f(c.new)}${u(c)}</td>
       <td class="n">${c.pct != null ? `${c.pct > 0 ? '+' : ''}${num(c.pct, 1)} %` : '–'}</td><td>${word[c.verdict]}</td></tr>`).join('')}</tbody></table>

@@ -32,6 +32,7 @@ from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXS
                           Ether, IP, UDP)
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
 from alerts import Alerter, Throttle  # noqa: E402
+from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
@@ -275,6 +276,7 @@ class Engine:
         self.test = None                     # dict describing current / last test
         self._step_samples = {}
         self.results = ResultStore(data_dir)
+        self.targets = TargetStore(data_dir)
         self.alerter = Alerter(data_dir, self.hostname)
         self._soak = None
         self.samples = []
@@ -663,15 +665,37 @@ class Engine:
 
     # ------------------------------------------------------------------ saved results
     def list_results(self):
-        return self.results.list()
+        out = self.results.list()
+        for e in out:
+            sm = summary_of(self.targets.check(e))
+            if sm:
+                e["targets"] = sm
+        return out
 
     def get_result(self, rid):
         rec = self.results.get(rid)
         try:
             rec["previous"] = self.results.previous(rec)
+            rec["targets"] = self.targets.check(rec)
         except Exception:
             traceback.print_exc()
         return rec
+
+    # ------------------------------------------------------------------ device targets and versions
+    def target_list(self, device=None):
+        return self.targets.list(device)
+
+    def target_save(self, body):
+        return self.targets.save(body)
+
+    def target_delete(self, tid):
+        self.targets.delete(tid)
+
+    def versions(self, device=None, a=None, b=None):
+        idx = list(self.results.index)
+        if device is None:
+            return {"devices": devices_and_versions(idx)}
+        return compare_versions(idx, device, a, b, self.targets)
 
     def update_result(self, rid, device=None, notes=None, version=None):
         return self.results.update(rid, device, notes, version)
@@ -710,6 +734,10 @@ class Engine:
                 prev = None
             if prev and (prev["worse"] or prev["better"]):
                 t["regression"] = {k: prev[k] for k in ("id", "started", "version", "worse", "better")}
+            try:
+                t["targets_missed"] = [c for c in self.targets.check(rec) if not c["ok"]]
+            except Exception:
+                traceback.print_exc()
             t["saved"] = True
             t["summary"] = {k: rec["summary"][k] for k in ("status", "headline")}
         except Exception:
@@ -1685,14 +1713,15 @@ class Engine:
             ran = time.time() - t["started"]
             worse = (t.get("regression") or {}).get("worse") or []
             want_end = a.cfg["on_end"] and (t["kind"] == "soak" or ran >= a.cfg["end_min_minutes"] * 60)
-            want_worse = worse and a.cfg.get("on_worse", True)
+            missed = t.get("targets_missed") or []
+            want_worse = (worse or missed) and a.cfg.get("on_worse", True)
             sch = t.get("schedule")
             if sch:                                      # scheduled tests: the schedule decides
                 st0 = (t.get("summary") or {}).get("status") or ("error" if t.get("error") else "info")
                 if sch.get("alert") == "never":
                     return
                 want_end = sch.get("alert") == "always" or st0 in ("fail", "error")
-                want_worse = bool(worse)
+                want_worse = bool(worse or missed)
             if not (want_end or want_worse):
                 return
             sm = t.get("summary") or {"status": "error" if t.get("error") else "info", "headline": t.get("error") or ""}
@@ -1709,7 +1738,12 @@ class Engine:
                     ", version %s → %s" % (rg["version"] or "?", t.get("version") or "?") if (rg["version"] or t.get("version")) and rg["version"] != t.get("version") else "")]
                 lines += ["  " + change_text(c) for c in worse]
                 word = "Worse than last time" if sm["status"] in ("pass", "info", "warn") else word
-            a.send("%s: %s" % (word, t.get("title", "test")), "\n".join(lines), "warn" if worse and sm["status"] == "pass" else sm["status"], t.get("id"))
+            if missed:
+                lines += ["", "Missed %d target%s of this device:" % (len(missed), "" if len(missed) == 1 else "s")]
+                lines += ["  " + check_text(c) for c in missed]
+                word = "Missed targets" if sm["status"] in ("pass", "info", "warn") and not worse else word
+            a.send("%s: %s" % (word, t.get("title", "test")), "\n".join(lines),
+                   "warn" if (worse or missed) and sm["status"] in ("pass", "info") else sm["status"], t.get("id"))
         except Exception:
             traceback.print_exc()
 

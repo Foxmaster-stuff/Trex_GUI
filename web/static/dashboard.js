@@ -43,7 +43,7 @@ function axes(c, w, h, L, T, B, ymax, ylabel) {
 }
 
 // ------------------------------------------------------------------ live part
-let S = null, samples = [], since = 0, key = null, results = [], lastSaved = null;
+let S = null, samples = [], since = 0, key = null, results = [], lastSaved = null, targets = [];
 const curKind = (T) => !T ? null : T.kind === 'suite' ? (T.suite && T.suite.current != null ? T.suite.steps[T.suite.current].kind : null) : T.kind;
 
 async function poll() {
@@ -99,7 +99,7 @@ function renderLive() {
     sc.className = 'card status idle';
     sc.innerHTML = `<div class="kind">Now</div>${head}` + (r ? `<div class="last"><div class="kind" style="color:var(--muted)">Last test · ${ago(r.ended || r.started)}</div>
       <div style="font-size:16px;font-weight:600;margin:3px 0">${esc(r.title)}</div>
-      <div><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''} ${esc(r.headline)}</div>
+      <div><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''}${r.targets ? (r.targets.missed ? ` <span class="badge fail" title="Targets set for this device">✖ misses ${r.targets.missed} target${r.targets.missed > 1 ? 's' : ''}</span>` : ` <span class="badge pass" title="Targets set for this device">✔ meets targets</span>`) : ''} ${esc(r.headline)}</div>
       <div class="muted" style="margin-top:4px">${r.device ? esc(r.device) + ' · ' : ''}<a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Open report</a></div></div>` : '<div class="muted">No saved results yet.</div>');
   }
 
@@ -173,7 +173,7 @@ const fDev = $('#fDev'), fPeriod = $('#fPeriod'), fAdd = $('#fAdd');
 let picked = [];
 const devName = (r) => r.device || '(no name)';
 async function loadResults() {
-  try { results = await get('/api/results'); } catch (x) { return; }
+  try { results = await get('/api/results'); targets = (await get('/api/targets')).targets; } catch (x) { return; }
   const devs = [...new Set(results.map(devName))].sort();
   const cur = fDev.value || localStorage.getItem('dashDev') || '';
   fDev.innerHTML = `<option value="">All devices</option>` + devs.map((d) => `<option ${d === cur ? 'selected' : ''}>${esc(d)}</option>`).join('');
@@ -210,7 +210,7 @@ function renderTrends() {
   $('#recent').innerHTML = `<thead><tr><th>When</th><th>Device</th><th>Test</th><th>Result</th></tr></thead><tbody>
     ${rs.slice(0, 10).map((r) => `<tr><td class="muted">${dateStr(r.started)}</td><td>${esc(r.device || '–')}</td>
       <td><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">${esc(r.title)}</a></td>
-      <td><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''} <span class="muted">${esc(r.headline)}</span></td></tr>`).join('')
+      <td><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''}${r.targets ? (r.targets.missed ? ` <span class="badge fail" title="Targets set for this device">✖ misses ${r.targets.missed} target${r.targets.missed > 1 ? 's' : ''}</span>` : ` <span class="badge pass" title="Targets set for this device">✔ meets targets</span>`) : ''} <span class="muted">${esc(r.headline)}</span></td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">No results in this period.</td></tr>'}</tbody>`;
 }
 fAdd.onchange = () => { if (!fAdd.value) return; picked.push(fAdd.value); localStorage.setItem('dashCharts:' + fDev.value, JSON.stringify(picked)); renderTrends(); };
@@ -228,13 +228,28 @@ function drawTrend(canvas, label, rs) {
   const oneDev = new Set(devs.map((d) => d.split('\u0001')[0])).size === 1;
   const oneTest = new Set(devs.map((d) => d.split('\u0001')[1])).size === 1;
   const name = (d) => { const [dv, ti] = d.split('\u0001'); return oneTest ? dv : oneDev ? ti : dv + ' · ' + ti; };
-  const ymax = niceMax(Math.max(...pts.map((p) => p.v), 0) || 1);
+  const norm = (x) => String(x || '').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+  const tgtOf = (d) => {
+    const r = pts.find((p) => p.dev === d).r, ts = targets.filter((t) => t.label === label && norm(t.device) === norm(r.device));
+    return ts.find((t) => t.kind === r.kind && t.title === r.title) || ts.find((t) => !t.kind);
+  };
+  const tl = [...new Set(pts.map((p) => p.dev))].map((d) => [d, tgtOf(d)]).filter((x) => x[1]);
+  const ymax = niceMax(Math.max(...pts.map((p) => p.v), ...tl.map((x) => x[1].value * 1.05), 0) || 1);
   axes(c, w, h, L, T, B, ymax, '');
   let t0 = Math.min(...pts.map((p) => p.t)), t1 = Math.max(...pts.map((p) => p.t));
   if (t1 - t0 < 3600) { t0 -= 1800; t1 += 1800; }
   const X = (t) => L + 8 + (w - L - 24) * (t - t0) / (t1 - t0), Y = (v) => T + (h - T - B) * (1 - v / ymax);
   c.textAlign = 'center'; c.fillStyle = '#8d97ab';
   for (let i = 0; i <= 3; i++) { const t = t0 + (t1 - t0) * i / 3; c.fillText(dateStr(t), Math.min(w - 40, Math.max(L + 30, X(t))), h - 6); }
+  const drawn = new Set();
+  tl.forEach(([d, t]) => {
+    if (drawn.has(t.id)) return; drawn.add(t.id);
+    const col = PALETTE[devs.indexOf(d) % PALETTE.length], y = Y(t.value);
+    c.save(); c.strokeStyle = col; c.globalAlpha = 0.75; c.lineWidth = 1.2; c.setLineDash([2, 4]);
+    c.beginPath(); c.moveTo(L + 4, y); c.lineTo(w - 8, y); c.stroke(); c.restore();
+    c.fillStyle = col; c.font = '10.5px system-ui'; c.textAlign = 'right';
+    c.fillText(`target ${t.op === 'min' ? '≥' : '≤'} ${fmt(t.value, 4)}`, w - 10, y - 4);
+  });
   devs.forEach((d, di) => {
     const col = PALETTE[di % PALETTE.length], dp = pts.filter((p) => p.dev === d);
     c.strokeStyle = col; c.lineWidth = 1.8; c.setLineDash(di >= PALETTE.length ? [5, 4] : []); c.beginPath(); dp.forEach((p, i) => (i ? c.lineTo(X(p.t), Y(p.v)) : c.moveTo(X(p.t), Y(p.v)))); c.stroke(); c.setLineDash([]);
