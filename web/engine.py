@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interac
 from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont,  # noqa: E402
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
                           Ether, IP, UDP)
-from results import ResultStore, summarize, title_of, downsample  # noqa: E402
+from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
 from alerts import Alerter, Throttle  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
@@ -620,7 +620,7 @@ class Engine:
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
 
-    def start(self, kind, params, device=""):
+    def start(self, kind, params, device="", version=""):
         if self.state in ("running", "stopping", "switching"):
             raise ValueError("A test is already running. Stop it first or wait until it ends.")
         plan = self._plan(kind, params)
@@ -628,7 +628,7 @@ class Engine:
         self._new_samples(None)
         self.test = {"id": self.results.new_id(), "kind": kind, "params": plan["summary"], "started": time.time(),
                      "duration": plan["duration"], "result": None, "error": None, "phase": "preparing",
-                     "device": str(device or "")[:200], "epoch": 0, "saved": False}
+                     "device": str(device or "")[:200], "version": str(version or "")[:100], "epoch": 0, "saved": False}
         self.test["title"] = title_of(kind, plan["summary"])
         if kind == "suite":
             self.test["suite"] = {"current": None, "steps": [
@@ -652,10 +652,15 @@ class Engine:
         return self.results.list()
 
     def get_result(self, rid):
-        return self.results.get(rid)
+        rec = self.results.get(rid)
+        try:
+            rec["previous"] = self.results.previous(rec)
+        except Exception:
+            traceback.print_exc()
+        return rec
 
-    def update_result(self, rid, device=None, notes=None):
-        return self.results.update(rid, device, notes)
+    def update_result(self, rid, device=None, notes=None, version=None):
+        return self.results.update(rid, device, notes, version)
 
     def delete_result(self, rid):
         if self.test and self.test.get("id") == rid and self.state == "running":
@@ -667,7 +672,7 @@ class Engine:
             p = t["params"]
             used = sorted(q for k in (p.get("pairs") or [0]) for q in (2 * k, 2 * k + 1))
             hw = self.hardware.get("ports", [])
-            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "started", "params", "result", "error",
+            rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "result", "error",
                                          "stopped_by_user", "duration")}
             rec.update(notes="", ended=time.time(), host=self.hostname, mode=self.mode,
                        ports=[{"port": q, "cfg": self.port_cfg[q], "speed": self.port_info[q].get("speed"),
@@ -683,6 +688,13 @@ class Engine:
                                    "limits": t["soak"]["limits"]}
                 rec["summary"] = summarize(t["kind"], p, t.get("result"), t.get("error"), t.get("stopped_by_user"))
             self.results.save(rec)
+            try:
+                prev = self.results.previous(rec)
+            except Exception:
+                traceback.print_exc()
+                prev = None
+            if prev and (prev["worse"] or prev["better"]):
+                t["regression"] = {k: prev[k] for k in ("id", "started", "version", "worse", "better")}
             t["saved"] = True
             t["summary"] = {k: rec["summary"][k] for k in ("status", "headline")}
         except Exception:
@@ -1097,8 +1109,12 @@ class Engine:
                 li = l.get("latency", {})
                 ec = l.get("err_cntrs", {})
                 if li:
+                    hist = li.get("histogram") or {}
+                    pc = percentiles(hist, li.get("total_min"), li.get("total_max"))
                     d["latency"] = {"min": li.get("total_min"), "avg": li.get("average"),
                                     "max": li.get("total_max"), "jitter": li.get("jitter"),
+                                    "p50": pc.get("50"), "p90": pc.get("90"), "p99": pc.get("99"), "p999": pc.get("99.9"),
+                                    "hist": sorted([int(k), int(v)] for k, v in hist.items() if int(v) > 0),
                                     "out_of_order": ec.get("out_of_order", 0), "dup": ec.get("dup", 0)}
             res["directions"].append(d)
         return res
@@ -1140,6 +1156,7 @@ class Engine:
                     "loss_pct": max(d["loss_pct"] for d in res["directions"]),
                     "lat_avg": max(l["avg"] for l in lat) if lat else None,
                     "lat_max": max(l["max"] for l in lat) if lat else None,
+                    "lat_p99": max((l.get("p99") or 0) for l in lat) if lat and any(l.get("p99") for l in lat) else None,
                     "per_dir": [{"from": d["from"], "to": d["to"], "loss_pct": d["loss_pct"],
                                  "gbps": d["avg_rx_bps"]} for d in res["directions"]]}
 
@@ -1648,19 +1665,29 @@ class Engine:
     def _end_alert(self, t):
         a = self.alerter
         try:
-            if not (a.active() and a.cfg["on_end"]):
+            if not a.active():
                 return
             ran = time.time() - t["started"]
-            if t["kind"] != "soak" and ran < a.cfg["end_min_minutes"] * 60:
+            worse = (t.get("regression") or {}).get("worse") or []
+            want_end = a.cfg["on_end"] and (t["kind"] == "soak" or ran >= a.cfg["end_min_minutes"] * 60)
+            want_worse = worse and a.cfg.get("on_worse", True)
+            if not (want_end or want_worse):
                 return
             sm = t.get("summary") or {"status": "error" if t.get("error") else "info", "headline": t.get("error") or ""}
             word = {"pass": "Passed", "fail": "Failed", "error": "Could not finish", "warn": "Finished with remarks",
                     "stopped": "Stopped", "info": "Finished"}.get(sm["status"], "Finished")
-            lines = [t.get("title", ""), "Device: %s" % (t.get("device") or "(no name)"),
+            lines = [t.get("title", ""), "Device: %s%s" % (t.get("device") or "(no name)", (", version %s" % t["version"]) if t.get("version") else ""),
                      "Ran for %s" % self._dur(ran), "", sm.get("headline", "")]
             if t.get("error"):
                 lines.append("Error: %s" % t["error"])
-            a.send("%s: %s" % (word, t.get("title", "test")), "\n".join(lines), sm["status"], t.get("id"))
+            if worse:
+                rg = t["regression"]
+                lines += ["", "Worse than the previous test of this device (%s%s):" % (
+                    time.strftime("%d %b %H:%M", time.localtime(rg["started"])),
+                    ", version %s → %s" % (rg["version"] or "?", t.get("version") or "?") if (rg["version"] or t.get("version")) and rg["version"] != t.get("version") else "")]
+                lines += ["  " + change_text(c) for c in worse]
+                word = "Worse than last time" if sm["status"] in ("pass", "info", "warn") else word
+            a.send("%s: %s" % (word, t.get("title", "test")), "\n".join(lines), "warn" if worse and sm["status"] == "pass" else sm["status"], t.get("id"))
         except Exception:
             traceback.print_exc()
 

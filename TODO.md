@@ -16,6 +16,8 @@ These need checking once cables or a device under test are connected.
 - [ ] **Long test, packets:** pull a cable during a run and check that the link drop and recovery events and alerts appear.
 - [ ] **Long test, connections:** run overnight against a firewall.
 - [ ] **Packets per second:** check that the charts, tiles and reports match the speed that was set. For example, 64-byte packets at 10 % of a 25G line should show about 3.72 million packets/s per sending port.
+- [ ] **Delay percentiles:** check the TRex histogram with real traffic. Confirm that the 99 % and 99.9 % values look right next to the average and the highest delay, and that the spread chart is readable.
+- [ ] **Worse than last time:** run the same test twice on a named device (for example at two speeds, or with a changed device setting) and check the result, the list, the dashboard and the alert.
 
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.

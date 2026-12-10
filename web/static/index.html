@@ -34,8 +34,10 @@
     </div>
     <div class="dutname">
       <label for="devName">What are you testing?</label>
-      <input id="devName" maxlength="200" placeholder="e.g. Firewall FW-01, firmware 7.4.2" autocomplete="off">
-      <span class="muted">Saved with every result, so you can find it later.</span>
+      <input id="devName" maxlength="200" placeholder="e.g. Firewall FW-01" autocomplete="off">
+      <label for="devVersion" class="vlabel">Version</label>
+      <input id="devVersion" maxlength="100" placeholder="e.g. firmware 7.4.2 (optional)" autocomplete="off">
+      <span class="muted">Saved with every result. Each test is compared with the previous same test of this device, and you are told if it got worse.</span>
     </div>
     <div id="links" class="links"></div>
     <details id="hwPanel" class="hw">
@@ -700,6 +702,7 @@
     <fieldset>
       <legend>When to send</legend>
       <label class="check"><input type="checkbox" id="aProblem" checked> Long test: when a problem starts and when it is back to normal</label>
+      <label class="check"><input type="checkbox" id="aWorse" checked> Any test that is worse than the previous same test of the device (for example after a firmware upgrade)</label>
       <label class="check"><input type="checkbox" id="aEnd" checked> When a test ends: always for long tests, and for other tests that ran at least
         <input type="number" id="aMin" value="30" min="0" class="tiny"> minutes</label>
       <label class="sm">Address of this page in links <span class="muted">(optional)</span><input id="aPage" placeholder="http://trex.example.com"></label>

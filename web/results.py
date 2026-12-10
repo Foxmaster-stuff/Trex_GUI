@@ -36,6 +36,94 @@ def _mp(pps):
     return round(pps / 1e6, 4)
 
 
+# ----------------------------------------------------------------------------- delay percentiles
+def _bucket_end(k):
+    """TRex histogram buckets: 0-10 µs, then width 10^(digits-1): 10-20 ... 90-100, 100-200 ... (µs)."""
+    return 10 if k == 0 else k + 10 ** (len(str(int(k))) - 1)
+
+
+def percentiles(hist, lo=None, hi=None, ps=(50, 90, 99, 99.9)):
+    """Estimate delay percentiles (µs) from a TRex histogram {bucket_start: count}, interpolating inside a
+    bucket. The measured min/max narrow the first and last bucket."""
+    items = sorted((int(k), int(v)) for k, v in (hist or {}).items() if int(v) > 0)
+    total = sum(v for _, v in items)
+    if not total:
+        return {}
+    out = {}
+    for p in ps:
+        need = total * p / 100.0
+        acc = 0
+        for i, (k, v) in enumerate(items):
+            if acc + v >= need:
+                a, b = k, _bucket_end(k)
+                if i == 0 and lo:
+                    a = max(a, min(lo, b))
+                if i == len(items) - 1 and hi:
+                    b = max(a, min(b, hi))
+                out[str(p)] = round(a + (b - a) * (need - acc) / float(v), 1)
+                break
+            acc += v
+    return out
+
+
+# ----------------------------------------------------------------------------- compare with the previous test
+def same_device(a, b):
+    return " ".join(str(a or "").lower().split()) == " ".join(str(b or "").lower().split())
+
+
+def match_key(e):
+    """Results with the same key are the same test on the same device (only then a comparison is fair)."""
+    dev = " ".join(str(e.get("device") or "").lower().split())
+    if not dev:
+        return None
+    return (dev, e.get("kind"), e.get("title"), tuple(e.get("pairs") or [0]))
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def compare_metrics(old, new):
+    """[[label, value, unit, better]] x2 -> list of changes with a verdict: worse | better | same."""
+    om = {m[0]: m for m in old or [] if _num(m[1])}
+    out = []
+    for label, nv, unit, better in [m for m in new or [] if _num(m[1])]:
+        if label not in om or better not in ("higher", "lower"):
+            continue
+        ov = om[label][1]
+        diff = nv - ov
+        pct = 100.0 * diff / abs(ov) if ov else None
+        up_is_bad = better == "lower"
+        if unit == "%" and up_is_bad:                   # loss: any new loss, or clearly more
+            big = (ov == 0 and nv > 0) or (ov > 0 and (nv > ov * 1.5 or nv < ov / 1.5) and abs(diff) >= 1e-6)
+            if ov > 0 and nv == 0:
+                big = True
+        elif unit in ("min", "") and up_is_bad:         # counts: problem minutes, link drops
+            big = diff != 0
+        elif unit == "µs":                               # delay: 20 % and at least 2 µs
+            big = ov > 0 and abs(diff) / ov >= 0.2 and abs(diff) >= 2
+        else:                                            # throughput, rates, counts: 10 %
+            big = ov > 0 and abs(diff) / ov >= 0.10
+        if not big:
+            verdict = "same"
+        else:
+            verdict = "worse" if (diff > 0) == up_is_bad else "better"
+        out.append({"label": label, "old": ov, "new": nv, "unit": unit, "pct": pct, "verdict": verdict})
+    return out
+
+
+def change_text(c):
+    unit = (" " + c["unit"]) if c["unit"] not in ("", "%") else c["unit"]
+    pct = (" (%+.0f %%)" % c["pct"]) if c["pct"] is not None and c["unit"] != "%" else ""
+    return "%s: %s%s → %s%s%s" % (c["label"], _short(c["old"]), unit, _short(c["new"]), unit, pct)
+
+
+def _short(v):
+    if isinstance(v, int) or float(v).is_integer():
+        return format(int(v), ",")
+    return ("%.6f" % v).rstrip("0").rstrip(".") if abs(v) < 0.01 else ("%.3f" % v).rstrip("0").rstrip(".")
+
+
 def _dir_text(p):
     d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
     pairs = p.get("pairs") or [0]
@@ -103,6 +191,9 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         m.append(["Packets lost", round(loss, 6), "%", "lower"])
         if lat:
             m.append(["Average delay", round(max(l["avg"] or 0 for l in lat), 1), "µs", "lower"])
+            if any(l.get("p99") is not None for l in lat):
+                m.append(["Delay for 99 % of packets", round(max(l.get("p99") or 0 for l in lat), 1), "µs", "lower"])
+                m.append(["Delay for 99.9 % of packets", round(max(l.get("p999") or 0 for l in lat), 1), "µs", "lower"])
             m.append(["Highest delay", round(max(l["max"] or 0 for l in lat), 1), "µs", "lower"])
             m.append(["Jitter", round(max(l["jitter"] or 0 for l in lat), 1), "µs", "lower"])
         limit = crit.get("max_loss_pct", 0.0)
@@ -287,7 +378,7 @@ class ResultStore:
 
     @staticmethod
     def _entry(rec):
-        e = {k: rec.get(k) for k in ("id", "kind", "title", "device", "notes", "started", "ended", "host")}
+        e = {k: rec.get(k) for k in ("id", "kind", "title", "device", "version", "notes", "started", "ended", "host")}
         e.update(status=rec["summary"]["status"], headline=rec["summary"]["headline"],
                  pairs=(rec.get("params") or {}).get("pairs"),
                  metrics=[m for m in rec["summary"].get("metrics", []) if isinstance(m[1], (int, float))][:80])
@@ -341,7 +432,36 @@ class ResultStore:
             self._write(self.index_file, self.index)
 
     def list(self):
-        return list(reversed(self.index))
+        """Newest first; each entry says if it was worse or better than the previous test of the same device."""
+        last, out = {}, []
+        for e in self.index:                               # oldest first
+            e = dict(e)
+            k = match_key(e)
+            prev = last.get(k) if k else None
+            if prev:
+                ch = compare_metrics(prev["metrics"], e["metrics"])
+                e["vs_prev"] = {"id": prev["id"], "worse": len([c for c in ch if c["verdict"] == "worse"]),
+                                "better": len([c for c in ch if c["verdict"] == "better"])}
+            if k and e.get("status") not in ("error",) and e.get("metrics"):
+                last[k] = e
+            out.append(e)
+        return list(reversed(out))
+
+    def previous(self, rec):
+        """The latest earlier result of the same test on the same device, and what changed."""
+        e = self._entry(rec)
+        k = match_key(e)
+        if not k:
+            return None
+        cands = [x for x in self.index if x["id"] < e["id"] and match_key(x) == k
+                 and x.get("status") not in ("error",) and x.get("metrics")]
+        if not cands:
+            return None
+        p = cands[-1]
+        ch = compare_metrics(p["metrics"], e["metrics"])
+        return {"id": p["id"], "started": p.get("started"), "version": p.get("version") or "", "title": p.get("title"),
+                "status": p.get("status"), "changes": ch,
+                "worse": [c for c in ch if c["verdict"] == "worse"], "better": [c for c in ch if c["verdict"] == "better"]}
 
     def get(self, rid):
         try:
@@ -350,10 +470,12 @@ class ResultStore:
         except FileNotFoundError:
             raise ValueError("This result does not exist (any more)")
 
-    def update(self, rid, device=None, notes=None):
+    def update(self, rid, device=None, notes=None, version=None):
         rec = self.get(rid)
         if device is not None:
             rec["device"] = str(device)[:200]
+        if version is not None:
+            rec["version"] = str(version)[:100]
         if notes is not None:
             rec["notes"] = str(notes)[:5000]
         self.save(rec)

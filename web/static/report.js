@@ -56,6 +56,24 @@ function lineChart(series, unit) {
   }
   return o + '</svg>' + `<div class="legend">${series.map((s) => `<span><i class="${s.dash ? 'd' : ''}" style="border-color:${s.color}"></i>${esc(s.label)}</span>`).join('')}</div>`;
 }
+function histChart(ds) {
+  // TRex buckets: 0-10, 10-20 … 90-100, 100-200 … µs. One group of bars per bucket, one bar per direction.
+  const keys = [...new Set(ds.flatMap((d) => d.latency.hist.map((h) => h[0])))].sort((a, b) => a - b);
+  const end = (k) => k === 0 ? 10 : k + Math.pow(10, String(k).length - 1);
+  const W = 900, H = 240, L = 54, R = 12, T = 10, B = 42, cols = ['#e07b00', '#7b4bd6', '#1f8a46', '#c62828'];
+  const share = ds.map((d) => { const tot = d.latency.hist.reduce((a, h) => a + h[1], 0); return Object.fromEntries(d.latency.hist.map(([k, v]) => [k, 100 * v / tot])); });
+  const ymax = niceMax(Math.max(...share.flatMap((m) => Object.values(m))) * 1.08);
+  const gw = (W - L - R) / keys.length, bw = gw * 0.8 / ds.length, Y = (y) => T + (H - T - B) * (1 - y / ymax);
+  let o = `<h3>How the delay was spread</h3><svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
+  for (let i = 0; i <= 4; i++) { const y = ymax * i / 4; o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 1)}</text>`; }
+  keys.forEach((k, i) => {
+    ds.forEach((d, j) => { const v = share[j][k] || 0; if (v) o += `<rect x="${L + i * gw + gw * 0.1 + j * bw}" y="${Y(v)}" width="${bw}" height="${Y(0) - Y(v)}" fill="${cols[j % 4]}"><title>${num(v, 3)} % of packets: ${k}–${end(k)} µs</title></rect>`; });
+    if (keys.length <= 24 || i % 2 === 0) o += `<text x="${L + i * gw + gw / 2}" y="${H - 24}" font-size="10.5" text-anchor="middle" fill="#5b6475">${k}–${end(k)}</text>`;
+  });
+  o += `<text x="${L + (W - L - R) / 2}" y="${H - 6}" font-size="11" text-anchor="middle" fill="#5b6475">delay, µs</text>`;
+  o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">% of packets</text>`;
+  return o + `</svg><div class="legend">${ds.map((d, j) => `<span><i style="border-color:${cols[j % 4]}"></i>Port ${d.from} → ${d.to}</span>`).join('')}</div>`;
+}
 function barChart(rows) {
   const W = 900, H = 240, L = 54, R = 12, T = 10, B = 30;
   if (!rows.length) return '';
@@ -124,14 +142,16 @@ function settings(kind, p) {
 
 function stlSection(p, r, samples) {
   const ds = r.directions || [];
+  const hasPct = ds.some((d) => d.latency && d.latency.p99 != null);
   const hasLat = ds.some((d) => d.latency), hasPps = ds.some((d) => d.avg_tx_pps != null);
   const tot = ds.reduce((a, d) => ({sent: a.sent + d.sent, received: a.received + d.received, lost: a.lost + d.lost, tx: a.tx + d.avg_tx_bps, rx: a.rx + d.avg_rx_bps}), {sent: 0, received: 0, lost: 0, tx: 0, rx: 0});
   let o = `<table><thead><tr><th>Direction</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Lost</th><th class="n">Gbit/s sent / received</th>${hasPps ? '<th class="n">Packets/s sent / received</th>' : ''}
-    ${hasLat ? '<th class="n">Delay min / avg / max</th><th class="n">Jitter</th>' : ''}</tr></thead><tbody>
+    ${hasLat ? `<th class="n">Delay min / avg / max</th>${hasPct ? '<th class="n">99 % / 99.9 % of packets within</th>' : ''}<th class="n">Jitter</th>` : ''}</tr></thead><tbody>
     ${ds.map((d) => `<tr><td>Port ${d.from} → ${d.to}</td><td class="n">${int(d.sent)}</td><td class="n">${int(d.received)}</td><td class="n">${int(d.lost)} (${pct(d.loss_pct)})</td>
-      <td class="n">${g(d.avg_tx_bps)} / ${g(d.avg_rx_bps)}</td>${hasPps ? `<td class="n">${pps(d.avg_tx_pps)} / ${pps(d.avg_rx_pps)}</td>` : ''}${hasLat ? `<td class="n">${d.latency ? `${us(d.latency.min)} / ${us(d.latency.avg)} / ${us(d.latency.max)}` : '–'}</td><td class="n">${d.latency ? us(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
-    ${ds.length > 1 ? `<tr class="tot"><td>Total</td><td class="n">${int(tot.sent)}</td><td class="n">${int(tot.received)}</td><td class="n">${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</td><td class="n">${g(tot.tx)} / ${g(tot.rx)}</td>${hasPps ? `<td class="n">${pps(ds.reduce((a, d) => a + d.avg_tx_pps, 0))} / ${pps(ds.reduce((a, d) => a + d.avg_rx_pps, 0))}</td>` : ''}${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
+      <td class="n">${g(d.avg_tx_bps)} / ${g(d.avg_rx_bps)}</td>${hasPps ? `<td class="n">${pps(d.avg_tx_pps)} / ${pps(d.avg_rx_pps)}</td>` : ''}${hasLat ? `<td class="n">${d.latency ? `${us(d.latency.min)} / ${us(d.latency.avg)} / ${us(d.latency.max)}` : '–'}</td>${hasPct ? `<td class="n">${d.latency && d.latency.p99 != null ? `${us(d.latency.p99)} / ${us(d.latency.p999)}` : '–'}</td>` : ''}<td class="n">${d.latency ? us(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
+    ${ds.length > 1 ? `<tr class="tot"><td>Total</td><td class="n">${int(tot.sent)}</td><td class="n">${int(tot.received)}</td><td class="n">${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</td><td class="n">${g(tot.tx)} / ${g(tot.rx)}</td>${hasPps ? `<td class="n">${pps(ds.reduce((a, d) => a + d.avg_tx_pps, 0))} / ${pps(ds.reduce((a, d) => a + d.avg_rx_pps, 0))}</td>` : ''}${hasLat ? '<td></td><td></td>' + (hasPct ? '<td></td>' : '') : ''}</tr>` : ''}
     </tbody></table>`;
+  if (ds.some((d) => d.latency && (d.latency.hist || []).length)) o += histChart(ds.filter((d) => d.latency && (d.latency.hist || []).length));
   if (samples && samples.length) {
     const tx = txPorts(p), rx = tx.map((x) => x ^ 1);
     o += lineChart([{color: '#2b5fd9', label: 'Sent', pts: samples.map((s) => [s.t, tx.reduce((a, q) => a + (s['tx' + q] || 0), 0) / 1e9])},
@@ -278,8 +298,10 @@ async function showOne(id) {
   $('#dlJson').hidden = false; $('#dlJson').href = `/api/results/${encodeURIComponent(id)}?download=1`;
   const p = rec.params || {}, r = rec.result || {};
   let o = header(KIND[rec.kind] || rec.kind, rec,
-    `<div class="dev">Device tested: <input id="dev" value="${esc(rec.device || '')}" placeholder="(click to add the device name)" maxlength="200"></div>`);
+    `<div class="dev">Device tested: <input id="dev" value="${esc(rec.device || '')}" placeholder="(click to add the device name)" maxlength="200"></div>
+     <div class="dev ver">Version: <input id="ver" value="${esc(rec.version || '')}" placeholder="(click to add firmware or software version)" maxlength="100"></div>`);
   o += verdictBox(rec.summary || {status: 'info'});
+  o += previousSection(rec);
   o += `<h2>What was tested</h2><p>${esc(rec.title || '')}</p>${settings(rec.kind, p)}`;
   if (rec.stopped_by_user) o += '<p class="note">The test was stopped by hand before it finished.</p>';
   o += `<h2>Test setup</h2>${portsSection(rec)}`;
@@ -307,7 +329,7 @@ async function showOne(id) {
     timer = setTimeout(async () => {
       try {
         const r2 = await fetch('/api/results/' + encodeURIComponent(id), {method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({device: $('#dev').value.trim(), notes: $('#notes').value})});
+          body: JSON.stringify({device: $('#dev').value.trim(), version: $('#ver').value.trim(), notes: $('#notes').value})});
         if (!r2.ok) throw new Error((await r2.json()).error);
         $('#saveState').textContent = '✓ Saved';
       } catch (x) { $('#saveState').textContent = 'Could not save: ' + x.message; }
@@ -316,6 +338,25 @@ async function showOne(id) {
   };
   $('#notes').addEventListener('input', save);
   $('#dev').addEventListener('input', save);
+  $('#ver').addEventListener('input', save);
+}
+
+function previousSection(rec) {
+  const pv = rec.previous;
+  if (!rec.device) return '<p class="note noprint">Give the device a name above, and the next test of it is compared with this one.</p>';
+  if (!pv) return '<p class="note">This is the first saved run of this test on this device, so there is nothing to compare with yet.</p>';
+  const f = (v) => num(v, Math.abs(v) < 0.01 ? 6 : 3), u = (c) => c.unit === '%' ? ' %' : c.unit ? ' ' + c.unit : '';
+  const word = {worse: '<b class="wtxt">▼ worse</b>', better: '<b class="btxt">▲ better</b>', same: '<span class="note">about the same</span>'};
+  const vtxt = (pv.version || rec.version) && pv.version !== rec.version ? ` · version ${esc(pv.version || '?')} → ${esc(rec.version || '?')}` : '';
+  const head = pv.worse.length ? `<div class="regress worse"><b>▼ Worse than the previous same test of this device</b> in ${pv.worse.length} of ${pv.changes.length} key numbers.</div>`
+    : pv.better.length ? `<div class="regress better"><b>▲ Better than the previous same test of this device</b> in ${pv.better.length} key number${pv.better.length > 1 ? 's' : ''}, and nowhere worse.</div>`
+    : '<div class="regress same"><b>= Same as the previous same test of this device</b> (no key number changed by more than 10 %).</div>';
+  return `<h2>Compared with the previous test</h2>${head}
+    <p>Previous run: ${esc(when(pv.started))}${vtxt} · <a href="/report?id=${encodeURIComponent(pv.id)}">its report</a> · <a href="/report?ids=${encodeURIComponent(pv.id)},${encodeURIComponent(rec.id)}">side by side</a></p>
+    <table><thead><tr><th>Key number</th><th class="n">Previous</th><th class="n">This test</th><th class="n">Change</th><th></th></tr></thead><tbody>
+    ${pv.changes.map((c) => `<tr class="${c.verdict}"><td>${esc(c.label)}</td><td class="n">${f(c.old)}${u(c)}</td><td class="n">${f(c.new)}${u(c)}</td>
+      <td class="n">${c.pct != null ? `${c.pct > 0 ? '+' : ''}${num(c.pct, 1)} %` : '–'}</td><td>${word[c.verdict]}</td></tr>`).join('')}</tbody></table>
+    <p class="note">Worse means: throughput or rates down 10 % or more, delay up 20 % and at least 2 µs, any new packet loss, or more problem minutes or link drops.</p>`;
 }
 
 // ------------------------------------------------------------------ comparison of two
@@ -328,6 +369,7 @@ async function showCompare(ids) {
   const col = (r) => `<td>${esc(r.device || '–')}</td>`;
   o += `<table class="kv"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>
     <tr><th>Device</th>${col(A)}${col(B)}</tr>
+    <tr><th>Version</th><td>${esc(A.version || '–')}</td><td>${esc(B.version || '–')}</td></tr>
     <tr><th>When</th><td>${esc(when(A.started))}</td><td>${esc(when(B.started))}</td></tr>
     <tr><th>Test</th><td>${esc(A.title)}</td><td>${esc(B.title)}</td></tr>
     <tr><th>Result</th><td>${badge(A.summary.status)} ${esc(A.summary.headline)}</td><td>${badge(B.summary.status)} ${esc(B.summary.headline)}</td></tr>

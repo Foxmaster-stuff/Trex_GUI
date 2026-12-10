@@ -244,13 +244,13 @@ class Handler(BaseHTTPRequestHandler):
                 warns = self.engine.set_ports(body.get("ports", []))
                 return self._send(200, {"ok": True, "warnings": warns})
             if p == "/api/start":
-                self.engine.start(body.get("kind"), body.get("params", {}), body.get("device", ""))
+                self.engine.start(body.get("kind"), body.get("params", {}), body.get("device", ""), body.get("version", ""))
                 return self._send(200, {"ok": True})
             if p.startswith("/api/results/") and p.endswith("/delete"):
                 self.engine.delete_result(p[len("/api/results/"):-len("/delete")])
                 return self._send(200, {"ok": True})
             if p.startswith("/api/results/"):
-                e = self.engine.update_result(p[len("/api/results/"):], body.get("device"), body.get("notes"))
+                e = self.engine.update_result(p[len("/api/results/"):], body.get("device"), body.get("notes"), body.get("version"))
                 return self._send(200, e)
             if p == "/api/alerts":
                 return self._send(200, self.engine.save_alert_settings(body))

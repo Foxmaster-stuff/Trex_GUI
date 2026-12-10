@@ -58,3 +58,8 @@ footer { margin-top: 36px; padding-top: 10px; border-top: 1px solid var(--line);
   .verdict, .badge, .verdict .ic { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 @media (max-width: 700px) { main { padding: 20px; } header.rh { flex-direction: column; } header.rh .meta { text-align: left; } }
+.dev.ver { font-size: 14px; color: var(--muted); } .dev.ver input { font-weight: 500; }
+.regress { border-radius: 8px; padding: 9px 13px; margin: 8px 0; }
+.regress.worse { background: #fdecec; color: #8f1d1d; } .regress.better { background: #e5f5eb; color: #155d30; } .regress.same { background: #eef0f4; }
+tr.worse td { background: #fdf3f3; } tr.better td { background: #f1faf4; }
+.wtxt { color: #c62828; } .btxt { color: #1f8a46; }

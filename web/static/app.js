@@ -358,7 +358,7 @@ function syncAstfMode() {
 $$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
 async function startTest(kind, params, msg) {
   msg.textContent = '';
-  try { await api('/api/start', {kind, params, device: $('#devName').value.trim()}); samples = []; testId = null; poll(); }
+  try { await api('/api/start', {kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); samples = []; testId = null; poll(); }
   catch (x) { msg.textContent = x.message; }
 }
 $('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => api('/api/stop', {}).then(poll).catch((x) => alert(x.message));
@@ -577,21 +577,22 @@ function renderStlResult(T) {
   else if (lost / sent < 1e-5) v = verdict('warn', '!', `Almost no loss: ${int(lost)} packets lost (${pct(100 * lost / sent)})`, `Tiny loss. Often caused by the device's control traffic or a short burst. ${describeStl(T.params)}.`);
   else v = verdict('bad', '✖', `${int(lost)} packets lost (${pct(100 * lost / sent)})`, `The device could not keep up with ${describeStl(T.params)}. Lower the speed to find where it stops losing packets.`);
   if (T.stopped_by_user) v += `<div class="explain">You stopped this test early, after ${secs(T.elapsed || 0)}.</div>`;
-  const hasLat = ds.some((d) => d.latency);
+  const hasLat = ds.some((d) => d.latency), hasPct = ds.some((d) => d.latency && d.latency.p99 != null);
   const tot = {sent, received: got, lost, tx: ds.reduce((a, d) => a + d.avg_tx_bps, 0), rx: ds.reduce((a, d) => a + d.avg_rx_bps, 0)};
   el.innerHTML = v + `<table>
     <thead><tr><th>Direction</th><th>Sent</th><th>Received</th><th>Lost</th><th>Avg speed sent / received</th>
-      ${hasLat ? '<th>Delay low / avg / high</th><th>Jitter</th>' : ''}</tr></thead>
+      ${hasLat ? `<th>Delay low / avg / high</th>${hasPct ? '<th>Delay for 99 % / 99.9 % of packets</th>' : ''}<th>Jitter</th>` : ''}</tr></thead>
     <tbody>${ds.map((d) => `<tr><th>Port ${d.from} → ${d.to}</th><td>${int(d.sent)}</td><td>${int(d.received)}</td>
         <td>${int(d.lost)} (${pct(d.loss_pct)})</td><td>${gbps(d.avg_tx_bps)} / ${gbps(d.avg_rx_bps)} Gbit/s</td>
-        ${hasLat ? `<td>${d.latency ? `${usec(d.latency.min)} / ${usec(d.latency.avg)} / ${usec(d.latency.max)}` : '–'}</td><td>${d.latency ? usec(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
+        ${hasLat ? `<td>${d.latency ? `${usec(d.latency.min)} / ${usec(d.latency.avg)} / ${usec(d.latency.max)}` : '–'}</td>${hasPct ? `<td>${d.latency && d.latency.p99 != null ? `≤ ${usec(d.latency.p99)} / ≤ ${usec(d.latency.p999)}` : '–'}</td>` : ''}<td>${d.latency ? usec(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
       ${ds.length > 1 ? `<tr><th><b>Total</b></th><td><b>${int(tot.sent)}</b></td><td><b>${int(tot.received)}</b></td>
-        <td><b>${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</b></td><td><b>${gbps(tot.tx)} / ${gbps(tot.rx)} Gbit/s</b></td>${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
+        <td><b>${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</b></td><td><b>${gbps(tot.tx)} / ${gbps(tot.rx)} Gbit/s</b></td>${hasLat ? '<td></td><td></td>' + (hasPct ? '<td></td>' : '') : ''}</tr>` : ''}
     </tbody></table>
     ${mixLine(T.params)}
     <div class="explain"><b>What the numbers mean:</b><ul>
       <li><b>Lost</b> = sent minus received. Any loss means the device dropped packets at this speed.</li>
       ${hasLat ? '<li><b>Delay</b> is how long a packet takes from one TRex port, through the device, to the other port. It usually rises sharply just before a device starts losing packets.</li>' : ''}
+      ${hasPct ? '<li><b>Delay for 99 % of packets</b>: 99 out of 100 packets were this fast or faster. It shows the delay users actually feel better than the average does, and unlike the highest delay a single odd packet does not move it. Accurate to about 10 %.</li>' : ''}
     </ul></div>`;
 }
 
@@ -799,7 +800,7 @@ $('#btnAlerts').onclick = () => {
   $('#aPass').placeholder = a.email.has_password ? '(saved, leave empty to keep)' : '';
   $('#aFrom').value = a.email.sender || ''; $('#aTo').value = a.email.to || '';
   $('#aHook').checked = !!a.webhook.enabled; $('#aKind').value = a.webhook.kind || 'slack'; $('#aUrl').value = a.webhook.url || '';
-  $('#aProblem').checked = a.on_problem !== false; $('#aEnd').checked = a.on_end !== false; $('#aMin').value = a.end_min_minutes ?? 30;
+  $('#aWorse').checked = a.on_worse !== false; $('#aProblem').checked = a.on_problem !== false; $('#aEnd').checked = a.on_end !== false; $('#aMin').value = a.end_min_minutes ?? 30;
   $('#aPage').value = a.page_url || location.origin; $('#alertMsg').textContent = '';
   $('#dlgAlerts').showModal();
 };
@@ -807,7 +808,7 @@ $('#aSec').onchange = () => { $('#aPort').value = {starttls: 587, ssl: 465, none
 const alertBody = () => ({email: {enabled: $('#aMail').checked, host: $('#aHost').value.trim(), port: +$('#aPort').value, security: $('#aSec').value,
   user: $('#aUser').value.trim(), password: $('#aPass').value, sender: $('#aFrom').value.trim(), to: $('#aTo').value.trim()},
   webhook: {enabled: $('#aHook').checked, kind: $('#aKind').value, url: $('#aUrl').value.trim()},
-  on_problem: $('#aProblem').checked, on_end: $('#aEnd').checked, end_min_minutes: +$('#aMin').value, page_url: $('#aPage').value.trim()});
+  on_problem: $('#aProblem').checked, on_worse: $('#aWorse').checked, on_end: $('#aEnd').checked, end_min_minutes: +$('#aMin').value, page_url: $('#aPage').value.trim()});
 $('#alertForm').addEventListener('submit', async (e) => {
   if (e.submitter && e.submitter.value === 'cancel') return;
   e.preventDefault();
@@ -956,12 +957,26 @@ function renderSweep() {
 // ------------------------------------------------------------------ device name
 $('#devName').value = localStorage.getItem('device') || '';
 $('#devName').addEventListener('input', () => localStorage.setItem('device', $('#devName').value));
+$('#devVersion').value = localStorage.getItem('version') || '';
+$('#devVersion').addEventListener('input', () => localStorage.setItem('version', $('#devVersion').value));
 
 let lastSavedId = null, resLoaded = false, results = [], resPicked = new Set();
 function savedLine(el, T) {
   if (!el || el.hidden || !T || !T.saved || $('.saved', el)) return;
-  el.insertAdjacentHTML('beforeend', `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>` : ''}.
+  el.insertAdjacentHTML('beforeend', regressionNote(T.regression, T.version) + `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>${T.version ? ` (${esc(T.version)})` : ''}` : ''}.
     <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a> to print it, save it as PDF or add notes.</div>`);
+}
+const changeText = (c) => {
+  const u = c.unit === '%' ? ' %' : c.unit ? ' ' + c.unit : '', f = (v) => Number.isInteger(v) ? int(v) : (+v).toLocaleString('en-US', {maximumFractionDigits: Math.abs(v) < 0.01 ? 6 : 3});
+  return `${esc(c.label)}: ${f(c.old)}${u} → <b>${f(c.new)}${u}</b>${c.pct != null && c.unit !== '%' ? ` (${c.pct > 0 ? '+' : ''}${c.pct.toFixed(0)} %)` : ''}`;
+};
+function regressionNote(rg, ver) {
+  if (!rg) return '';
+  const when = new Date(rg.started * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  const vtxt = (rg.version || ver) && rg.version !== ver ? `, version ${esc(rg.version || '?')} → ${esc(ver || '?')}` : '';
+  const link = `<a href="/report?ids=${encodeURIComponent(rg.id)},${encodeURIComponent(S.test.id)}" target="_blank">Compare the two</a>`;
+  if (rg.worse.length) return `<div class="regress worse"><b>▼ Worse than the previous same test of this device</b> (${when}${vtxt}):<ul>${rg.worse.map((c) => `<li>${changeText(c)}</li>`).join('')}</ul>${rg.better.length ? `Better: ${rg.better.map(changeText).join('; ')}. ` : ''}${link}</div>`;
+  return `<div class="regress better"><b>▲ Better than the previous same test of this device</b> (${when}${vtxt}): ${rg.better.map(changeText).join('; ')}. ${link}</div>`;
 }
 const STATUS_TEXT = {pass: '✔ Passed', fail: '✖ Failed', warn: '! Check', info: 'Measured', error: '✖ Could not run', stopped: '■ Stopped', running: 'Running', waiting: 'Waiting', skipped: 'Not run'};
 const STATUS_ICON = {pass: '✔', fail: '✖', warn: '!', info: 'i', error: '✖', stopped: '■', skipped: '–'};
@@ -1049,7 +1064,7 @@ const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Real
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
-  const rows = results.filter((r) => !q || [r.device, r.title, r.headline, when(r.started), KIND_NAME[r.kind]].join(' ').toLowerCase().includes(q));
+  const rows = results.filter((r) => !q || [r.device, r.version, r.title, r.headline, when(r.started), KIND_NAME[r.kind]].join(' ').toLowerCase().includes(q));
   resPicked.forEach((id) => { if (!results.some((r) => r.id === id)) resPicked.delete(id); });
   $('#resCount').textContent = results.length ? `${rows.length} of ${results.length} results` : '';
   $('#btnCompare').disabled = resPicked.size !== 2;
@@ -1058,9 +1073,9 @@ function renderResults() {
   $('#resList').innerHTML = `<table class="res"><thead><tr><th></th><th>When</th><th>Device</th><th>Test</th><th>Result</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td><input type="checkbox" data-id="${esc(r.id)}" ${resPicked.has(r.id) ? 'checked' : ''} aria-label="Select for compare"></td>
       <td class="when">${when(r.started)}<small>${secs(Math.round((r.ended || r.started) - r.started))}</small></td>
-      <td>${r.device ? esc(r.device) : '<span class="muted">–</span>'}${r.notes ? `<small>${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? '…' : ''}</small>` : ''}</td>
+      <td>${r.device ? esc(r.device) : '<span class="muted">–</span>'}${r.version ? ` <span class="muted">${esc(r.version)}</span>` : ''}${r.notes ? `<small>${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? '…' : ''}</small>` : ''}</td>
       <td><b>${KIND_NAME[r.kind] || esc(r.kind)}</b><small>${esc((r.title || '').replace(/^[^:]*: /, ''))}</small></td>
-      <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span><small>${esc(r.headline || '')}</small></td>
+      <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span>${r.vs_prev && r.vs_prev.worse ? ` <a class="badge worse" href="/report?ids=${encodeURIComponent(r.vs_prev.id)},${encodeURIComponent(r.id)}" target="_blank" title="Compare with the previous same test of this device">▼ worse than last time</a>` : r.vs_prev && r.vs_prev.better ? ` <span class="badge better">▲ better than last time</span>` : ''}<small>${esc(r.headline || '')}</small></td>
       <td class="act"><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Report</a><button class="linkbtn del" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('')}
     </tbody></table>`;
 }

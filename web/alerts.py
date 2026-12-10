@@ -22,6 +22,7 @@ DEFAULTS = {
     "on_problem": True,              # long tests: when a problem starts / ends
     "on_end": True,                  # when a test ends ...
     "end_min_minutes": 30,           # ... if it ran at least this long (long tests: always)
+    "on_worse": True,                # any test that is worse than the previous test of the same device
 }
 ICON = {"pass": "✅", "fail": "❌", "error": "❌", "warn": "⚠️", "info": "ℹ️", "stopped": "⏹", "problem": "🚨", "ok": "✅"}
 
@@ -99,7 +100,7 @@ class Alerter:
                 raise ValueError("The webhook address must start with https://")
             if w["kind"] not in ("slack", "teams", "json"):
                 raise ValueError("Pick the kind of webhook")
-        for k in ("on_problem", "on_end"):
+        for k in ("on_problem", "on_end", "on_worse"):
             cfg[k] = bool(cfg[k])
         cfg["page_url"] = str(cfg.get("page_url") or "").rstrip("/")
         with self.lock:

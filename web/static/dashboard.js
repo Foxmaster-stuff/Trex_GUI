@@ -98,7 +98,7 @@ function renderLive() {
     sc.className = 'card status idle';
     sc.innerHTML = `<div class="kind">Now</div>${head}` + (r ? `<div class="last"><div class="kind" style="color:var(--muted)">Last test · ${ago(r.ended || r.started)}</div>
       <div style="font-size:16px;font-weight:600;margin:3px 0">${esc(r.title)}</div>
-      <div><span class="badge ${r.status}">${ST[r.status] || r.status}</span> ${esc(r.headline)}</div>
+      <div><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''} ${esc(r.headline)}</div>
       <div class="muted" style="margin-top:4px">${r.device ? esc(r.device) + ' · ' : ''}<a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Open report</a></div></div>` : '<div class="muted">No saved results yet.</div>');
   }
 
@@ -209,7 +209,7 @@ function renderTrends() {
   $('#recent').innerHTML = `<thead><tr><th>When</th><th>Device</th><th>Test</th><th>Result</th></tr></thead><tbody>
     ${rs.slice(0, 10).map((r) => `<tr><td class="muted">${dateStr(r.started)}</td><td>${esc(r.device || '–')}</td>
       <td><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">${esc(r.title)}</a></td>
-      <td><span class="badge ${r.status}">${ST[r.status] || r.status}</span> <span class="muted">${esc(r.headline)}</span></td></tr>`).join('')
+      <td><span class="badge ${r.status}">${ST[r.status] || r.status}</span>${r.vs_prev && r.vs_prev.worse ? ' <span class="badge fail">▼ worse than last time</span>' : r.vs_prev && r.vs_prev.better ? ' <span class="badge pass">▲ better than last time</span>' : ''} <span class="muted">${esc(r.headline)}</span></td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">No results in this period.</td></tr>'}</tbody>`;
 }
 fAdd.onchange = () => { if (!fAdd.value) return; picked.push(fAdd.value); localStorage.setItem('dashCharts:' + fDev.value, JSON.stringify(picked)); renderTrends(); };

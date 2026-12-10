@@ -282,3 +282,17 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 .unitsw button { background: #fff; border: 1px solid var(--line2); padding: 3px 10px; font-size: 12.5px; color: var(--muted); }
 .unitsw button:first-child { border-radius: 7px 0 0 7px; } .unitsw button:last-child { border-radius: 0 7px 7px 0; border-left: 0; }
 .unitsw button.on { background: var(--accent-l); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+
+/* version field, worse / better than last time */
+.dutname #devName { flex: 0 1 300px; }
+.dutname #devVersion { flex: 0 1 230px; min-width: 180px; }
+.dutname .vlabel { font-weight: 600; }
+.dutname .muted { flex-basis: 100%; }
+.regress { border-radius: 10px; padding: 10px 14px; margin: 10px 0 0; font-size: 14px; }
+.regress ul { margin: 6px 0; padding-left: 20px; }
+.regress.worse { background: var(--bad-l); border: 1px solid #f1c4c4; }
+.regress.worse > b { color: var(--bad); }
+.regress.better { background: var(--ok-l); border: 1px solid #bfe3c9; }
+.regress.better > b { color: var(--ok); }
+.badge.worse { background: var(--bad-l); color: var(--bad); text-decoration: none; }
+.badge.better { background: var(--ok-l); color: var(--ok); }
