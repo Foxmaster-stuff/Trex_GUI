@@ -986,6 +986,8 @@ class Engine:
             for p in range(self.nports):
                 smp["tx%d" % p] = st[p]["tx_bps"]
                 smp["rx%d" % p] = st[p]["rx_bps"]
+                smp["txp%d" % p] = st[p].get("tx_pps", 0)
+                smp["rxp%d" % p] = st[p].get("rx_pps", 0)
                 smp["opk%d" % p] = st[p]["opackets"]
                 smp["ipk%d" % p] = st[p]["ipackets"]
             smp.update(extra_fn(st, prev))
@@ -1086,6 +1088,10 @@ class Engine:
             rxs = [s["rx%d" % rx] for s in mine if s["rx%d" % rx] > 0]
             d["avg_tx_bps"] = sum(txs) / len(txs) if txs else 0
             d["avg_rx_bps"] = sum(rxs) / len(rxs) if rxs else 0
+            txp = [s.get("txp%d" % tx, 0) for s in mine if s.get("txp%d" % tx, 0) > 0]
+            rxp = [s.get("rxp%d" % rx, 0) for s in mine if s.get("rxp%d" % rx, 0) > 0]
+            d["avg_tx_pps"] = sum(txp) / len(txp) if txp else 0
+            d["avg_rx_pps"] = sum(rxp) / len(rxp) if rxp else 0
             if pg_ids:
                 l = lat.get("latency", {}).get(LAT_PG_BASE + tx, {})
                 li = l.get("latency", {})
@@ -1245,8 +1251,8 @@ class Engine:
                 if k.startswith("err_") and v:
                     errors.append({"side": side, "name": ASTF_ERR_NAMES.get(k, k), "count": v})
 
-        def avg_of(ports):
-            vals = [sum(s["tx%d" % p] for p in ports) for s in self.samples]
+        def avg_of(ports, key="tx"):
+            vals = [sum(s.get("%s%d" % (key, p), 0) for p in ports) for s in self.samples]
             vals = [v for v in vals if v > 0]
             return sum(vals) / len(vals) if vals else 0
 
@@ -1262,6 +1268,7 @@ class Engine:
             "server_bytes": sv.get("tcps_sndbyte", 0) + sv.get("udps_sndbyte", 0),
             "avg_up_bps": avg_of(clients),
             "avg_down_bps": avg_of(servers),
+            "avg_pps": avg_of(clients + servers, "txp"),
             "avg_cps": sum(cps_s) / len(cps_s) if cps_s else 0,
             "peak_flows": max([s.get("flows", 0) for s in self.samples] or [0]),
             "per_pair": [{"pair": k, "up_bps": avg_of([2 * k]), "down_bps": avg_of([2 * k + 1]),
@@ -1591,6 +1598,8 @@ class Engine:
                              "recv": sum(st[x]["ipackets"] for x in rxs),
                              "ldrop": sum(v for k, v in out.items() if k.startswith("ldrop")),
                              "tx_bps": sum(st[x]["tx_bps"] for x in txs), "rx_bps": sum(st[x]["rx_bps"] for x in rxs),
+                             "tx_pps": sum(st[x].get("tx_pps", 0) for x in txs),
+                             "rx_pps": sum(st[x].get("rx_pps", 0) for x in rxs),
                              "lat": max(lats) if lats else None,
                              "lat_max": max([v for k, v in out.items() if k.startswith("lmax")] or [0]) or None})
                 tick()
@@ -1600,7 +1609,9 @@ class Engine:
                 w.on_second({"t": time.time(), "att": k["att"], "conn": k["conn"], "drops": k["drops"],
                              "cps": out.get("cps", 0), "flows": out.get("flows", 0),
                              "tx_bps": sum(st[p]["tx_bps"] for p in used if p in st),
-                             "rx_bps": sum(st[p]["rx_bps"] for p in used if p in st)})
+                             "rx_bps": sum(st[p]["rx_bps"] for p in used if p in st),
+                             "tx_pps": sum(st[p].get("tx_pps", 0) for p in used if p in st),
+                             "rx_pps": sum(st[p].get("rx_pps", 0) for p in used if p in st)})
                 tick()
 
         def tick():

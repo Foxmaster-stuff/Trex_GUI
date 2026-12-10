@@ -194,6 +194,7 @@
         <div class="tile"><small>Lost packets</small><b id="stlLoss">–</b><em id="stlLossSub">since start</em></div>
         <div class="tile"><small>Delay</small><b id="stlLat">–</b><em>average, µs</em></div>
       </div>
+      <div class="unitsw" role="group" aria-label="Chart unit"><button type="button" data-v="bits">Gbit/s</button><button type="button" data-v="pkts">Packets/s</button></div>
       <div class="chart"><canvas id="stlChart" aria-label="Throughput over time"></canvas></div>
       <div class="legend" id="stlLegend"></div>
       <div id="stlResult" class="result" hidden></div>
@@ -426,6 +427,7 @@
         <div class="tile"><small>Throughput</small><b id="aTput">–</b><em>Gbit/s, both ways</em></div>
         <div class="tile"><small>Failed connections</small><b id="aDrops">–</b><em>since start</em></div>
       </div>
+      <div class="unitsw" role="group" aria-label="Chart unit"><button type="button" data-v="bits">Gbit/s</button><button type="button" data-v="pkts">Packets/s</button></div>
       <div class="chart"><canvas id="astfChart" aria-label="Throughput over time"></canvas></div>
       <div class="legend" id="astfLegend"></div>
       <div id="limitSteps" hidden></div>
@@ -510,6 +512,7 @@
         <div class="tile"><small>Step</small><b id="uStep">–</b><em id="uStepSub">of the suite</em></div>
         <div class="tile"><small>Time left</small><b id="uLeft">–</b><em>about</em></div>
       </div>
+      <div class="unitsw" role="group" aria-label="Chart unit"><button type="button" data-v="bits">Gbit/s</button><button type="button" data-v="pkts">Packets/s</button></div>
       <div class="chart"><canvas id="suiteChart" aria-label="Throughput of the current step"></canvas></div>
       <div class="legend" id="suiteLegend"></div>
       <div id="suiteResult" class="result" hidden></div>
@@ -629,6 +632,7 @@
         <div class="tile"><small>Link drops</small><b id="k4">–</b><em>so far</em></div>
       </div>
       <p class="help">Each bar is one minute. Red bars are minutes with a problem.</p>
+      <div class="unitsw" role="group" aria-label="Chart unit"><button type="button" data-v="bits">Gbit/s</button><button type="button" data-v="pkts">Packets/s</button></div>
       <div class="chart"><canvas id="soakChart" aria-label="Throughput per minute"></canvas></div>
       <div class="legend" id="soakLegend"></div>
       <h3 class="evhead">What happened</h3>

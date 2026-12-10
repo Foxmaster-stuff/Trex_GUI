@@ -36,6 +36,7 @@ async function get(path) {
 
 // ------------------------------------------------------------------ SVG charts
 function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
+const pps = (v) => v == null ? '–' : v >= 1e6 ? `${num(v / 1e6, 3)} M` : v >= 1e3 ? `${num(v / 1e3, 1)} k` : num(v, 0);
 function lineChart(series, unit) {
   const W = 900, H = 240, L = 54, R = 12, T = 10, B = 30;
   const xs = series.flatMap((s) => s.pts.map((p) => p[0])), ys = series.flatMap((s) => s.pts.map((p) => p[1]));
@@ -123,18 +124,23 @@ function settings(kind, p) {
 
 function stlSection(p, r, samples) {
   const ds = r.directions || [];
-  const hasLat = ds.some((d) => d.latency);
+  const hasLat = ds.some((d) => d.latency), hasPps = ds.some((d) => d.avg_tx_pps != null);
   const tot = ds.reduce((a, d) => ({sent: a.sent + d.sent, received: a.received + d.received, lost: a.lost + d.lost, tx: a.tx + d.avg_tx_bps, rx: a.rx + d.avg_rx_bps}), {sent: 0, received: 0, lost: 0, tx: 0, rx: 0});
-  let o = `<table><thead><tr><th>Direction</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Lost</th><th class="n">Gbit/s sent / received</th>
+  let o = `<table><thead><tr><th>Direction</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Lost</th><th class="n">Gbit/s sent / received</th>${hasPps ? '<th class="n">Packets/s sent / received</th>' : ''}
     ${hasLat ? '<th class="n">Delay min / avg / max</th><th class="n">Jitter</th>' : ''}</tr></thead><tbody>
     ${ds.map((d) => `<tr><td>Port ${d.from} → ${d.to}</td><td class="n">${int(d.sent)}</td><td class="n">${int(d.received)}</td><td class="n">${int(d.lost)} (${pct(d.loss_pct)})</td>
-      <td class="n">${g(d.avg_tx_bps)} / ${g(d.avg_rx_bps)}</td>${hasLat ? `<td class="n">${d.latency ? `${us(d.latency.min)} / ${us(d.latency.avg)} / ${us(d.latency.max)}` : '–'}</td><td class="n">${d.latency ? us(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
-    ${ds.length > 1 ? `<tr class="tot"><td>Total</td><td class="n">${int(tot.sent)}</td><td class="n">${int(tot.received)}</td><td class="n">${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</td><td class="n">${g(tot.tx)} / ${g(tot.rx)}</td>${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
+      <td class="n">${g(d.avg_tx_bps)} / ${g(d.avg_rx_bps)}</td>${hasPps ? `<td class="n">${pps(d.avg_tx_pps)} / ${pps(d.avg_rx_pps)}</td>` : ''}${hasLat ? `<td class="n">${d.latency ? `${us(d.latency.min)} / ${us(d.latency.avg)} / ${us(d.latency.max)}` : '–'}</td><td class="n">${d.latency ? us(d.latency.jitter) : '–'}</td>` : ''}</tr>`).join('')}
+    ${ds.length > 1 ? `<tr class="tot"><td>Total</td><td class="n">${int(tot.sent)}</td><td class="n">${int(tot.received)}</td><td class="n">${int(tot.lost)} (${pct(tot.sent ? 100 * tot.lost / tot.sent : 0)})</td><td class="n">${g(tot.tx)} / ${g(tot.rx)}</td>${hasPps ? `<td class="n">${pps(ds.reduce((a, d) => a + d.avg_tx_pps, 0))} / ${pps(ds.reduce((a, d) => a + d.avg_rx_pps, 0))}</td>` : ''}${hasLat ? '<td></td><td></td>' : ''}</tr>` : ''}
     </tbody></table>`;
   if (samples && samples.length) {
     const tx = txPorts(p), rx = tx.map((x) => x ^ 1);
     o += lineChart([{color: '#2b5fd9', label: 'Sent', pts: samples.map((s) => [s.t, tx.reduce((a, q) => a + (s['tx' + q] || 0), 0) / 1e9])},
       {color: '#2b5fd9', dash: true, label: 'Received', pts: samples.map((s) => [s.t, rx.reduce((a, q) => a + (s['rx' + q] || 0), 0) / 1e9])}], 'Gbit/s');
+    if (samples.some((s) => s['txp' + tx[0]] != null)) {
+      const mx = Math.max(0, ...samples.map((s) => tx.reduce((a, q) => a + (s['txp' + q] || 0), 0))), [d, l] = mx >= 1e6 ? [1e6, 'Mpps'] : mx >= 1e3 ? [1e3, 'kpps'] : [1, 'packets/s'];
+      o += lineChart([{color: '#1f8a46', label: 'Packets/s sent', pts: samples.map((s) => [s.t, tx.reduce((a, q) => a + (s['txp' + q] || 0), 0) / d])},
+        {color: '#1f8a46', dash: true, label: 'Packets/s received', pts: samples.map((s) => [s.t, rx.reduce((a, q) => a + (s['rxp' + q] || 0), 0) / d])}], l);
+    }
     if (samples.some((s) => tx.some((q) => s['lat' + q] != null))) {
       o += lineChart(tx.map((q, i) => ({color: ['#e07b00', '#7b4bd6', '#1f8a46', '#c62828'][i % 4], label: `Average delay, port ${q} → ${q ^ 1}`,
         pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
@@ -210,6 +216,7 @@ function soakSection(p, r, sk, started) {
     <tr><th>Most open connections</th><td>${int(sm.peak_flows || 0)}</td></tr>`;
   else o += `<tr><th>Packets sent / lost</th><td>${int(sm.sent || 0)} / ${int(sm.lost || 0)}${sm.sent ? ` (${num(100 * sm.lost / sm.sent, 6)} %)` : ''}</td></tr>
     <tr><th>Average speed received</th><td>${num((sm.avg_rx_bps || 0) / 1e9, 3)} Gbit/s (lowest minute ${num((sm.min_rx_bps || 0) / 1e9, 3)})</td></tr>
+    ${sm.avg_rx_pps != null ? `<tr><th>Average packets per second received</th><td>${pps(sm.avg_rx_pps)} (lowest minute ${pps(sm.min_rx_pps)})</td></tr>` : ''}
     ${sm.lat_max ? `<tr><th>Delay</th><td>worst minute average ${num(sm.lat_avg_worst, 1)} µs, highest single packet ${num(sm.lat_max, 1)} µs</td></tr>` : ''}`;
   o += '</tbody></table>';
   if (ms.length) {

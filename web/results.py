@@ -32,6 +32,10 @@ def _g(bps):
     return round(bps / 1e9, 3)
 
 
+def _mp(pps):
+    return round(pps / 1e6, 4)
+
+
 def _dir_text(p):
     d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
     pairs = p.get("pairs") or [0]
@@ -95,6 +99,7 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         loss = 100.0 * lost / sent if sent else 0.0
         lat = [d["latency"] for d in ds if d.get("latency")]
         m.append(["Throughput received", _g(sum(d["avg_rx_bps"] for d in ds)), "Gbit/s", "higher"])
+        m.append(["Packets per second received", _mp(sum(d.get("avg_rx_pps", 0) for d in ds)), "Mpps", "higher"])
         m.append(["Packets lost", round(loss, 6), "%", "lower"])
         if lat:
             m.append(["Average delay", round(max(l["avg"] or 0 for l in lat), 1), "µs", "lower"])
@@ -237,6 +242,7 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         else:
             loss = 100.0 * sm.get("lost", 0) / sm["sent"] if sm.get("sent") else 0.0
             m.append(["Throughput received", _g(sm.get("avg_rx_bps", 0)), "Gbit/s", "higher"])
+            m.append(["Packets per second received", _mp(sm.get("avg_rx_pps", 0)), "Mpps", "higher"])
             m.append(["Packets lost", round(loss, 6), "%", "lower"])
             m.append(["Minutes with loss", sm.get("loss_minutes", 0), "min", "lower"])
             if sm.get("lat_max"):

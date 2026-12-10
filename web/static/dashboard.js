@@ -104,8 +104,9 @@ function renderLive() {
 
   // tiles
   const conn = ['astf', 'cpsmax', 'concmax'].includes(kind) || (kind === 'soak' && S.test && S.test.params.traffic === 'connections');
-  $('#t1').textContent = last ? gb(sum(last, 'tx')) : '–';
-  $('#t2').textContent = last ? gb(sum(last, 'rx')) : '–';
+  const r1 = rate(last ? sum(last, 'tx') : 0, last ? sum(last, 'txp') : 0), r2 = rate(last ? sum(last, 'rx') : 0, last ? sum(last, 'rxp') : 0);
+  $('#t1').textContent = last ? r1[0] : '–'; $('#t1u').textContent = last ? r1[1] : UNIT === 'pkts' ? 'packets/s' : 'Gbit/s';
+  $('#t2').textContent = last ? r2[0] : '–'; $('#t2u').textContent = last ? r2[1] : UNIT === 'pkts' ? 'packets/s' : 'Gbit/s';
   if (conn) {
     $('#t3l').textContent = 'New connections'; $('#t3').textContent = last ? fmt(last.cps, 0) : '–'; $('#t3u').textContent = 'per second'; $('#t3box').className = 'tile';
     $('#t4l').textContent = 'Open connections'; $('#t4').textContent = last ? fmt(kind === 'concmax' ? last.est : last.flows, 0) : '–'; $('#t4u').textContent = 'right now';
@@ -130,14 +131,28 @@ function renderLive() {
     ${S.ports.map((p, i) => { const inf = p.info || {}; return `<tr><td>${i}${S.pairs > 1 ? ` <span class="muted">· link ${Math.floor(i / 2) + 1}</span>` : ''}</td>
       <td><span class="led ${inf.link ? 'up' : ''}"></span>${inf.link ? `${inf.speed}G` : '<span class="muted">down</span>'}</td>
       <td class="muted">${esc((inf.hw || '').replace(/^.*\[(.*)\].*$/, '$1'))}</td>
-      <td class="n">${last ? gb(last['tx' + i]) + ' Gbit/s' : '–'}</td><td class="n">${last ? gb(last['rx' + i]) + ' Gbit/s' : '–'}</td></tr>`; }).join('')}</tbody>`;
+      <td class="n">${last ? rate(last['tx' + i], last['txp' + i]).join(' ') : '–'}</td><td class="n">${last ? rate(last['rx' + i], last['rxp' + i]).join(' ') : '–'}</td></tr>`; }).join('')}</tbody>`;
 }
 
+let UNIT = localStorage.getItem('unit') === 'pkts' ? 'pkts' : 'bits';
+const pktUnit = (mx) => mx >= 1e6 ? [1e6, 'Mpps'] : mx >= 1e3 ? [1e3, 'kpps'] : [1, 'pps'];
+function rate(bps, pps) {                       // -> [value text, unit]
+  if (UNIT === 'bits') return [gb(bps), 'Gbit/s'];
+  const [d, l] = pktUnit(pps || 0);
+  return [fmt((pps || 0) / d, d === 1 ? 0 : 2), l];
+}
+function syncUnit() { $$('.unitsw button').forEach((b) => b.classList.toggle('on', b.dataset.v === UNIT)); }
+$$('.unitsw').forEach((g) => g.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  UNIT = b.dataset.v; localStorage.setItem('unit', UNIT); syncUnit(); if (S) render();
+}));
+syncUnit();
 function drawLive(canvas, sm, sum) {
-  const {c, w, h} = setup(canvas), L = 46, T = 8, B = 22;
-  const tx = sm.map((s) => [s.t, sum(s, 'tx') / 1e9]), rx = sm.map((s) => [s.t, sum(s, 'rx') / 1e9]);
+  const {c, w, h} = setup(canvas), L = 46, T = 8, B = 22, pk = UNIT === 'pkts';
+  const mxp = Math.max(0, ...sm.map((s) => Math.max(sum(s, 'txp'), sum(s, 'rxp')))), [d, ul] = pk ? pktUnit(mxp) : [1e9, 'Gbit/s'];
+  const tx = sm.map((s) => [s.t, sum(s, pk ? 'txp' : 'tx') / d]), rx = sm.map((s) => [s.t, sum(s, pk ? 'rxp' : 'rx') / d]);
   const ymax = niceMax(Math.max(1, ...tx.map((p) => p[1]), ...rx.map((p) => p[1])));
-  axes(c, w, h, L, T, B, ymax, 'Gbit/s');
+  axes(c, w, h, L, T, B, ymax, ul);
   const t1 = sm.length ? sm[sm.length - 1].t : 300, t0 = Math.max(0, t1 - 300), span = Math.max(30, t1 - t0);
   const X = (t) => L + (w - L - 8) * (t - t0) / span, Y = (v) => T + (h - T - B) * (1 - v / ymax);
   c.textAlign = 'center'; c.fillStyle = '#8d97ab';

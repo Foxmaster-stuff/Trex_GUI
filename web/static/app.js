@@ -113,6 +113,29 @@ function renderHardware() {
     This is not done from the web page because picking the wrong port could cut the server off the network.`;
 }
 
+// ------------------------------------------------------------------ chart unit: Gbit/s or packets/s
+let UNIT = localStorage.getItem('unit') === 'pkts' ? 'pkts' : 'bits';
+const rk = (k) => UNIT === 'pkts' ? k + 'p' : k;                 // sample key: 'tx' -> 'txp' (packets/s)
+const pktUnit = (mx) => mx >= 1e6 ? [1e6, 'Mpps'] : mx >= 1e3 ? [1e3, 'kpps'] : [1, 'pps'];
+function rateAxis(series) {                                       // scale raw bit/s or packet/s points, return the axis label
+  const [d, l] = UNIT === 'bits' ? [1e9, 'Gbit/s'] : pktUnit(Math.max(0, ...series.flatMap((x) => x.pts.map((q) => q[1]))));
+  series.forEach((x) => { x.pts = x.pts.map(([t, y]) => [t, y / d]); });
+  return l;
+}
+function rateTile(el, bps, pps, show = true) {                    // tile value + its unit line
+  const em = el.nextElementSibling;
+  if (UNIT === 'bits') { el.textContent = show ? gbps(bps) : '–'; em.textContent = em.textContent.replace(/^[^,]*/, 'Gbit/s'); return; }
+  const [d, l] = pktUnit(pps || 0);
+  el.textContent = show ? ((pps || 0) / d).toFixed(d === 1 ? 0 : 2) : '–';
+  em.textContent = em.textContent.replace(/^[^,]*/, show ? l : 'packets/s');
+}
+function syncUnit() { $$('.unitsw button').forEach((b) => b.classList.toggle('on', b.dataset.v === UNIT)); }
+$$('.unitsw').forEach((g) => g.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  UNIT = b.dataset.v; localStorage.setItem('unit', UNIT); syncUnit(); if (S) render();
+}));
+syncUnit();
+
 // ------------------------------------------------------------------ segmented controls
 function segValue(name) { const b = $(`[data-name="${name}"] .on`); return b ? b.dataset.v : null; }
 $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
@@ -462,8 +485,8 @@ function renderLive(kind) {
   if (kind === 'stl') {
     const pairs = T ? dirsOf(T.params.direction, T.params.pairs || [0]) : dirsOf(segValue('direction'), selectedPairs('stl'));
     const live = T && T.phase !== 'done' && T.phase !== 'failed' && last;
-    $('#stlSent').textContent = live ? gbps(pairs.reduce((a, [t]) => a + last['tx' + t], 0)) : '–';
-    $('#stlRecv').textContent = live ? gbps(pairs.reduce((a, [, r]) => a + last['rx' + r], 0)) : '–';
+    rateTile($('#stlSent'), live && pairs.reduce((a, [t]) => a + last['tx' + t], 0), live && pairs.reduce((a, [t]) => a + (last['txp' + t] || 0), 0), !!live);
+    rateTile($('#stlRecv'), live && pairs.reduce((a, [, r]) => a + last['rx' + r], 0), live && pairs.reduce((a, [, r]) => a + (last['rxp' + r] || 0), 0), !!live);
     let lost = 0, sent = 0;
     if (last) pairs.forEach(([t, r]) => { sent += last['opk' + t]; lost += Math.max(0, last['opk' + t] - last['ipk' + r]); });
     if (T && T.result) { lost = 0; sent = 0; T.result.directions.forEach((d) => { lost += d.lost; sent += d.sent; }); }
@@ -478,16 +501,16 @@ function renderLive(kind) {
     if (pairs.length <= 2) {
       pairs.forEach(([t, r], i) => {
         const cc = i === 0 ? '#2b5fd9' : '#e07b00';
-        ser.push({color: cc, pts: sm.map((s) => [s.t, s['tx' + t] / 1e9])});
-        ser.push({color: cc, dash: true, pts: sm.map((s) => [s.t, s['rx' + r] / 1e9])});
+        ser.push({color: cc, pts: sm.map((s) => [s.t, s[rk('tx') + t] || 0])});
+        ser.push({color: cc, dash: true, pts: sm.map((s) => [s.t, s[rk('rx') + r] || 0])});
         leg.push({color: cc, label: `${name(t, r)}: sent`}, {color: cc, dash: true, label: `${name(t, r)}: received`});
       });
     } else {                                        // many directions: show the totals
-      ser.push({color: '#2b5fd9', pts: sm.map((s) => [s.t, pairs.reduce((a, [t]) => a + s['tx' + t], 0) / 1e9])});
-      ser.push({color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, pairs.reduce((a, [, r]) => a + s['rx' + r], 0) / 1e9])});
+      ser.push({color: '#2b5fd9', pts: sm.map((s) => [s.t, pairs.reduce((a, [t]) => a + (s[rk('tx') + t] || 0), 0)])});
+      ser.push({color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, pairs.reduce((a, [, r]) => a + (s[rk('rx') + r] || 0), 0)])});
       leg.push({color: '#2b5fd9', label: `Sent, all ${pairs.length} directions`}, {color: '#2b5fd9', dash: true, label: 'Received, all directions'});
     }
-    drawChart($('#stlChart'), ser, T ? T.duration : 30);
+    drawChart($('#stlChart'), ser, T ? T.duration : 30, rateAxis(ser));
     legend($('#stlLegend'), leg);
     renderStlResult(T);
   } else {
@@ -496,10 +519,12 @@ function renderLive(kind) {
     $('#aFlows').textContent = live ? int(last.flows) : '–';
     const ap = T ? (T.params.pairs || [0]) : selectedPairs('astf');
     const cl = ap.map((k) => 2 * k), sv = ap.map((k) => 2 * k + 1), sum = (s, ps) => ps.reduce((a, p) => a + (s['tx' + p] || 0), 0);
-    $('#aTput').textContent = live ? gbps(sum(last, cl) + sum(last, sv)) : '–';
+    const sumk = (s, ps, k) => ps.reduce((a, p) => a + (s[k + p] || 0), 0);
+    rateTile($('#aTput'), live && sum(last, cl) + sum(last, sv), live && sumk(last, cl.concat(sv), 'txp'), !!live);
     const drops = T && T.result ? T.result.dropped : last ? last.drops : null;
     $('#aDrops').textContent = drops == null ? '–' : int(drops);
     $('#aDrops').parentElement.className = 'tile ' + (drops == null ? '' : drops ? 'bad' : 'good');
+    $('#astfChart').parentElement.previousElementSibling.hidden = !!(T && ['cpsmax', 'concmax'].includes(T.kind));
     if (T && T.kind === 'cpsmax') {
       drawChart($('#astfChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], 30, 'conn/s');
       legend($('#astfLegend'), [{color: 'var(--c0)', label: 'New connections per second (each step)'}]);
@@ -511,10 +536,9 @@ function renderLive(kind) {
       $('#limitSteps').hidden = true; renderConcResult(T); return;
     }
     $('#limitSteps').hidden = true;
-    drawChart($('#astfChart'), [
-      {color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, cl) / 1e9])},
-      {color: '#e07b00', pts: sm.map((s) => [s.t, sum(s, sv) / 1e9])},
-    ], T ? T.duration : 60);
+    const aser = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, sumk(s, cl, rk('tx'))])},
+      {color: '#e07b00', pts: sm.map((s) => [s.t, sumk(s, sv, rk('tx'))])}];
+    drawChart($('#astfChart'), aser, T ? T.duration : 60, rateAxis(aser));
     legend($('#astfLegend'), [{color: 'var(--c0)', label: `Clients → servers (port ${cl.join(', ')} → ${sv.join(', ')})`}, {color: 'var(--c1)', label: 'Servers → clients'}]);
     renderAstfResult(T);
   }
@@ -702,8 +726,9 @@ function renderSoak() {
   const conn = T.params.traffic === 'connections', sm = (T.soak || {}).summary || {}, last = samples[samples.length - 1];
   const ports = T.params.pairs.flatMap((k) => [2 * k, 2 * k + 1]);
   $('#k1l').textContent = conn ? 'New connections' : 'Received';
-  $('#k1').textContent = !last ? '–' : conn ? int(last.cps || 0) : (ports.reduce((a, p) => a + (last['rx' + p] || 0), 0) / 1e9).toFixed(2);
-  $('#k1u').textContent = conn ? 'per second, right now' : 'Gbit/s, right now';
+  if (conn) { $('#k1').textContent = last ? int(last.cps || 0) : '–'; $('#k1u').textContent = 'per second, right now'; }
+  else { $('#k1u').textContent = 'Gbit/s, right now'; rateTile($('#k1'), last && ports.reduce((a, p) => a + (last['rx' + p] || 0), 0), last && ports.reduce((a, p) => a + (last['rxp' + p] || 0), 0), !!last); }
+  $('#soakChart').parentElement.previousElementSibling.hidden = conn;
   $('#k2').textContent = sm.minutes !== undefined ? int(sm.minutes) : '–';
   $('#k3').textContent = sm.minutes !== undefined ? int(sm.problem_minutes) : '–';
   $('#k3').parentElement.classList.toggle('bad', !!sm.problem_minutes);
@@ -711,7 +736,7 @@ function renderSoak() {
   $('#k4').textContent = sm.minutes !== undefined ? int(sm.link_drops) : '–';
   $('#k4').parentElement.classList.toggle('bad', !!sm.link_drops);
   drawMinutes($('#soakChart'), SOAK.minutes, T.duration, conn ? 'astf' : 'stl');
-  legend($('#soakLegend'), [{color: 'var(--c0)', label: conn ? 'New connections per second (minute average)' : 'Gbit/s received (minute average)'}, {color: '#d64545', label: 'Minute with a problem'}]);
+  legend($('#soakLegend'), [{color: 'var(--c0)', label: conn ? 'New connections per second (minute average)' : `${UNIT === 'pkts' ? 'Packets/s' : 'Gbit/s'} received (minute average)`}, {color: '#d64545', label: 'Minute with a problem'}]);
   const evs = (SOAK.events.length >= ((T.soak || {}).events || []).length ? SOAK.events : (T.soak || {}).events) || [];
   $('#soakEvents').innerHTML = evs.length ? evs.slice().reverse().map((e) => `<li class="${['ok', 'link_up'].includes(e.kind) ? 'good' : 'bad'}"><time>${clock(e.t)}</time><span>${esc(e.text)}</span></li>`).join('')
     : '<li class="muted">Nothing yet. Problems and recoveries are listed here with the time.</li>';
@@ -729,7 +754,8 @@ function drawMinutes(canvas, ms, duration, kind) {
   if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
   const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const L = 52, R = 12, T = 12, B = 30, w = W - L - R, h = H - T - B;
-  const val = (m) => kind === 'astf' ? (m.cps || 0) : m.rx / 1e9;
+  const pk = kind !== 'astf' && UNIT === 'pkts', [pd, pl] = pk ? pktUnit(Math.max(0, ...ms.map((m) => m.rxp || 0))) : [1e9, 'Gbit/s'];
+  const val = (m) => kind === 'astf' ? (m.cps || 0) : pk ? (m.rxp || 0) / pd : m.rx / 1e9;
   const ymax = Math.max(0, ...ms.map(val));
   const step = niceStep((ymax || 1) * 1.1 / 4), top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
   const xmax = Math.max(duration || 0, 600, ...ms.map((m) => m.end || m.t + 60));
@@ -737,7 +763,7 @@ function drawMinutes(canvas, ms, duration, kind) {
   g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.lineWidth = 1;
   g.textAlign = 'right'; g.textBaseline = 'middle';
   for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
-  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(kind === 'astf' ? 'conn/s' : 'Gbit/s', 0, 0); g.restore();
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(kind === 'astf' ? 'conn/s' : pl, 0, 0); g.restore();
   g.textAlign = 'center'; g.textBaseline = 'top';
   const hours = xmax >= 3 * 3600, xs = hours ? niceStep(xmax / 3600 / 6) * 3600 : niceStep(xmax / 60 / 6) * 60;
   for (let v = 0; v <= xmax + 1e-9; v += xs) { g.textAlign = X(v) > L + w - 30 ? 'right' : 'center'; g.fillText(hours ? `${v / 3600} h` : `${v / 60} min`, X(v), T + h + 8); }
@@ -996,10 +1022,10 @@ function renderSuite() {
   const ports = ps.flatMap((k) => [2 * k, 2 * k + 1]);
   const sum = (s, key) => ports.reduce((a, p) => a + (s[key + p] || 0), 0);
   const sm = T ? samples : [], last = sm[sm.length - 1];
-  $('#uSent').textContent = live && last ? gbps(sum(last, 'tx')) : '–';
-  $('#uRecv').textContent = live && last ? gbps(sum(last, 'rx')) : '–';
-  drawChart($('#suiteChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, 'tx') / 1e9])},
-    {color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, sum(s, 'rx') / 1e9])}], T && cur != null ? steps[cur].duration : 30);
+  rateTile($('#uSent'), last && sum(last, 'tx'), last && sum(last, 'txp'), !!(live && last));
+  rateTile($('#uRecv'), last && sum(last, 'rx'), last && sum(last, 'rxp'), !!(live && last));
+  const user = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, rk('tx'))])}, {color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, sum(s, rk('rx'))])}];
+  drawChart($('#suiteChart'), user, T && cur != null ? steps[cur].duration : 30, rateAxis(user));
   legend($('#suiteLegend'), [{color: '#2b5fd9', label: 'Sent (current step)'}, {color: '#2b5fd9', dash: true, label: 'Received'}]);
   // final result
   const el = $('#suiteResult');

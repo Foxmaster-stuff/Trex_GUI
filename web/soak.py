@@ -44,6 +44,8 @@ class SoakWatcher:
         b["n"] += 1
         b["tx_bps"] += r.get("tx_bps", 0)
         b["rx_bps"] += r.get("rx_bps", 0)
+        b["tx_pps"] += r.get("tx_pps", 0)
+        b["rx_pps"] += r.get("rx_pps", 0)
         if r.get("lat") is not None:
             b["lat"] = max(b["lat"] or 0, r["lat"])
         if r.get("lat_max") is not None:
@@ -75,13 +77,14 @@ class SoakWatcher:
 
     # ------------------------------------------------------------------ minutes
     def _new_bucket(self, r):
-        return {"start": r["t"], "first": r, "last": r, "n": 0, "tx_bps": 0.0, "rx_bps": 0.0, "lat": None,
+        return {"start": r["t"], "first": r, "last": r, "n": 0, "tx_bps": 0.0, "rx_bps": 0.0, "tx_pps": 0.0, "rx_pps": 0.0, "lat": None,
                 "lat_max": None, "cps": 0.0, "flows": 0}
 
     def _close(self, b, partial=False):
         f, l, n = b["first"], b["last"], max(1, b["n"])
         m = {"t": round(b["start"] - self.t0), "end": round(l["t"] - self.t0), "tx": b["tx_bps"] / n,
-             "rx": b["rx_bps"] / n, "bad": []}
+             "rx": b["rx_bps"] / n,
+             "txp": b["tx_pps"] / n, "rxp": b["rx_pps"] / n, "bad": []}
         if self.mode == "packets":
             sent = l["sent"] - f["sent"]
             recv = l["recv"] - f["recv"]
@@ -183,4 +186,6 @@ class SoakWatcher:
         s["avg_tx_bps"] = sum(m["tx"] for m in ms) / len(ms) if ms else 0
         s["avg_rx_bps"] = sum(m["rx"] for m in ms) / len(ms) if ms else 0
         s["min_rx_bps"] = min([m["rx"] for m in ms if not m.get("partial")] or [0])
+        s["avg_rx_pps"] = sum(m.get("rxp", 0) for m in ms) / len(ms) if ms else 0
+        s["min_rx_pps"] = min([m.get("rxp", 0) for m in ms if not m.get("partial")] or [0])
         return s
