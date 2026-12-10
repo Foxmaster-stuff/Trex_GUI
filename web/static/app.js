@@ -179,7 +179,7 @@ async function loadAuto() {
   try {
     const tk = (await api('/api/tokens')).tokens;
     $('#tokList').innerHTML = !tk.length ? '<p class="empty">No API tokens yet. Create one to let a script use the tester.</p>' : `<table class="res"><thead><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>
-      ${tk.map((t) => `<tr><td><b>${esc(t.name)}</b><small><code>${esc(t.prefix)}…</code></small></td><td>${dt(t.created)}</td><td>${t.last_used ? dt(t.last_used) : '<span class="muted">never</span>'}</td>
+      ${tk.map((t) => `<tr><td><b>${esc(t.name)}</b> ${t.scope === 'read' ? '<span class="badge skipped">read-only</span>' : ''}<small><code>${esc(t.prefix)}…</code></small></td><td>${dt(t.created)}</td><td>${t.last_used ? dt(t.last_used) : '<span class="muted">never</span>'}</td>
         <td class="act"><button type="button" class="linkbtn del" data-tdel="${t.id}">Delete</button></td></tr>`).join('')}</tbody></table>`;
   } catch (x) { $('#tokList').textContent = x.message; }
   apiHelp();
@@ -207,7 +207,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
 $('#btnTok').onclick = async () => {
   try {
-    const r = await api('/api/tokens', {name: $('#tokName').value.trim()});
+    const r = await api('/api/tokens', {name: $('#tokName').value.trim(), scope: $('#tokScope').value});
     $('#tokName').value = '';
     $('#tokNew').hidden = false;
     $('#tokNew').innerHTML = `<div class="regress better"><b>Token "${esc(r.name)}" created.</b> Copy it now: it is shown only this once.<pre>${esc(r.token)}</pre></div>`;
@@ -483,15 +483,70 @@ $('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sw
 // ------------------------------------------------------------------ header actions
 $('#btnLogout').onclick = () => api('/api/logout', {}).finally(() => location.reload());
 $('#btnHelp').onclick = () => $('#dlgHelp').showModal();
-$('#btnPw').onclick = () => { $('#pwForm').reset(); $('#pwMsg').textContent = ''; $('#dlgPw').showModal(); };
-$('#pwForm').addEventListener('submit', async (e) => {
-  if (e.submitter && e.submitter.value === 'cancel') return;
-  e.preventDefault();
+// ------------------------------------------------------------------ access: passwords, read-only, https
+function showAccess(a) {
+  $('#acViewerState').textContent = a.viewer ? 'on' : 'off'; $('#acViewerState').className = 'badge ' + (a.viewer ? 'pass' : 'skipped');
+  const h = a.https, c = h.cert;
+  $('#acHttpsState').textContent = h.active ? (h.only ? 'on, https only' : 'on') : 'off';
+  $('#acHttpsState').className = 'badge ' + (h.active ? 'pass' : 'skipped');
+  $('#acOn').checked = h.enabled; $('#acOnly').checked = h.only; $('#acPort').value = h.port;
+  const host = location.hostname, hurl = `https://${host}${h.port === 443 ? '' : ':' + h.port}/`;
+  $('#acHttpsHelp').innerHTML = (h.active ? `The page is also at <a href="${hurl}">${esc(hurl)}</a>${h.here ? ' (you are using it now)' : ''}.`
+    : 'Encrypts the page, passwords and API calls on the network.') +
+    (h.error ? ` <span class="warntxt">${esc(h.error)}; the page stays on plain http.</span>` : '') +
+    ' With the tester\'s own (self-signed) certificate, browsers warn the first time: check that the address is right and continue. Use your own certificate to avoid the warning.';
+  $('#acCert').innerHTML = !c ? 'No certificate yet: one is created when you turn https on.' : c.error ? esc(c.error)
+    : `Certificate: <b>${c.self_signed ? 'self-signed' : esc(c.issuer)}</b>, valid until ${esc(new Date(c.expires * 1000).toLocaleDateString())}, for ${esc((c.names || []).join(', ') || c.subject)}.` +
+      (c.expires && c.expires * 1000 - Date.now() < 30 * 86400e3 ? ' <span class="warntxt">It expires soon.</span>' : '');
+}
+async function loadAccess() { showAccess(await api('/api/access')); }
+const acMsg = (t) => { $('#acMsg').textContent = t; };
+async function restartTo(url, text) {
+  acMsg(text);
+  await new Promise((ok) => setTimeout(ok, 5000));
+  location.href = url;
+}
+$('#btnPw').onclick = () => { $('#accForm').reset(); acMsg(''); loadAccess().catch((x) => acMsg(x.message)); $('#dlgAccess').showModal(); };
+$('#btnPwNew').onclick = async () => {
   try {
-    await api('/api/password', {current: $('#pwCur').value, new: $('#pwNew').value});
-    $('#dlgPw').close(); alert('Password changed. Tell the other users the new password.');
-  } catch (x) { $('#pwMsg').textContent = x.message; }
-});
+    await api('/api/password', {current: $('#acCur').value, new: $('#pwNew').value});
+    $('#pwNew').value = ''; acMsg('✓ Full access password changed. Tell the other full access users the new one.');
+  } catch (x) { acMsg(x.message); }
+};
+$('#btnViewer').onclick = async () => {
+  try { showAccess(await api('/api/access/viewer', {current: $('#acCur').value, password: $('#acViewer').value})); $('#acViewer').value = ''; acMsg('✓ Read-only password set. Anyone signed in with the old one is signed out.'); } catch (x) { acMsg(x.message); }
+};
+$('#btnViewerOff').onclick = async () => {
+  try { showAccess(await api('/api/access/viewer', {current: $('#acCur').value, off: true})); acMsg('✓ Read-only access is off, and read-only users are signed out.'); } catch (x) { acMsg(x.message); }
+};
+$('#btnHttps').onclick = async () => {
+  try {
+    if ($('#acOnly').checked && !confirm('Only https: plain http addresses will be sent to https, and scripts must use https (curl -k for the self-signed certificate). Continue?')) return;
+    const r = await api('/api/access/https', {enabled: $('#acOn').checked, only: $('#acOnly').checked, port: +$('#acPort').value});
+    showAccess(r);
+    await restartTo(r.go, `Saved. The tester restarts and opens ${r.go} in a few seconds…`);
+  } catch (x) { acMsg(x.message); }
+};
+$('#btnCertGen').onclick = async () => {
+  try {
+    if (!confirm('Create a new self-signed certificate? Browsers will warn once more for the new one.')) return;
+    const r = await api('/api/access/cert', {generate: true}); showAccess(r);
+    if (r.restarting) await restartTo(location.href, 'New certificate made. The tester restarts to use it…'); else acMsg('✓ Certificate made. Turn https on to use it.');
+  } catch (x) { acMsg(x.message); }
+};
+$('#btnCertUp').onclick = async () => {
+  try {
+    const r = await api('/api/access/cert', {cert: $('#acCertPem').value, key: $('#acKeyPem').value}); showAccess(r);
+    $('#acKeyPem').value = '';
+    if (r.restarting) await restartTo(location.href, 'Certificate saved. The tester restarts to use it…'); else acMsg('✓ Certificate saved. Turn https on to use it.');
+  } catch (x) { acMsg(x.message); }
+};
+// Read-only sign-in: hide every control that would change something (the server refuses them anyway).
+function setReadOnly() {
+  document.body.classList.add('ro');
+  $('#roPill').hidden = false;
+  document.querySelectorAll('#devName, #devVersion').forEach((i) => { i.readOnly = true; });
+}
 
 // ------------------------------------------------------------------ chart
 function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
@@ -1321,7 +1376,8 @@ async function poll() {
     if (st.samples.length) samples = samples.concat(st.samples);
     since = st.next;
     const first = !S; S = st;
-    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (st.role === 'viewer' && !document.body.classList.contains('ro')) setReadOnly();
+    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

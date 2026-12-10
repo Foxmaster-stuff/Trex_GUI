@@ -98,6 +98,7 @@ $('#btnPrint').onclick = () => window.print();
 const run = () => show().catch((x) => { $('#page').innerHTML = `<p class="err">${esc(x.message)}</p>`; });
 (async () => {
   try {
+    try { if ((await get('/api/me')).role === 'viewer') document.body.classList.add('ro'); } catch (x) { /* ignore */ }
     devices = (await get('/api/versions')).devices;
     if (!devices.length) { $('#page').innerHTML = '<p class="loading">No saved results with a device name yet.</p>'; return; }
     $('#vDev').innerHTML = devices.map((d) => `<option value="${esc(d.device)}">${esc(d.device)}</option>`).join('');

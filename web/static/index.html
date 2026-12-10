@@ -19,7 +19,8 @@
     <button class="ghost" id="btnAuto" title="Scheduled tests and the API for scripts">🕑 Automation</button>
     <button class="ghost" id="btnBackup" title="Download or restore everything the tester has saved, and clean up old results">💾 Backup</button>
     <button class="ghost" id="btnHelp">How it works</button>
-    <button class="ghost" id="btnPw">Change password</button>
+    <button class="ghost" id="btnPw" title="Passwords, read-only access and https">🔒 Access</button>
+    <span class="pill ro-pill" id="roPill" hidden title="You signed in with the read-only password">👁 Read-only</span>
     <button class="ghost" id="btnLogout">Sign out</button>
   </div>
 </header>
@@ -695,14 +696,32 @@
 </main>
 
 <!-- dialogs -->
-<dialog id="dlgPw">
-  <form method="dialog" id="pwForm">
-    <h2>Change the shared password</h2>
-    <p class="sub">Everyone who uses this page uses the same password. Changing it signs everyone else out.</p>
-    <label>Current password <input type="password" id="pwCur" autocomplete="current-password" required></label>
-    <label>New password <input type="password" id="pwNew" autocomplete="new-password" minlength="4" required></label>
-    <p class="formmsg" id="pwMsg" role="alert"></p>
-    <div class="actions"><button class="primary" value="ok">Change password</button><button class="secondary" value="cancel" formnovalidate>Cancel</button></div>
+<dialog id="dlgAccess">
+  <form method="dialog" id="accForm">
+    <h2>Access and security</h2>
+    <p class="sub">Who can use this tester, and how the page is reached. Changes here need your current password.</p>
+    <label>Your current password <input type="password" id="acCur" autocomplete="current-password"></label>
+    <h3>Full access password</h3>
+    <p class="help">Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out (read-only users stay signed in).</p>
+    <div class="row"><input type="password" id="pwNew" autocomplete="new-password" placeholder="New full access password"><button type="button" class="secondary" id="btnPwNew">Change</button></div>
+    <h3>Read-only password <span id="acViewerState" class="badge"></span></h3>
+    <p class="help">For colleagues: they sign in with this password and can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start or stop tests or change anything.</p>
+    <div class="row"><input type="password" id="acViewer" autocomplete="new-password" placeholder="New read-only password"><button type="button" class="secondary" id="btnViewer">Set</button><button type="button" class="secondary" id="btnViewerOff">Turn off</button></div>
+    <h3>HTTPS <span id="acHttpsState" class="badge"></span></h3>
+    <p class="help" id="acHttpsHelp"></p>
+    <label class="check"><input type="checkbox" id="acOn"> Turn on https on port <input type="number" id="acPort" min="1" max="65535" value="443"></label>
+    <label class="check"><input type="checkbox" id="acOnly"> Only https: plain <code>http://</code> addresses are sent to <code>https://</code> (scripts must use https too)</label>
+    <div class="row"><button type="button" class="primary" id="btnHttps">Save and restart</button></div>
+    <div id="acCert" class="help"></div>
+    <div class="row"><button type="button" class="secondary" id="btnCertGen">Create a new self-signed certificate</button></div>
+    <details class="adv"><summary>Use your own certificate</summary>
+      <p class="help">Paste the certificate (with any intermediate certificates after it) and its private key, both in PEM format. The key must not have a passphrase.</p>
+      <textarea id="acCertPem" rows="5" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      <textarea id="acKeyPem" rows="5" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+      <div class="row"><button type="button" class="secondary" id="btnCertUp">Use this certificate</button></div>
+    </details>
+    <p class="formmsg" id="acMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel" formnovalidate>Close</button></div>
   </form>
 </dialog>
 
@@ -783,7 +802,7 @@
     <p class="help">To add one, set up a test on any tab and press <b>🕑 Schedule…</b> next to the Start button. If another test is running when one is due, it waits up to an hour, then it is skipped.</p>
     <h3>API for scripts</h3>
     <div id="tokList"></div>
-    <div class="row"><input id="tokName" placeholder="Name for a new token, e.g. CI pipeline" maxlength="60"><button type="button" class="secondary" id="btnTok">Create token</button></div>
+    <div class="row"><input id="tokName" placeholder="Name for a new token, e.g. CI pipeline" maxlength="60"><select id="tokScope" title="What the token may do"><option value="full">Full access (run tests)</option><option value="read">Read-only (status and results)</option></select><button type="button" class="secondary" id="btnTok">Create token</button></div>
     <div id="tokNew" hidden></div>
     <details class="adv"><summary>Examples</summary><div id="apiHelp"></div></details>
     <p class="formmsg" id="autoMsg" role="alert"></p>

@@ -72,3 +72,6 @@ tr.tgtform td { border-bottom: 0; }
 .toolbar a.tl { font-weight: 600; }
 .toolbar .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 13.5px; margin-left: 12px; }
 .toolbar .pick select { font: inherit; padding: 4px 6px; border: 1px solid #b9c2d2; border-radius: 6px; color: var(--text); max-width: 220px; }
+body.ro .settgt, body.ro .deltgt, body.ro th.noprint, body.ro td.r { display: none; }
+body.ro .dev input { border-color: transparent !important; }
+body.ro p.note.noprint { display: none; }

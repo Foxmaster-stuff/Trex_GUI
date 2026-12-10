@@ -47,15 +47,17 @@ class TokenStore:
     def _hash(tok):
         return hashlib.sha256(tok.encode()).hexdigest()
 
-    def create(self, name):
+    def create(self, name, scope="full"):
         name = str(name or "").strip()[:60]
+        if scope not in ("full", "read"):
+            raise ValueError("A token is either full access or read-only")
         if not name:
             raise ValueError("Give the token a name, for example CI pipeline")
         if len(self.tokens) >= 50:
             raise ValueError("At most 50 tokens. Delete one you no longer use.")
         tok = "trex_" + secrets.token_urlsafe(30)
         e = {"id": secrets.token_hex(6), "name": name, "hash": self._hash(tok), "prefix": tok[:9],
-             "created": time.time(), "last_used": None}
+             "created": time.time(), "last_used": None, "scope": scope}
         with self.lock:
             self.tokens.append(e)
             _save(self.path, self.tokens)
@@ -63,7 +65,7 @@ class TokenStore:
 
     @staticmethod
     def public(e):
-        return {k: e[k] for k in ("id", "name", "prefix", "created", "last_used")}
+        return dict({k: e[k] for k in ("id", "name", "prefix", "created", "last_used")}, scope=e.get("scope") or "full")
 
     def list(self):
         return [self.public(e) for e in self.tokens]

@@ -321,6 +321,11 @@ function targetsSection(rec) {
       <td>${c.ok ? '<b class="btxt">✔ met</b>' : `<b class="wtxt">✖ missed</b>${c.gap_pct != null && c.unit !== '%' && Math.abs(c.gap_pct) < 1000 ? ` <span class="note">by ${num(Math.abs(c.gap_pct), 1)} %</span>` : ''}`}</td>
       <td class="noprint r"><a href="#" class="deltgt" data-id="${esc(c.id)}">Remove</a></td></tr>`).join('')}</tbody></table>`;
 }
+let roCache = null;
+async function readOnly() {
+  if (roCache === null) { try { roCache = (await get('/api/me')).role === 'viewer'; } catch (x) { roCache = false; } }
+  return roCache;
+}
 async function post(path, body) {
   const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
   const j = await r.json();
@@ -402,6 +407,11 @@ async function showOne(id) {
     <div class="notesprint" id="notesPrint">${esc(rec.notes || '–')}</div>`;
   o += `<footer><span>TRex Traffic Tester on ${esc(rec.host || '')}</span><span>${esc(rec.id)}</span></footer>`;
   $('#page').innerHTML = o;
+  if (await readOnly()) {
+    document.body.classList.add('ro');
+    ['#dev', '#ver', '#notes'].forEach((q) => { const el = $(q); if (el) el.readOnly = true; });
+    return;
+  }
   wireTargets(rec);
   let timer = null;
   const save = () => {

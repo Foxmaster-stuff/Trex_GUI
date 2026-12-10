@@ -21,6 +21,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 import backup  # noqa: E402  (same folder, no TRex needed)
+from access import Tls  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
@@ -75,6 +76,27 @@ def check_password(conf, pw):
     return hmac.compare_digest(_hash(pw, conf["salt"]), conf["pw_hash"])
 
 
+def login_role(conf, pw):
+    """Which access a password gives: admin (everything), viewer (look only), or None."""
+    if check_password(conf, pw):
+        return "admin"
+    v = conf.get("viewer")
+    if v and hmac.compare_digest(_hash(pw, v["salt"]), v["hash"]):
+        return "viewer"
+    return None
+
+
+def set_viewer_password(conf, pw):
+    """None turns the read-only login off. Either way, read-only sessions are signed out."""
+    if pw is None:
+        conf.pop("viewer", None)
+    else:
+        salt = secrets.token_hex(16)
+        conf["viewer"] = {"salt": salt, "hash": _hash(pw, salt)}
+    conf["viewer_secret"] = secrets.token_hex(32)
+    save_conf(conf)
+
+
 def set_password(conf, pw):
     conf["salt"] = secrets.token_hex(16)
     conf["pw_hash"] = _hash(pw, conf["salt"])
@@ -82,19 +104,43 @@ def set_password(conf, pw):
     save_conf(conf)
 
 
-def make_token(conf):
-    exp = str(int(time.time()) + SESSION_DAYS * 86400)
-    sig = hmac.new(conf["secret"].encode(), exp.encode(), hashlib.sha256).hexdigest()
-    return exp + "." + sig
+def _role_secret(conf, role):
+    if role == "viewer":
+        if "viewer_secret" not in conf:
+            conf["viewer_secret"] = secrets.token_hex(32)
+            save_conf(conf)
+        return conf["viewer_secret"]
+    return conf["secret"]
 
 
-def token_ok(conf, tok):
+def make_token(conf, role="admin"):
+    msg = "%d.%s" % (int(time.time()) + SESSION_DAYS * 86400, role)
+    sig = hmac.new(_role_secret(conf, role).encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return msg + "." + sig
+
+
+def token_role(conf, tok):
+    """The role of a session cookie, or None. Old cookies (exp.sig) were full access."""
     try:
-        exp, sig = tok.split(".", 1)
-        good = hmac.new(conf["secret"].encode(), exp.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+        parts = tok.split(".")
+        if len(parts) == 2:
+            exp, role, msg = parts[0], "admin", parts[0]
+        else:
+            exp, role = parts[0], parts[1]
+            msg = exp + "." + role
+            if role not in ("admin", "viewer"):
+                return None
+        if role == "viewer" and not conf.get("viewer"):
+            return None
+        good = hmac.new(_role_secret(conf, role).encode(), msg.encode(), hashlib.sha256).hexdigest()
+        return role if hmac.compare_digest(parts[-1], good) and int(exp) > time.time() else None
     except Exception:
-        return False
+        return None
+
+
+def session_cookie(conf, role, secure):
+    return "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d%s" % (
+        COOKIE, make_token(conf, role), SESSION_DAYS * 86400, "; Secure" if secure else "")
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -104,6 +150,11 @@ class Handler(BaseHTTPRequestHandler):
     engine = None
     tokens = None
     sched = None
+    tls = None
+    tls_active = False
+    tls_error = None
+    tls_port = 443
+    https_only = False
     fails = {}                      # ip -> [count, first_ts]  (simple login throttle)
     fails_lock = threading.Lock()
 
@@ -111,24 +162,56 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # --- helpers
-    def _cookie_authed(self):
+    def _cookie_role(self):
         for part in self.headers.get("Cookie", "").split(";"):
             k, _, v = part.strip().partition("=")
-            if k == COOKIE and token_ok(self.conf, v):
-                return True
-        return False
+            if k == COOKIE:
+                r = token_role(self.conf, v)
+                if r:
+                    return r
+        return None
 
-    def _authed(self):
-        """Signed-in browser, or a script with an API token (Authorization: Bearer trex_...)."""
-        if self._cookie_authed():
-            return True
+    def _cookie_authed(self):
+        """A browser signed in with the full-access password."""
+        return self._cookie_role() == "admin"
+
+    def _role(self):
+        """admin | viewer | None: signed-in browser, or a script with an API token (Bearer trex_...)."""
+        r = self._cookie_role()
+        if r:
+            return r
         auth = self.headers.get("Authorization", "")
         if auth.startswith("Bearer ") and self.tokens is not None:
-            return self.tokens.check(auth[7:].strip()) is not None
-        return False
+            e = self.tokens.check(auth[7:].strip())
+            if e:
+                return "viewer" if e.get("scope") == "read" else "admin"
+        return None
+
+    def _authed(self):
+        return self._role() is not None
+
+    def _tls(self):
+        return bool(getattr(self.server, "is_tls", False))
+
+    def _https_redirect(self):
+        """HTTPS only: send plain-http visitors to the https address (True if answered)."""
+        if not (Handler.tls_active and Handler.https_only) or self._tls():
+            return False
+        hh = self.headers.get("Host") or "localhost"
+        host = hh if hh.endswith("]") else hh.rsplit(":", 1)[0]
+        port = Handler.tls_port
+        url = "https://%s%s%s" % (host, "" if port == 443 else ":%d" % port, self.path)
+        if self.command in ("GET", "HEAD"):
+            self.send_response(301)
+            self.send_header("Location", url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._send(403, {"error": "This tester only accepts https. Use %s" % url})
+        return True
 
     def _base_url(self):
-        return "http://%s" % (self.headers.get("Host") or "localhost")
+        return "%s://%s" % ("https" if self._tls() else "http", self.headers.get("Host") or "localhost")
 
     def _run_api(self, body):
         """Start a test (or repeat a saved one); with wait=true, answer only when it has finished."""
@@ -203,9 +286,76 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype)
 
     # --- routes
+    def _access_info(self):
+        h = self.conf.get("https") or {}
+        return {"viewer": bool(self.conf.get("viewer")),
+                "https": {"enabled": bool(h.get("enabled")), "only": bool(h.get("only")), "port": int(h.get("port") or 443),
+                          "active": Handler.tls_active, "here": self._tls(), "cert": Handler.tls.info(),
+                          "error": Handler.tls_error},
+                "http_port": int(os.environ.get("TREX_WEB_PORT") or self.conf["port"]), "ips": Handler.tls.local_ips()}
+
+    def _restart_soon(self):
+        threading.Timer(1.5, lambda: os._exit(0)).start()      # systemd starts the service again
+
+    def _access_post(self, what, body):
+        if what == "viewer":
+            if not check_password(self.conf, str(body.get("current", ""))):
+                return self._send(403, {"error": "Your current (full access) password is wrong"})
+            if body.get("off"):
+                set_viewer_password(self.conf, None)
+                return self._send(200, self._access_info())
+            pw = str(body.get("password", ""))
+            if len(pw) < 4:
+                return self._send(400, {"error": "Use at least 4 characters"})
+            if check_password(self.conf, pw):
+                return self._send(400, {"error": "The read-only password must differ from the full access password"})
+            set_viewer_password(self.conf, pw)
+            return self._send(200, self._access_info())
+        if what == "cert":
+            if body.get("generate"):
+                Handler.tls.generate()
+            else:
+                Handler.tls.upload(body.get("cert"), body.get("key"))
+            restart = bool((self.conf.get("https") or {}).get("enabled"))
+            if restart:
+                self._restart_soon()
+            return self._send(200, dict(self._access_info(), restarting=restart))
+        if what == "https":
+            try:
+                port = int(body.get("port") or 443)
+            except Exception:
+                raise ValueError("The https port must be a number")
+            http_port = int(os.environ.get("TREX_WEB_PORT") or self.conf["port"])
+            if not 1 <= port <= 65535 or port == http_port:
+                raise ValueError("Pick a free port for https, not %d (that is the http port)" % http_port)
+            on = bool(body.get("enabled"))
+            if on and not Handler.tls.have():
+                Handler.tls.generate()
+            self.conf["https"] = {"enabled": on, "only": on and bool(body.get("only")), "port": port}
+            save_conf(self.conf)
+            self._restart_soon()
+            host = (self.headers.get("Host") or "localhost").rsplit(":", 1)[0]
+            go = ("https://%s%s/" % (host, "" if port == 443 else ":%d" % port)) if on else \
+                 ("http://%s%s/" % (host, "" if http_port == 80 else ":%d" % http_port))
+            return self._send(200, dict(self._access_info(), restarting=True, go=go))
+        return self._send(404, {"error": "not found"})
+
     def do_GET(self):
+        if self._https_redirect():
+            return
         url = urlparse(self.path)
         p = url.path
+        if p in ("/api/backup", "/api/alerts", "/api/access") and self._role() == "viewer":
+            return self._send(403, {"error": "Read-only access cannot see this"})
+        if p == "/api/me":
+            r = self._role()
+            if not r:
+                return self._send(401, {"error": "login required"})
+            return self._send(200, {"role": r, "https": self._tls()})
+        if p == "/api/access":
+            if not self._cookie_authed():
+                return self._send(401, {"error": "sign in on the page for this"})
+            return self._send(200, self._access_info())
         if p in ("/", "/index.html"):
             return self._static("index.html" if self._authed() else "login.html")
         if p.startswith("/static/"):
@@ -221,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 since = int(since)
             except ValueError:
                 since = 0
-            return self._send(200, self.engine.status(since))
+            return self._send(200, dict(self.engine.status(since), role=self._role()))
         if p == "/dashboard":
             return self._static("dashboard.html" if self._authed() else "login.html")
         if p == "/report":
@@ -329,6 +479,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": str(e)})
 
     def do_POST(self):
+        if self._https_redirect():
+            return
         p = urlparse(self.path).path
         if p == "/api/restore/upload":
             origin = self.headers.get("Origin")
@@ -358,12 +510,12 @@ class Handler(BaseHTTPRequestHandler):
                     cnt, first = 0, time.time()
                 if cnt >= 10:
                     return self._send(429, {"error": "Too many wrong passwords. Try again in 5 minutes."})
-            if check_password(self.conf, str(body.get("password", ""))):
+            role = login_role(self.conf, str(body.get("password", "")))
+            if role:
                 with self.fails_lock:
                     self.fails.pop(ip, None)
-                cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
-                    COOKIE, make_token(self.conf), SESSION_DAYS * 86400)
-                return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+                return self._send(200, {"ok": True, "role": role},
+                                  headers={"Set-Cookie": session_cookie(self.conf, role, self._tls())})
             with self.fails_lock:
                 self.fails[ip] = [cnt + 1, first]
             time.sleep(1)
@@ -374,10 +526,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True},
                               headers={"Set-Cookie": "%s=; Path=/; Max-Age=0" % COOKIE})
 
-        if not self._authed():
+        role = self._role()
+        if not role:
             return self._send(401, {"error": "login required"})
+        if role != "admin":
+            return self._send(403, {"error": "Read-only access: you can watch tests and open results, but not start or change anything."})
 
         try:
+            if p.startswith("/api/access/"):
+                if not self._cookie_authed():
+                    return self._send(403, {"error": "Sign in on the page for this; API tokens cannot do it"})
+                return self._access_post(p[len("/api/access/"):], body)
             if p == "/api/ports":
                 warns = self.engine.set_ports(body.get("ports", []))
                 return self._send(200, {"ok": True, "warnings": warns})
@@ -426,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._cookie_authed():
                     return self._send(403, {"error": "Sign in on the page for this; API tokens cannot do it"})
             if p == "/api/tokens":
-                return self._send(200, self.tokens.create(body.get("name")))
+                return self._send(200, self.tokens.create(body.get("name"), body.get("scope") or "full"))
             if p.startswith("/api/tokens/") and p.endswith("/delete"):
                 self.tokens.delete(p[len("/api/tokens/"):-len("/delete")])
                 return self._send(200, {"ok": True})
@@ -444,10 +603,10 @@ class Handler(BaseHTTPRequestHandler):
                 new = str(body.get("new", ""))
                 if len(new) < 4:
                     return self._send(400, {"error": "Use at least 4 characters"})
+                if login_role(self.conf, new) == "viewer":
+                    return self._send(400, {"error": "Use a different password than the read-only one"})
                 set_password(self.conf, new)
-                cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
-                    COOKIE, make_token(self.conf), SESSION_DAYS * 86400)
-                return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+                return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie(self.conf, "admin", self._tls())})
         except ValueError as e:
             return self._send(400, {"error": str(e)})
         except Exception as e:
@@ -471,9 +630,27 @@ def main():
     Handler.tokens = TokenStore(DATA)
     Handler.sched = Scheduler(Handler.engine, DATA)
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
+    Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])
     srv = ThreadingHTTPServer((conf["listen"], port), Handler)
     srv.daemon_threads = True
+    h = conf.get("https") or {}
+    if h.get("enabled"):
+        # If https cannot start (bad certificate, port taken), the page stays reachable on plain http.
+        try:
+            hport = int(h.get("port") or 443)
+            ctx = Handler.tls.context()
+            tsrv = ThreadingHTTPServer((conf["listen"], hport), Handler)
+            tsrv.daemon_threads = True
+            # the TLS handshake happens in each request's own thread, so a slow client blocks nobody
+            tsrv.socket = ctx.wrap_socket(tsrv.socket, server_side=True, do_handshake_on_connect=False)
+            tsrv.is_tls = True
+            threading.Thread(target=tsrv.serve_forever, daemon=True).start()
+            Handler.tls_active, Handler.tls_port, Handler.https_only = True, hport, bool(h.get("only"))
+            print("TRex web UI on https://%s:%s%s" % (conf["listen"], hport, " (http redirects there)" if h.get("only") else ""), flush=True)
+        except Exception as e:
+            Handler.tls_error = "https could not start: %s" % e
+            print(Handler.tls_error, flush=True)
     print("TRex web UI on http://%s:%s" % (conf["listen"], port), flush=True)
     srv.serve_forever()
 
