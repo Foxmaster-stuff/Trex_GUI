@@ -160,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 since = 0
             return self._send(200, self.engine.status(since))
+        if p == "/dashboard":
+            return self._static("dashboard.html" if self._authed() else "login.html")
         if p == "/report":
             return self._static("report.html" if self._authed() else "login.html")
         if p == "/api/results" or p.startswith("/api/results/"):

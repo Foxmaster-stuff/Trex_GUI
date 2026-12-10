@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard – TRex Traffic Tester</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/static/favicon.svg" alt=""><b>TRex dashboard</b><small id="host"></small></div>
+  <div id="pill" class="pill"><i></i><span>Connecting…</span></div>
+  <span class="grow"></span>
+  <span id="clock" class="clock"></span>
+  <button id="btnTv" title="Hide the trends and make everything bigger, for a wall screen">Wall screen mode</button>
+  <button id="btnFull" title="Use the whole screen">Full screen</button>
+  <a href="/" class="btn">← Tester</a>
+</header>
+
+<main>
+  <!-- ============ NOW ============ -->
+  <section class="now">
+    <div class="card status" id="statusCard"></div>
+    <div class="tiles">
+      <div class="tile"><small id="t1l">Sent</small><b id="t1">–</b><em id="t1u">Gbit/s</em></div>
+      <div class="tile"><small id="t2l">Received</small><b id="t2">–</b><em id="t2u">Gbit/s</em></div>
+      <div class="tile" id="t3box"><small id="t3l">Lost packets</small><b id="t3">–</b><em id="t3u">of sent</em></div>
+      <div class="tile"><small id="t4l">Delay</small><b id="t4">–</b><em id="t4u">average, µs</em></div>
+    </div>
+    <div class="card chartcard">
+      <h2 id="liveTitle">Live throughput</h2>
+      <canvas id="liveChart"></canvas>
+      <div class="legend" id="liveLegend"></div>
+    </div>
+    <div class="card ports">
+      <h2>Ports</h2>
+      <table id="portTable"></table>
+    </div>
+  </section>
+
+  <!-- ============ TRENDS ============ -->
+  <section class="trends" id="trends">
+    <div class="trendhead">
+      <h2>Trends from saved results</h2>
+      <label>Device <select id="fDev"></select></label>
+      <label>Period <select id="fPeriod">
+        <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option>
+        <option value="90">Last 90 days</option><option value="0">Everything</option></select></label>
+      <label>Add a chart <select id="fAdd"></select></label>
+    </div>
+    <div class="tiles small">
+      <div class="tile"><small>Tests</small><b id="sCount">–</b><em>in this period</em></div>
+      <div class="tile good"><small>Passed</small><b id="sPass">–</b><em id="sPassPct"></em></div>
+      <div class="tile bad"><small>Failed</small><b id="sFail">–</b><em>or could not run</em></div>
+      <div class="tile"><small>Last test</small><b id="sLast" class="txt">–</b><em id="sLastSub"></em></div>
+    </div>
+    <div class="charts" id="charts"></div>
+    <div class="card">
+      <h2>Latest results</h2>
+      <table id="recent" class="recent"></table>
+    </div>
+  </section>
+</main>
+<div id="tip" class="tip" hidden></div>
+<script src="/static/dashboard.js"></script>
+</body>
+</html>

@@ -198,14 +198,15 @@ class ResultStore:
     def _entry(rec):
         e = {k: rec.get(k) for k in ("id", "kind", "title", "device", "notes", "started", "ended", "host")}
         e.update(status=rec["summary"]["status"], headline=rec["summary"]["headline"],
-                 pairs=(rec.get("params") or {}).get("pairs"))
+                 pairs=(rec.get("params") or {}).get("pairs"),
+                 metrics=[m for m in rec["summary"].get("metrics", []) if isinstance(m[1], (int, float))][:80])
         return e
 
     def _load_index(self):
         try:
             with open(self.index_file) as f:
                 idx = json.load(f)
-            if isinstance(idx, list):
+            if isinstance(idx, list) and all("metrics" in e for e in idx):   # older index: rebuild below
                 return idx
         except Exception:
             pass

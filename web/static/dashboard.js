@@ -1,0 +1,260 @@
+'use strict';
+// Dashboard: live view of the running test (wall screen) and trends from saved results.
+const $ = (q, el = document) => el.querySelector(q);
+const $$ = (q, el = document) => [...el.querySelectorAll(q)];
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const fmt = (n, d = 2) => (n == null || isNaN(n) ? '–' : (+n).toLocaleString('en-US', {maximumFractionDigits: d}));
+const gb = (bps) => fmt((bps || 0) / 1e9, (bps || 0) >= 10e9 ? 1 : 2);
+function secs(s) {
+  s = Math.max(0, Math.round(s || 0));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+}
+const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
+const dateStr = (t) => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+const ST = {pass: 'Passed', fail: 'Failed', warn: 'Check', info: 'Measured', error: 'Could not run', stopped: 'Stopped'};
+const PALETTE = ['#5b8cff', '#f5a524', '#3ccf6e', '#c77dff', '#4dd4d4', '#ff7eb3', '#b5c94c', '#ff8a5b'];
+
+async function get(path) {
+  const r = await fetch(path);
+  if (r.status === 401) { location.href = '/'; throw new Error('signed out'); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+// ------------------------------------------------------------------ canvas helper
+function setup(canvas) {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+  return {c, w, h};
+}
+function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v * 1.05) return m * p; return 10 * p; }
+function axes(c, w, h, L, T, B, ymax, ylabel) {
+  c.font = '11px system-ui'; c.fillStyle = '#8d97ab'; c.strokeStyle = '#263047'; c.lineWidth = 1; c.textAlign = 'right';
+  for (let i = 0; i <= 5; i++) {
+    const y = T + (h - T - B) * (1 - i / 5);
+    c.beginPath(); c.moveTo(L, y); c.lineTo(w - 8, y); c.stroke();
+    c.fillText(fmt(ymax * i / 5, ymax < 5 ? 2 : 0), L - 6, y + 4);
+  }
+  if (ylabel) { c.save(); c.translate(11, T + (h - T - B) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText(ylabel, 0, 0); c.restore(); }
+}
+
+// ------------------------------------------------------------------ live part
+let S = null, samples = [], since = 0, key = null, results = [], lastSaved = null;
+const curKind = (T) => !T ? null : T.kind === 'suite' ? (T.suite && T.suite.current != null ? T.suite.steps[T.suite.current].kind : null) : T.kind;
+
+async function poll() {
+  try {
+    const st = await get('/api/status?since=' + since);
+    const k = st.test ? `${st.test.started}:${st.test.epoch || 0}` : null;
+    if (k !== key) { samples = []; key = k; }
+    samples = samples.concat(st.samples).slice(-900);
+    since = st.next; S = st;
+    if (st.test && st.test.saved && st.test.id !== lastSaved) { lastSaved = st.test.id; loadResults(); }
+  } catch (x) { if (S) { S.state = 'offline'; S.message = 'Cannot reach the tester'; } }
+  renderLive();
+}
+
+function renderLive() {
+  $('#clock').textContent = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+  if (!S) return;
+  $('#host').textContent = S.host || '';
+  document.title = `Dashboard – ${S.host || 'TRex'}`;
+  const pill = $('#pill'); pill.className = 'pill ' + S.state;
+  $('span', pill).textContent = {ready: 'Ready', running: 'Test running', switching: 'Switching mode…', stopping: 'Stopping…', offline: 'Offline', error: 'Engine problem'}[S.state] || S.state;
+  const T = S.test, live = T && !['done', 'failed'].includes(T.phase) && ['running', 'switching', 'stopping'].includes(S.state);
+  const kind = live ? curKind(T) : null, last = live ? samples[samples.length - 1] : null;
+  const np = S.ports.length, sum = (s, k) => { let a = 0; for (let p = 0; p < np; p++) a += s[k + p] || 0; return a; };
+
+  // status card
+  const sc = $('#statusCard');
+  if (live) {
+    let prog, meta, steps = '';
+    const el = Date.now() / 1000 - T.started;
+    if (T.kind === 'suite') {
+      const st = T.suite.steps, cur = T.suite.current;
+      const done = st.reduce((a, s, i) => a + (cur != null && i < cur ? s.duration : 0), 0);
+      prog = Math.min(1, (done + (cur != null ? Math.min(st[cur].duration, st[cur].elapsed || 0) : 0)) / T.duration);
+      meta = `<span>${cur != null ? `Step ${cur + 1} of ${st.length}: ${esc(st[cur].name)}` : esc(S.message)}</span><span>about ${secs(T.duration - el)} left</span>`;
+      steps = `<div class="steps">${st.map((s, i) => `<span class="${s.status}" title="${esc(s.name)}">${i + 1}</span>`).join('')}</div>`;
+    } else {
+      prog = Math.min(1, (T.elapsed || 0) / Math.max(1, T.duration));
+      meta = `<span>${esc(S.message)}</span><span>${secs(T.elapsed || 0)} of ${T.kind === 'sweep' ? 'about ' : ''}${secs(T.duration)}</span>`;
+      if (T.kind === 'sweep' && T.sweep && T.sweep.current) meta = `<span>Testing ${T.sweep.current.size}-byte packets at ${fmt(T.sweep.current.rate, 1)} % of the line</span><span>about ${secs(T.duration - el)} left</span>`;
+    }
+    sc.className = 'card status';
+    sc.innerHTML = `<div class="kind">${esc(KIND[T.kind] || T.kind)} · running</div><div class="ttl">${esc((T.title || '').replace(/^[^:]*: /, ''))}</div>
+      <div class="dev">${T.device ? 'Device: ' + esc(T.device) : '<span class="muted">No device name given</span>'}</div>
+      <div class="bar"><div style="width:${(prog * 100).toFixed(1)}%"></div></div><div class="meta">${meta}</div>${steps}`;
+  } else {
+    const r = results[0];
+    const head = S.state === 'error' || S.state === 'offline' ? `<div class="big" style="color:var(--bad)">${esc(S.message)}</div>` :
+      S.state === 'switching' ? '<div class="big">Switching the traffic engine…</div>' : '<div class="big">Ready · no test running</div>';
+    sc.className = 'card status idle';
+    sc.innerHTML = `<div class="kind">Now</div>${head}` + (r ? `<div class="last"><div class="kind" style="color:var(--muted)">Last test · ${ago(r.ended || r.started)}</div>
+      <div style="font-size:16px;font-weight:600;margin:3px 0">${esc(r.title)}</div>
+      <div><span class="badge ${r.status}">${ST[r.status] || r.status}</span> ${esc(r.headline)}</div>
+      <div class="muted" style="margin-top:4px">${r.device ? esc(r.device) + ' · ' : ''}<a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Open report</a></div></div>` : '<div class="muted">No saved results yet.</div>');
+  }
+
+  // tiles
+  const conn = kind === 'astf';
+  $('#t1').textContent = last ? gb(sum(last, 'tx')) : '–';
+  $('#t2').textContent = last ? gb(sum(last, 'rx')) : '–';
+  if (conn) {
+    $('#t3l').textContent = 'New connections'; $('#t3').textContent = last ? fmt(last.cps, 0) : '–'; $('#t3u').textContent = 'per second'; $('#t3box').className = 'tile';
+    $('#t4l').textContent = 'Open connections'; $('#t4').textContent = last ? fmt(last.flows, 0) : '–'; $('#t4u').textContent = 'right now';
+  } else {
+    const sent = last ? sum(last, 'opk') : 0, lost = last ? Math.max(0, sent - sum(last, 'ipk')) : 0;
+    const lp = sent ? 100 * lost / sent : 0;
+    $('#t3l').textContent = 'Lost packets'; $('#t3u').textContent = !sent ? 'of sent' : lost && lp < 0.0001 ? 'less than 0.0001 % of sent' : `${fmt(lp, 4)} % of sent`;
+    $('#t3').textContent = last ? fmt(lost, 0) : '–';
+    $('#t3box').className = 'tile ' + (!sent ? '' : lost === 0 ? 'good' : lost / sent > 1e-5 ? 'bad' : 'warnc');
+    const lats = last ? Object.keys(last).filter((k) => /^lat\d+$/.test(k)).map((k) => last[k]) : [];
+    $('#t4l').textContent = 'Delay'; $('#t4u').textContent = 'average, µs (worst direction)';
+    $('#t4').textContent = lats.length ? fmt(Math.max(...lats), 1) : '–';
+  }
+
+  // live chart: last 5 minutes
+  const win = live ? samples.filter((s) => s.t >= (last ? last.t : 0) - 300) : [];
+  $('#liveTitle').textContent = live ? `Live throughput${T.kind === 'suite' ? ' · current step' : ''}` : 'Live throughput · waiting for a test';
+  drawLive($('#liveChart'), win, sum);
+
+  // ports
+  $('#portTable').innerHTML = `<thead><tr><th>Port</th><th>Link</th><th>Card</th><th class="n">Sending</th><th class="n">Receiving</th></tr></thead><tbody>
+    ${S.ports.map((p, i) => { const inf = p.info || {}; return `<tr><td>${i}${S.pairs > 1 ? ` <span class="muted">· link ${Math.floor(i / 2) + 1}</span>` : ''}</td>
+      <td><span class="led ${inf.link ? 'up' : ''}"></span>${inf.link ? `${inf.speed}G` : '<span class="muted">down</span>'}</td>
+      <td class="muted">${esc((inf.hw || '').replace(/^.*\[(.*)\].*$/, '$1'))}</td>
+      <td class="n">${last ? gb(last['tx' + i]) + ' Gbit/s' : '–'}</td><td class="n">${last ? gb(last['rx' + i]) + ' Gbit/s' : '–'}</td></tr>`; }).join('')}</tbody>`;
+}
+
+function drawLive(canvas, sm, sum) {
+  const {c, w, h} = setup(canvas), L = 46, T = 8, B = 22;
+  const tx = sm.map((s) => [s.t, sum(s, 'tx') / 1e9]), rx = sm.map((s) => [s.t, sum(s, 'rx') / 1e9]);
+  const ymax = niceMax(Math.max(1, ...tx.map((p) => p[1]), ...rx.map((p) => p[1])));
+  axes(c, w, h, L, T, B, ymax, 'Gbit/s');
+  const t1 = sm.length ? sm[sm.length - 1].t : 300, t0 = Math.max(0, t1 - 300), span = Math.max(30, t1 - t0);
+  const X = (t) => L + (w - L - 8) * (t - t0) / span, Y = (v) => T + (h - T - B) * (1 - v / ymax);
+  c.textAlign = 'center'; c.fillStyle = '#8d97ab';
+  for (let i = 0; i <= 5; i++) { const t = t0 + span * i / 5; c.textAlign = i === 5 ? 'right' : i ? 'center' : 'left'; c.fillText(secs(t), X(t), h - 6); }
+  c.textAlign = 'center';
+  if (!sm.length) { c.fillText('The graph moves when a test is running', L + (w - L) / 2, T + (h - B) / 2); }
+  for (const [pts, dash] of [[tx, false], [rx, true]]) {
+    c.strokeStyle = '#5b8cff'; c.lineWidth = 2.2; c.setLineDash(dash ? [7, 5] : []); c.beginPath();
+    pts.forEach(([t, v], i) => (i ? c.lineTo(X(t), Y(v)) : c.moveTo(X(t), Y(v)))); c.stroke();
+  }
+  c.setLineDash([]);
+  $('#liveLegend').innerHTML = '<span><i style="border-color:#5b8cff"></i>Sent, all ports</span><span><i class="d" style="border-color:#5b8cff"></i>Received, all ports</span>';
+}
+
+// ------------------------------------------------------------------ trends
+const fDev = $('#fDev'), fPeriod = $('#fPeriod'), fAdd = $('#fAdd');
+let picked = [];
+const devName = (r) => r.device || '(no name)';
+async function loadResults() {
+  try { results = await get('/api/results'); } catch (x) { return; }
+  const devs = [...new Set(results.map(devName))].sort();
+  const cur = fDev.value || localStorage.getItem('dashDev') || '';
+  fDev.innerHTML = `<option value="">All devices</option>` + devs.map((d) => `<option ${d === cur ? 'selected' : ''}>${esc(d)}</option>`).join('');
+  renderTrends();
+}
+function filtered() {
+  const days = +fPeriod.value, dev = fDev.value;
+  return results.filter((r) => (!dev || devName(r) === dev) && (!days || r.started >= Date.now() / 1000 - days * 86400));
+}
+function renderTrends() {
+  const rs = filtered();
+  const pass = rs.filter((r) => r.status === 'pass').length, fail = rs.filter((r) => ['fail', 'error'].includes(r.status)).length;
+  $('#sCount').textContent = rs.length; $('#sPass').textContent = pass; $('#sFail').textContent = fail;
+  $('#sPassPct').textContent = rs.length ? `${Math.round(100 * pass / rs.length)} % of tests` : '';
+  $('#sLast').textContent = rs.length ? ago(rs[0].started) : '–';
+  $('#sLastSub').textContent = rs.length ? (ST[rs[0].status] || rs[0].status) + ' · ' + KIND[rs[0].kind] : '';
+  // which numbers exist, and how often
+  const count = new Map(), unit = new Map();
+  rs.forEach((r) => (r.metrics || []).forEach((m) => { count.set(m[0], (count.get(m[0]) || 0) + 1); unit.set(m[0], m); }));
+  const labels = [...count.keys()].sort((a, b) => count.get(b) - count.get(a) || a.localeCompare(b));
+  const store = 'dashCharts:' + fDev.value;
+  picked = JSON.parse(localStorage.getItem(store) || 'null') || labels.filter((l) => count.get(l) >= 2).slice(0, 4);
+  if (!picked.length) picked = labels.slice(0, 4);
+  picked = picked.filter((l) => count.has(l));
+  fAdd.innerHTML = `<option value="">Pick a number…</option>` + labels.filter((l) => !picked.includes(l))
+    .map((l) => `<option value="${esc(l)}">${esc(l)} (${count.get(l)})</option>`).join('');
+  const box = $('#charts');
+  box.innerHTML = picked.length ? picked.map((l, i) => `<div class="card tchart"><button class="x" data-i="${i}" title="Remove this chart">×</button>
+      <h3>${esc(l)}</h3><div class="sub">${esc(unit.get(l)[2] || 'value')} · ${unit.get(l)[3] === 'lower' ? 'lower is better' : 'higher is better'} · ${count.get(l)} test${count.get(l) === 1 ? '' : 's'}</div>
+      <canvas data-l="${esc(l)}"></canvas></div>`).join('')
+    : '<p class="empty">No saved results with numbers in this period yet. Run a test, and its key numbers show up here over time.</p>';
+  $$('canvas', box).forEach((cv) => drawTrend(cv, cv.dataset.l, rs));
+  $$('.x', box).forEach((b) => b.onclick = () => { picked.splice(+b.dataset.i, 1); localStorage.setItem(store, JSON.stringify(picked)); renderTrends(); });
+  $('#recent').innerHTML = `<thead><tr><th>When</th><th>Device</th><th>Test</th><th>Result</th></tr></thead><tbody>
+    ${rs.slice(0, 10).map((r) => `<tr><td class="muted">${dateStr(r.started)}</td><td>${esc(r.device || '–')}</td>
+      <td><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">${esc(r.title)}</a></td>
+      <td><span class="badge ${r.status}">${ST[r.status] || r.status}</span> <span class="muted">${esc(r.headline)}</span></td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No results in this period.</td></tr>'}</tbody>`;
+}
+fAdd.onchange = () => { if (!fAdd.value) return; picked.push(fAdd.value); localStorage.setItem('dashCharts:' + fDev.value, JSON.stringify(picked)); renderTrends(); };
+fDev.onchange = () => { localStorage.setItem('dashDev', fDev.value); renderTrends(); };
+fPeriod.onchange = renderTrends;
+
+const trendPts = new WeakMap();
+function drawTrend(canvas, label, rs) {
+  const {c, w, h} = setup(canvas), L = 50, T = 8, B = 22;
+  const pts = rs.filter((r) => (r.metrics || []).some((m) => m[0] === label))
+    .map((r) => ({r, t: r.started, v: r.metrics.find((m) => m[0] === label)[1], dev: devName(r)})).sort((a, b) => a.t - b.t);
+  const devs = [...new Set(pts.map((p) => p.dev))];
+  const ymax = niceMax(Math.max(...pts.map((p) => p.v), 0) || 1);
+  axes(c, w, h, L, T, B, ymax, '');
+  let t0 = Math.min(...pts.map((p) => p.t)), t1 = Math.max(...pts.map((p) => p.t));
+  if (t1 - t0 < 3600) { t0 -= 1800; t1 += 1800; }
+  const X = (t) => L + 8 + (w - L - 24) * (t - t0) / (t1 - t0), Y = (v) => T + (h - T - B) * (1 - v / ymax);
+  c.textAlign = 'center'; c.fillStyle = '#8d97ab';
+  for (let i = 0; i <= 3; i++) { const t = t0 + (t1 - t0) * i / 3; c.fillText(dateStr(t), Math.min(w - 40, Math.max(L + 30, X(t))), h - 6); }
+  devs.forEach((d, di) => {
+    const col = PALETTE[di % PALETTE.length], dp = pts.filter((p) => p.dev === d);
+    c.strokeStyle = col; c.lineWidth = 1.8; c.beginPath(); dp.forEach((p, i) => (i ? c.lineTo(X(p.t), Y(p.v)) : c.moveTo(X(p.t), Y(p.v)))); c.stroke();
+    dp.forEach((p) => {
+      const bad = ['fail', 'error'].includes(p.r.status);
+      c.beginPath(); c.arc(X(p.t), Y(p.v), bad ? 5 : 4, 0, 7); c.fillStyle = bad ? '#ff5d5d' : col; c.fill();
+      c.strokeStyle = '#171e2d'; c.lineWidth = 1.5; c.stroke(); p.x = X(p.t); p.y = Y(p.v); p.col = col;
+    });
+  });
+  if (devs.length > 1) {
+    c.textAlign = 'left'; c.font = '11px system-ui';
+    let x = L + 8; devs.forEach((d, di) => { c.fillStyle = PALETTE[di % PALETTE.length]; c.fillRect(x, T + 2, 10, 3); c.fillStyle = '#8d97ab'; c.fillText(d, x + 14, T + 7); x += 24 + c.measureText(d).width; });
+  }
+  trendPts.set(canvas, pts);
+  const unitOf = (rs.find((r) => (r.metrics || []).some((m) => m[0] === label)) || {metrics: []}).metrics.find((m) => m[0] === label);
+  canvas.onmousemove = (e) => {
+    const b = canvas.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
+    let best = null, bd = 400;
+    for (const p of trendPts.get(canvas) || []) { const d = (p.x - mx) ** 2 + (p.y - my) ** 2; if (d < bd) { bd = d; best = p; } }
+    const tip = $('#tip');
+    if (!best) { tip.hidden = true; canvas.style.cursor = 'crosshair'; canvas._hit = null; return; }
+    canvas.style.cursor = 'pointer'; canvas._hit = best;
+    tip.hidden = false; tip.style.left = Math.min(innerWidth - 350, e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+    tip.innerHTML = `<b>${fmt(best.v, 4)} ${esc(unitOf ? unitOf[2] : '')}</b> · ${esc(dateStr(best.t))}<br>${esc(best.dev)}<br>
+      <span class="muted">${esc(best.r.title)}</span><br><span class="badge ${best.r.status}">${ST[best.r.status] || best.r.status}</span> <span class="muted">click to open the report</span>`;
+  };
+  canvas.onmouseleave = () => { $('#tip').hidden = true; };
+  canvas.onclick = () => { if (canvas._hit) window.open('/report?id=' + encodeURIComponent(canvas._hit.r.id), '_blank'); };
+}
+
+// ------------------------------------------------------------------ wall screen / full screen
+function setTv(on) {
+  document.body.classList.toggle('tv', on);
+  $('#btnTv').textContent = on ? 'Show trends' : 'Wall screen mode';
+  localStorage.setItem('dashTv', on ? '1' : '');
+  renderLive(); if (!on) renderTrends();
+}
+$('#btnTv').onclick = () => setTv(!document.body.classList.contains('tv'));
+$('#btnFull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+const q = new URLSearchParams(location.search);
+setTv(q.has('tv') ? q.get('tv') !== '0' : !!localStorage.getItem('dashTv'));
+window.addEventListener('resize', () => { renderLive(); renderTrends(); });
+
+loadResults(); poll();
+setInterval(poll, 1000);
+setInterval(loadResults, 60000);

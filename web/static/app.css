@@ -254,3 +254,4 @@ table.res small { display: block; color: var(--muted); }
 .empty { text-align: center; color: var(--muted); padding: 30px 0; }
 a.btnlink { display: inline-block; margin-left: 8px; padding: 7px 14px; border-radius: 8px; background: var(--accent); color: #fff !important; text-decoration: none; }
 #panel-results { display: block; }
+a.dashlink { text-decoration: none; font-size: 14px; color: var(--accent); font-weight: 600; }
