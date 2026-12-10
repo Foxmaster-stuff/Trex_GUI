@@ -1,6 +1,6 @@
 # TRex Traffic Tester
 
-A simple web page for running network tests with [Cisco TRex](https://trex-tgn.cisco.com):
+A simple web page for running network tests with [Cisco TRex](https://trex-tgn.cisco.com). The full user manual is built in: **📖 Manual** at the top of the page, or `/manual` (printable; source `web/static/manual.html`, checked by `tests/test_manual.py`).
 
 - **Traffic blast**: send packets of any size (64 B to 9216 B jumbo) or a packet mix (IMIX) at a chosen speed. Shows throughput, packet loss and delay.
 - **Packet size sweep**: finds the highest speed without packet loss for each packet size (RFC 2544 throughput).

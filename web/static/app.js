@@ -657,6 +657,7 @@ function render() {
     $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
+    if (k === 'sweep' && !busy) rfcLock();
     if (!busy && k === 'stl') updateMix();
   }
   renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck();
@@ -1106,6 +1107,12 @@ function updateEstimate() {
     : `${n} packet size${n > 1 ? 's' : ''} × ${steps === 1 ? '1 step' : `up to ${steps} steps`} of ${trial} s · <b>about ${secs(total)}</b> in total`;
 }
 ['#rfcLoads', '#rfcLatTrial', '#rfcLoss', '#rfcB2b', '#rfcConfirm'].forEach((q) => $(q).addEventListener('input', updateEstimate));
+// the strict RFC values stay locked; render() re-enables the whole form every second, so this runs after it too
+function rfcLock() {
+  const on = segValue('sweepmode') === 'rfc' && segValue('rfctiming') === 'strict';
+  Object.keys(RFC_STRICT).forEach((q) => { $(q).disabled = on; });
+  $$('#sweepForm .chips button[data-t]').forEach((b) => { b.disabled = on; });
+}
 function syncRfcTiming() {
   const rfc = segValue('sweepmode') === 'rfc', on = rfc && segValue('rfctiming') === 'strict';
   if (on && !rfcSaved) {
@@ -1115,8 +1122,7 @@ function syncRfcTiming() {
     Object.entries(rfcSaved).forEach(([q, v]) => { $(q).value = v; });
     rfcSaved = null;
   }
-  Object.keys(RFC_STRICT).forEach((q) => { $(q).disabled = on; });
-  $$('#sweepForm .chips button[data-t]').forEach((b) => { b.disabled = on; });
+  rfcLock();
   $$('#sweepForm .rfc-quick').forEach((e) => { e.hidden = !rfc || on; });
 }
 $$('[data-name="rfctiming"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));

@@ -379,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("dashboard.html" if self._authed() else "login.html")
         if p == "/report":
             return self._static("report.html" if self._authed() else "login.html")
+        if p == "/manual":
+            return self._static("manual.html" if self._authed() else "login.html")
         if p == "/versions":
             return self._static("versions.html" if self._authed() else "login.html")
         if p == "/api/backup":

@@ -272,7 +272,7 @@ class Pages(unittest.TestCase):
         self.assertNoErrors("switching RFC 2544 step lengths")
 
     def test_3_dashboard_and_versions(self):
-        for path in ("/dashboard", "/versions"):
+        for path in ("/dashboard", "/versions", "/manual"):
             with self.subTest(path=path):
                 self.open(path)
                 self.assertNoErrors(path)

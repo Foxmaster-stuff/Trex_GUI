@@ -27,7 +27,7 @@ class Api(unittest.TestCase):
         c = Client(self.url)
         code, body = c.get("/", raw=True)
         self.assertIn(b"password", body.lower())                       # the login page
-        for path in ("/", "/report", "/dashboard", "/versions", "/static/app.js"):
+        for path in ("/", "/report", "/dashboard", "/versions", "/manual", "/static/app.js"):
             with self.subTest(path=path):
                 code, body = self.admin.get(path, raw=True)
                 self.assertEqual(code, 200)

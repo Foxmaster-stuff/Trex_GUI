@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manual – TRex Traffic Tester</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/report.css">
+<link rel="stylesheet" href="/static/manual.css">
+</head>
+<body>
+<div class="toolbar noprint">
+  <a href="/">← Back to the tester</a>
+  <span class="grow"></span>
+  <button id="btnPrint" class="primary" onclick="window.print()">Print / Save as PDF</button>
+</div>
+
+<div class="manual">
+<nav class="toc" aria-label="Contents">
+  <b>Contents</b>
+  <ol>
+    <li><a href="#intro">What the tester does</a></li>
+    <li><a href="#start">Getting started</a></li>
+    <li><a href="#setup">Your test setup</a></li>
+    <li><a href="#which">Which test answers my question?</a></li>
+    <li><a href="#blast">Traffic blast</a></li>
+    <li><a href="#qos">Priority traffic (QoS)</a></li>
+    <li><a href="#failover">Failover</a></li>
+    <li><a href="#replay">Replay a capture file</a></li>
+    <li><a href="#sweep">Packet size sweep</a></li>
+    <li><a href="#burst">Burst / buffer test</a></li>
+    <li><a href="#rfc2544">RFC 2544 report</a></li>
+    <li><a href="#astf">Realistic traffic</a></li>
+    <li><a href="#limits">Connection limits</a></li>
+    <li><a href="#soak">Long test</a></li>
+    <li><a href="#suites">Test suites</a></li>
+    <li><a href="#results">Results and reports</a></li>
+    <li><a href="#tester">Is the tester the limit?</a></li>
+    <li><a href="#auto">Schedules, alerts and the API</a></li>
+    <li><a href="#access">Access and security</a></li>
+    <li><a href="#backup">Backup and cleanup</a></li>
+    <li><a href="#admin">For administrators</a></li>
+    <li><a href="#trouble">Troubleshooting</a></li>
+    <li><a href="#glossary">Words used</a></li>
+  </ol>
+</nav>
+
+<main id="page">
+<div class="head">
+  <div class="brand">TREX TRAFFIC TESTER · MANUAL</div>
+  <h1>How to test network devices with the TRex Traffic Tester</h1>
+  <p class="lead">For everyone who tests switches, routers and firewalls with this tester. Each test type is explained:
+    what question it answers, how it works, what to set, how to read the result, and the usual pitfalls.</p>
+</div>
+
+<!-- ===================================================================== -->
+<h2 id="intro">1. What the tester does</h2>
+<p>The tester is a server with <a href="https://trex-tgn.cisco.com" target="_blank" rel="noopener">Cisco TRex</a>, a traffic generator that sends up to
+  100&nbsp;Gbit/s per port, and this web page to drive it. Two TRex ports are cabled to the device you test, the <b>device under test</b>.
+  TRex sends traffic out of one port, through the device, and counts what arrives on the other port. Everything that does not arrive was lost by the device.</p>
+<div class="diagram">
+  <div class="box">TRex port 0</div><span class="wire">cable</span><div class="box dut">Device under test<br><small>switch, router or firewall</small></div><span class="wire">cable</span><div class="box">TRex port 1</div>
+</div>
+<p>From that the tester measures:</p>
+<ul>
+  <li><b>Throughput</b>: how much traffic the device forwards, in Gbit/s and packets per second.</li>
+  <li><b>Packet loss</b>: how many packets did not come out the other side.</li>
+  <li><b>Delay (latency)</b>: how long packets take through the device, in microseconds (µs), and how much that varies (jitter).</li>
+  <li><b>Connections</b>: for firewalls and NAT, how many real TCP connections per second the device sets up, and how many it keeps open at once.</li>
+  <li><b>Gaps</b>: how long traffic stops during a failover.</li>
+</ul>
+<p>Ports come in <b>pairs</b>: port 0 + 1, port 2 + 3, and so on. Each pair is one path through a device. A tester with several pairs can test several paths
+  (or several devices) at the same time; you pick the pairs for each test.</p>
+<p class="tip">Only one test runs at a time. Everyone who opens the page sees the same running test, so a colleague can watch your test from their desk.</p>
+
+<!-- ===================================================================== -->
+<h2 id="start">2. Getting started</h2>
+<ol class="steps">
+  <li><b>Open the page</b> in a browser: <code>http://&lt;tester&gt;/</code> (or <code>https://</code> if https is turned on) and sign in with the password.
+    There is a full-access password and, if set up, a read-only password for colleagues (see <a href="#access">Access</a>).</li>
+  <li><b>Cable it up.</b> Connect TRex port 0 and port 1 to the device. The two dots under <i>Your test setup</i> turn green when the links are up.
+    Not sure which socket is port 0? Open <i>Hardware: which network port is which</i>, plug a cable in and watch which port shows a link.</li>
+  <li><b>Tell the tester what the device is</b> with <i>Change port settings</i>: a switch needs nothing more; a router or firewall needs an IP address and a gateway on each port (<a href="#ports">details</a>).</li>
+  <li><b>Name the device</b> under <i>What are you testing?</i>, for example <code>FW-01</code>, and its firmware under <i>Version</i>. Both are saved with every result,
+    and each result is compared with the previous run of the same test on the same device.</li>
+  <li><b>Run <i>Check setup</i></b>. In about 10 seconds it checks the links, the gateway, and that test packets really get through the device to the right port. Fix anything it reports first.</li>
+  <li><b>Pick a test</b> from the tabs, press <i>Start</i>, watch the graph. When the test ends a clear verdict appears: ✔ passed, ! warning, ✖ failed.</li>
+  <li><b>Open the report</b> to print it, save it as PDF or add notes. Every result is kept under <i>Saved results</i>.</li>
+</ol>
+<p class="tip">Not sure where to start? Run the <b>Quick health check</b> on the <i>Test suites</i> tab: in 2–3 minutes it shows whether the device forwards small, large and mixed packets and real connections.</p>
+
+<!-- ===================================================================== -->
+<h2 id="setup">3. Your test setup</h2>
+<h3 id="ports">Port settings: switch or router?</h3>
+<p>Under <i>Change port settings</i> each TRex port gets one of two modes. Pick by what the device does with packets:</p>
+<table class="kv">
+  <tr><th>Switch or bridge (Layer 2)</th><td>The device forwards by MAC address: switches, transparent firewalls, bridges, layer-2 links.
+    Nothing else is needed. TRex sends each port's packets to the MAC address of its partner port. Only if the device needs a different destination MAC,
+    enter it under <i>Send to MAC address</i>.</td></tr>
+  <tr><th>Router or firewall (Layer 3)</th><td>The device forwards by IP address. Give each TRex port an unused IP address on the device's network on that cable,
+    and the device's own IP on that cable as the gateway. TRex asks the gateway for its MAC address (ARP) before each test.
+    Example: device interface <code>192.168.10.1/24</code> → TRex port 0 <code>192.168.10.2</code>, gateway <code>192.168.10.1</code>.</td></tr>
+</table>
+<p>The other fields:</p>
+<ul>
+  <li><b>VLAN</b>: for a trunk port on the device, every test packet (and TRex's ARP) gets this VLAN tag. Each port can have its own VLAN.</li>
+  <li><b>Outer VLAN for QinQ</b>: adds a second, outer tag (802.1ad) for service-provider (QinQ) setups.</li>
+  <li><b>IPv6 address</b>: used by tests that you switch to IPv6. On a router, give an address on the device's IPv6 network on that cable.
+    TRex sends IPv6 to the same MAC address it found for the IPv4 gateway, so the interface needs IPv4 as well.</li>
+</ul>
+<p class="tip">Realistic-traffic tests (TCP connections) always run untagged and over IPv4.</p>
+
+<h3>Device name and version</h3>
+<p>The name and version you type are stored with each result. They make three things work: the <b>worse than last time</b> check, <b>targets</b> per device, and
+  <b>comparing versions</b>, for example the firmware before and after an upgrade (see <a href="#results">Results</a>). Use the same name every time for the same device.</p>
+
+<h3 id="check">Check setup</h3>
+<p><i>Check setup</i> (top right) takes about 10 seconds, sends only a few hundred packets and saves nothing as a result. It checks, for every pair:</p>
+<ul>
+  <li>the links are up and at what speed;</li>
+  <li>on routed ports, that the gateway answers (ARP and ping), and a ping across the device;</li>
+  <li>that marked test packets sent from each port arrive on its partner port, for IPv4 and (if set) IPv6;</li>
+  <li>what else it hears on the ports: spanning tree, LLDP or CDP from the device, and VLAN tags that do not match your settings.</li>
+</ul>
+<p>Each finding has a plain explanation, for example <i>"Test packets came back on the port that sent them"</i> (the device is reflecting traffic, or both cables are in the same VLAN on a loop).</p>
+
+<h3 id="capture">Capture packets</h3>
+<p>In the same window, <i>Capture packets</i> listens on chosen ports for a few seconds and lists every packet that arrives or leaves, optionally with a few TRex test packets sent through.
+  Download the capture to open it in Wireshark. Useful to see what the device sends by itself, or whether VLAN tags are right. Not possible while a test runs.
+  Captures can also be <a href="#replay">replayed</a>.</p>
+
+<!-- ===================================================================== -->
+<h2 id="which">4. Which test answers my question?</h2>
+<table>
+  <thead><tr><th>Question</th><th>Test</th><th>Where</th></tr></thead>
+  <tbody>
+    <tr><td>Does the device forward at this speed without loss? What is the delay?</td><td><a href="#blast">Traffic blast</a></td><td>Traffic blast tab</td></tr>
+    <tr><td>What is the highest speed without loss, for each packet size? (data-sheet numbers)</td><td><a href="#sweep">Packet size sweep</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>I need the standard acceptance report.</td><td><a href="#rfc2544">RFC 2544 report</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>How big a burst does the device take before it drops packets? How big is its buffer?</td><td><a href="#burst">Burst / buffer test</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
+    <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
+    <tr><td>Does the device pass this particular traffic I recorded?</td><td><a href="#replay">Replay a capture file</a></td><td>Traffic blast tab</td></tr>
+    <tr><td>How does a firewall handle real users' connections?</td><td><a href="#astf">Realistic traffic</a></td><td>Realistic traffic tab</td></tr>
+    <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
+    <tr><td>Does it stay stable overnight or over a weekend?</td><td><a href="#soak">Long test</a></td><td>Long test tab</td></tr>
+    <tr><td>Quick yes/no after cabling or a change, or a standard acceptance run.</td><td><a href="#suites">Test suites</a></td><td>Test suites tab</td></tr>
+    <tr><td>Did the new firmware make anything worse?</td><td><a href="#versions">Compare versions</a></td><td>Saved results tab</td></tr>
+  </tbody>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="blast">5. Traffic blast</h2>
+<p><b>Answers:</b> does the device forward this traffic at this speed without losing packets, and what is the delay?</p>
+<p><b>How it works:</b> TRex sends UDP packets of the size you pick, at the speed you pick, for the time you pick, and counts what arrives.
+  With <i>Measure delay</i> on, it adds 1,000 timestamped packets per second to measure the delay through the device.</p>
+<table class="kv">
+  <tr><th>Packet size</th><td>64&nbsp;B (the most packets per second, the hardest work for a device) up to 1518&nbsp;B (raw bandwidth) and 9000/9216&nbsp;B jumbo frames
+    (only if every device on the path has jumbo frames enabled). <b>IMIX</b> sends a mix of sizes like real traffic; you can pick a preset or make your own mix.</td></tr>
+  <tr><th>Speed</th><td>Per sending port, as % of the line rate, Gbit/s or million packets/s. The help under the field shows what that means in the other units.</td></tr>
+  <tr><th>Direction</th><td>Port 0 → 1, port 1 → 0, or both ways at the same time (each direction at the full speed you set).</td></tr>
+  <tr><th>Flows</th><td>Each flow uses a different UDP source port (default 100). Devices spread flows over their CPU cores, so more flows usually give a fairer result. Use 1 to test a single connection.</td></tr>
+  <tr><th>IP version, DSCP</th><td>IPv4 or IPv6 (IPv6 packets are at least 66&nbsp;B; 78&nbsp;B is the usual smallest), and a DSCP value to mark every packet (46 = voice, 34 = video, 0 = normal).</td></tr>
+</table>
+<p><b>Reading the result:</b> sent, received and lost packets per direction, average speeds, and the delay: lowest, average, highest, the delay 99&nbsp;% and 99.9&nbsp;% of packets stayed within, and jitter.
+  <i>No packets lost</i> passes; any loss fails, except a tiny loss (less than 1 in 100,000), which is a warning because it is often caused by the device's own control traffic.</p>
+<p class="tip">To find the maximum speed yourself, start at 10&nbsp;% and raise the speed until packets get lost. The <a href="#sweep">packet size sweep</a> does this search for you.</p>
+<p class="tip">The highest delay depends on a handful of packets and varies between identical runs. Judge the device by the average and the 99&nbsp;% value.</p>
+
+<!-- ===================================================================== -->
+<h2 id="qos">6. Priority traffic (QoS)</h2>
+<p><b>Answers:</b> when the device is congested, does priority traffic (voice, video) still get through without loss and with a low delay?</p>
+<p><b>How it works:</b> several traffic classes are sent at the same time, each marked with its own DSCP value and sent at its own share of the line, together more than
+  the device can forward. A device with working priority (QoS) drops the normal traffic and keeps the priority classes. Loss and delay are measured per class,
+  with up to 10,000 timestamped packets per second per class.</p>
+<table class="kv">
+  <tr><th>Traffic classes</th><td>A preset (voice + video + normal, or voice + normal) or your own: name, DSCP, packet size, share of the line, and whether it is priority traffic.
+    The shares may add up to at most 120&nbsp;% of the line.</td></tr>
+  <tr><th>Pass when</th><td>priority traffic loses at most this much (default 0&nbsp;%) and, optionally, 99&nbsp;% of it arrives within this many µs.</td></tr>
+</table>
+<p><b>Reading the result:</b> one row per class with its loss and delay. If nothing was lost at all, the device was not congested: on a switch with equal port speeds
+  the test says so (warning) instead of claiming QoS works. Congestion needs a device slower than the line, a shaper, or a slower outgoing port.</p>
+
+<!-- ===================================================================== -->
+<h2 id="failover">7. Failover</h2>
+<p><b>Answers:</b> how long does traffic stop when a link fails, a cable is pulled, or the active unit of a pair reboots?</p>
+<p><b>How it works:</b> TRex sends a steady stream at a fixed number of packets per second. First it runs quietly (default 10&nbsp;s) to make sure nothing is lost at that speed.
+  Then the page says <b>Now trigger the failover</b>: pull a cable, shut a port, reboot the active firewall. Every packet lost after that counts as time without traffic:
+  at 100,000 packets per second each lost packet is 0.01&nbsp;ms.</p>
+<table class="kv">
+  <tr><th>Packets per second</th><td>More = finer measurement. Stay well below what the device can carry, or loss from overload is counted as failover time.</td></tr>
+  <tr><th>Quiet time, duration</th><td>The quiet time before the failover (5–300&nbsp;s) and the whole test, long enough for the network to recover.</td></tr>
+  <tr><th>Pass when</th><td>Optional: traffic stops for at most this many ms.</td></tr>
+</table>
+<p><b>Reading the result:</b> the time without traffic per direction, to the packet; each separate gap with the second it happened; <i>extra</i> packets (duplicates or flooding while the network converged);
+  and <i>never came back</i> if traffic was still gone at the end. Loss during the quiet time is a warning: it means the speed was too high.</p>
+
+<!-- ===================================================================== -->
+<h2 id="replay">8. Replay a capture file</h2>
+<p><b>Answers:</b> does the device pass this exact traffic? An unusual protocol, a packet that once crashed it, or a recorded busy minute.</p>
+<p><b>How it works:</b> upload a capture from Wireshark or tcpdump (pcap or pcapng, up to 1&nbsp;GB). The page shows what is in it: packets, recorded time, average rate,
+  IPv4/IPv6, TCP/UDP, sizes and the busiest conversations. TRex sends its IP packets out of one port and counts what arrives on the other.
+  Captures taken with <a href="#capture">Capture packets</a> are in the list too.</p>
+<table class="kv">
+  <tr><th>How fast</th><td>At the recorded timing (optionally a number of times faster), at a fixed number of packets per second, or at a share of the line rate.
+    The last two ignore the file's own timing.</td></tr>
+  <tr><th>Repeat, stop after</th><td>Send the file several times; optionally stop after a number of seconds.</td></tr>
+  <tr><th>Direction</th><td><b>Both ways</b> splits the file into its two sides: in each conversation, whoever sent the first packet (usually the client) is on port 0, the replies come from port 1,
+    in their recorded order. The other two choices send every packet from one port.</td></tr>
+  <tr><th>IP addresses</th><td>Automatic: on routed (L3) ports, each side's addresses become its TRex port's address (checksums are corrected), because a router only forwards to addresses it can reach;
+    on switches the file's own addresses are kept. MAC addresses are always the tester's.</td></tr>
+  <tr><th>Other options</th><td>Pauses longer than 1&nbsp;s are shortened to 1&nbsp;s (on by default). The file's VLAN tags are replaced by the port's VLAN setting unless you keep them.</td></tr>
+</table>
+<p><b>What is changed in the packets:</b> ARP, spanning tree, LLDP and other non-IP packets are left out. PPPoE (DSL) packets are unwrapped and the IP packet inside is sent.
+  Packets cut short when they were captured are filled up to their real length.</p>
+<p><b>Limits:</b> the device sees replayed packets, not live connections: a stateful firewall may drop TCP packets of connections it did not see starting, or has already seen when the file repeats.
+  For firewalls use <a href="#astf">Realistic traffic</a>. Delay is not measured when replaying. One port replays on one TRex core; if TRex cannot keep the requested speed the result says so.</p>
+
+<!-- ===================================================================== -->
+<h2 id="sweep">9. Packet size sweep</h2>
+<p><b>Answers:</b> what is the highest speed without packet loss for each packet size? These are the numbers on a data sheet (RFC 2544 "throughput").</p>
+<p><b>How it works:</b> for each size, TRex tries a speed, and goes up or down depending on whether packets were lost (a binary search), until the maximum is known within the accuracy you set (default 1&nbsp;% of the line).
+  Alternatively, <i>Same speed for all sizes</i> runs one step per size at a speed you choose.</p>
+<table class="kv">
+  <tr><th>Packet sizes</th><td>The standard sizes are 64, 128, 256, 512, 1024, 1280 and 1518&nbsp;B. Add jumbo sizes only if the device has jumbo frames enabled, or your own sizes.</td></tr>
+  <tr><th>Allowed loss</th><td>0&nbsp;% is the RFC 2544 rule: a speed only passes if not a single packet is lost.</td></tr>
+  <tr><th>Each step lasts</th><td>Longer steps are more trustworthy. 10&nbsp;s is fine for a quick check; RFC 2544 asks for 60&nbsp;s.</td></tr>
+</table>
+<p><b>Reading the result:</b> a bar per size: green at full line rate, blue below. The table gives the speed in % of the line, Gbit/s and million packets/s, and the delay at that speed.</p>
+<p class="tip">Line rate counts the 20 bytes of preamble and gap per packet that the cable carries but the device never sees. A 25G link carries only 17&nbsp;Gbit/s of 64-byte packets.</p>
+
+<!-- ===================================================================== -->
+<h2 id="burst">10. Burst / buffer test</h2>
+<p><b>Answers:</b> how long a burst at full line rate does the device take without dropping packets? (RFC 2544 "back-to-back")</p>
+<p><b>How it works:</b> TRex sends bursts at line rate, doubling the length until packets are lost, then narrows in. Each length is repeated (default 3 times, RFC 2544: 50)
+  and only passes if none of the repeats lose a packet. A last long burst shows how fast the overloaded device forwards, which gives an estimate of its buffer size.</p>
+<p class="tip">A device that forwards at full line rate (a switch, one port to one port) never needs its buffer, so it passes every burst. That result is correct, but it does not tell you the buffer size;
+  measuring a switch's buffer needs two ports sending into one.</p>
+
+<!-- ===================================================================== -->
+<h2 id="rfc2544">11. RFC 2544 report</h2>
+<p><b>Answers:</b> the standard benchmark vendors and customers expect, in one run and one printable report. For every packet size, in this order:</p>
+<ol>
+  <li><b>Throughput</b>: the highest speed without a single lost packet.</li>
+  <li><b>Delay</b> at several loads as a share of that throughput (default 10, 50, 90 and 100&nbsp;%), with the 99&nbsp;% values.</li>
+  <li><b>Frame loss</b>: the loss at 100&nbsp;%, 90&nbsp;%, 80&nbsp;% … of the line, until two steps in a row lose nothing.</li>
+  <li><b>Back-to-back</b>: the longest burst at line rate without loss.</li>
+</ol>
+<h3>Step lengths</h3>
+<p>RFC 2544 asks for every throughput and frame-loss step to last 60 seconds. You choose between:</p>
+<table class="kv">
+  <tr><th>Quick search, then a 60-second check (default)</th><td>The search uses short steps (10&nbsp;s). The throughput it finds is then sent for 60&nbsp;s. If anything is lost, the speed steps down
+    (1, 2, 4, 8 × the accuracy) until a full minute passes cleanly, so every reported throughput held for 60&nbsp;s. A size where no speed held is a warning.
+    About 25–35 minutes for 7 sizes.</td></tr>
+  <tr><th>Strict RFC 2544 times</th><td>60&nbsp;s for every throughput and frame-loss step, 120&nbsp;s per delay step, every burst length 50 times, bursts of at least 2&nbsp;s.
+    Use it when a report must follow the RFC to the letter. About 7 hours for 7 sizes with all four parts; leaving out back-to-back saves most of that.</td></tr>
+</table>
+<p>The page shows an estimate of the time before you start. The report states which step lengths were used, and the 60-second check for each size.</p>
+
+<!-- ===================================================================== -->
+<h2 id="astf">12. Realistic traffic</h2>
+<p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
+<p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. Every connection is a real TCP handshake, a data transfer and a close,
+  so the device has to track each one, just like with real users.</p>
+<table class="kv">
+  <tr><th>Type of traffic</th><td><b>Web browsing</b> (HTTP page downloads) or <b>Enterprise mix</b> (HTTP, HTTPS, e-mail, Exchange, Oracle, Citrix).</td></tr>
+  <tr><th>New connections per second</th><td>How many new user connections start every second. Higher numbers stress the connection table and the firewall rules.</td></tr>
+  <tr><th>Client and server addresses</th><td>The address ranges the simulated clients and servers use. With a router or firewall, the device needs routes for them:
+    each client range via the IP of its pair's first TRex port, each server range via the second port's IP. With a switch any ranges work.</td></tr>
+</table>
+<p><b>Reading the result:</b> connections attempted and completed, connections per second, throughput both ways, open connections at the peak, retransmissions,
+  and failed or dropped connections.</p>
+
+<!-- ===================================================================== -->
+<h2 id="limits">13. Connection limits</h2>
+<p>Also on the <i>Realistic traffic</i> tab, two tests find a firewall's limits:</p>
+<table class="kv">
+  <tr><th>Most new connections per second</th><td>Doubles the rate each step until connections fail, then narrows in on the limit (within 5&nbsp;% by default).
+    Each connection is a full TCP handshake with a small web request, like the "connections per second" number on a firewall data sheet.
+    A step fails when fewer than the set share of connections (default 99&nbsp;%) succeed.</td></tr>
+  <tr><th>Most open connections at once</th><td>Opens connections at a steady rate and keeps every one open, then holds them. Reports how many the device held.
+    Pick more than the device should handle. The device's TCP idle timeout must be longer than the test.</td></tr>
+</table>
+<p>If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.</p>
+
+<!-- ===================================================================== -->
+<h2 id="soak">14. Long test</h2>
+<p><b>Answers:</b> does the device stay stable for hours or days?</p>
+<p><b>How it works:</b> steady traffic for 1 hour up to 7 days. Every minute is checked for packet loss, delay above a limit, link drops and failing connections.
+  Problems and recoveries are listed with the time they happened.</p>
+<table class="kv">
+  <tr><th>Traffic</th><td><b>Packets at a steady speed</b> finds loss, delay spikes and link drops (switches, routers, firewalls).
+    <b>Real connections</b> finds connection failures over time, for example a firewall's session table filling up or leaking.</td></tr>
+  <tr><th>Speed</th><td>Use a speed the device handles without loss in a short test, for example 80&nbsp;% of what the traffic blast or sweep found.</td></tr>
+  <tr><th>When is a minute a problem?</th><td>Any lost packet (or more than the allowed %); optionally an average delay above a limit; or too few connections succeeding.
+    Packets still on their way when a minute is counted are not counted as lost.</td></tr>
+  <tr><th>Alerts</th><td>A message by e-mail or chat when a problem starts and when it is back to normal (see <a href="#alerts">Alerts</a>).</td></tr>
+</table>
+<p><b>Reading the result:</b> one bar per minute, red for minutes with a problem, the list of what happened, and the number of problem minutes and link drops.</p>
+
+<!-- ===================================================================== -->
+<h2 id="suites">15. Test suites</h2>
+<p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
+<table class="kv">
+  <tr><th>Quick health check</th><td>About 2–3 minutes: 64&nbsp;B at 10&nbsp;%, 1518&nbsp;B at 50&nbsp;%, IMIX at 50&nbsp;% of the line, and web connections at 100 per second.
+    The first test after cabling or a configuration change.</td></tr>
+  <tr><th>Switch line-rate test</th><td>Every packet size at full line rate (30&nbsp;s each), then IMIX at line rate for 2 minutes. Optionally jumbo frames.</td></tr>
+  <tr><th>Firewall / router acceptance</th><td>Maximum throughput for 64, 512 and 1518&nbsp;B, IMIX at line rate (or at the expected throughput), web connections and the enterprise mix.
+    Enter the throughput and connections per second from the data sheet to get pass/fail against them.</td></tr>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="results">16. Results and reports</h2>
+<p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
+<h3>The report</h3>
+<p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
+  <i>Print / Save as PDF</i> gives a clean printout. <i>Download raw data</i> gives every number as JSON. You can also change the device name, the version and the notes afterwards.</p>
+<h3>Worse than last time</h3>
+<p>Each result is compared with the previous run of the same test (same settings and port pairs) on the same device. A result that got worse is marked in the result, the results list and the dashboard,
+  and an alert can be sent. Worse means:</p>
+<ul>
+  <li>throughput or rates down 10&nbsp;% or more;</li>
+  <li>average delay up 20&nbsp;% and at least 2&nbsp;µs (the 99&nbsp;% delay: 30&nbsp;% and 3&nbsp;µs; the 99.9&nbsp;% and highest delay are shown but never decide);</li>
+  <li>any new packet loss, or clearly more loss;</li>
+  <li>more problem minutes or link drops in a long test.</li>
+</ul>
+<h3>Targets</h3>
+<p>In any report, press <i>Set target</i> next to a key number, for example "Throughput received at least 10&nbsp;Gbit/s", for that test only or for every test of the device with that number.
+  Every result of the device is then checked: reports show met or missed (and by how much), and the results list and dashboard show <i>meets targets</i> / <i>misses N targets</i>.</p>
+<h3>Compare</h3>
+<p>Tick two results and press <i>Compare selected</i> to see them side by side, for example before and after a configuration change.</p>
+<h3 id="versions">Compare versions</h3>
+<p><i>Compare versions…</i> on the Saved results tab: pick a device and two versions. One printable page lines up every test both versions ran (the latest run of each), marks every key number better or worse
+  with the same rules as above, shows the targets, and lists tests that only ran on one version. The page for a firmware upgrade decision.</p>
+<h3>Dashboard</h3>
+<p>The <i>Dashboard</i> (top of the page) is a live view for a wall screen: what is running, live speeds, loss, delay and every port, plus trends of any key number over time per device,
+  with failed runs and targets marked. <i>Wall screen mode</i> hides the trends and makes everything bigger; open <code>/dashboard?tv=1</code> to start in that mode.</p>
+
+<!-- ===================================================================== -->
+<h2 id="tester">17. Is the tester the limit?</h2>
+<p>A traffic generator has limits too. Every packet test checks TRex itself while it runs:</p>
+<ul>
+  <li>did TRex send all the packets it was asked to (or did its sending cores run out)?</li>
+  <li>how busy were its sending and receiving cores?</li>
+  <li>did the tester's own network card drop received packets?</li>
+  <li>did damaged packets arrive (CRC or symbol errors, which point to a bad cable or optic)?</li>
+</ul>
+<p>If TRex could not keep up, the verdict becomes a warning that starts with <b>Tester limit:</b>, and the result explains which numbers describe the tester instead of the device.
+  Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
+
+<!-- ===================================================================== -->
+<h2 id="auto">18. Schedules, alerts and the API</h2>
+<h3>Schedules</h3>
+<p>Set up a test on any tab and press <i>🕑 Schedule…</i> next to the Start button: run it once, every day, on chosen weekdays, or every few hours. Times are the tester's own clock.
+  If another test is running when one is due, it waits up to an hour, then it is skipped. Per schedule, choose alerts only on failure or worse-than-last-time (default), after every run, or never.
+  Manage schedules under <i>🕑 Automation</i>.</p>
+<h3 id="alerts">Alerts</h3>
+<p><i>Alert settings</i> (Long test tab): e-mail over your mail server, and/or a chat message to Slack (also Mattermost, Rocket.Chat), Microsoft Teams, or plain JSON for your own scripts.
+  Choose when to send: when a long-test problem starts and ends, when a test is worse than the previous same test, and when a test ends. At most one message every 5 minutes, so a flapping link does not flood anyone.
+  <i>Save and send a test message</i> checks the settings.</p>
+<h3>API for scripts</h3>
+<p>Under <i>🕑 Automation</i>, create an API token: <b>full access</b> (run tests) or <b>read-only</b> (status and results). The token is shown once. Scripts send it in a header:
+  <code>Authorization: Bearer &lt;token&gt;</code>. The dialog shows ready-to-use examples with your token filled in. The most useful calls:</p>
+<table>
+  <thead><tr><th>Call</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>POST /api/run</code></td><td>Run a test and wait for the verdict: <code>{"kind": "suite", "params": {"suite": "quick"}, "device": "FW-01", "wait": true}</code>,
+      or repeat a saved result's settings with <code>{"from_result": "&lt;id&gt;", "wait": true}</code>. Returns ok, status, headline, key numbers, <i>worse than last time</i> and the report link. Good for a CI pipeline.</td></tr>
+    <tr><td><code>POST /api/start</code>, <code>POST /api/stop</code></td><td>Start a test without waiting; stop the running test.</td></tr>
+    <tr><td><code>GET /api/status</code></td><td>What is running, live numbers, port links.</td></tr>
+    <tr><td><code>GET /api/results</code>, <code>GET /api/results/&lt;id&gt;</code></td><td>The list of saved results; one result with every number.</td></tr>
+    <tr><td><code>GET /api/backup</code></td><td>Download a backup (full-access token).</td></tr>
+    <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
+  </tbody>
+</table>
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>,
+  <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
+  set the test up on the page, run it once, and use <code>from_result</code> with its id.</p>
+
+<!-- ===================================================================== -->
+<h2 id="access">19. Access and security</h2>
+<table class="kv">
+  <tr><th>Full-access password</th><td>Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out.</td></tr>
+  <tr><th>Read-only password</th><td>For colleagues: they can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start, stop or change anything.
+    Turning it off or changing it signs those users out.</td></tr>
+  <tr><th>HTTPS</th><td>Encrypts the page, passwords and API calls. Use the tester's own self-signed certificate (browsers warn the first time: check the address and continue) or paste your own certificate and key.
+    <i>Only https</i> sends plain http addresses to https. If https cannot start, the page stays on plain http, so you cannot lock yourself out.</td></tr>
+  <tr><th>API tokens</th><td>Full access or read-only, revocable under <i>🕑 Automation</i>. A token cannot create tokens, change passwords or restore backups.</td></tr>
+</table>
+<p>After 10 wrong passwords from one address, signing in is blocked for 5 minutes.</p>
+
+<!-- ===================================================================== -->
+<h2 id="backup">20. Backup and cleanup</h2>
+<p><i>💾 Backup</i> at the top of the page:</p>
+<ul>
+  <li><b>Download a backup</b>: one file with all results, targets, schedules, alert settings, API tokens and port settings (never the login password). Keep it private: it contains the alert e-mail password.
+    Scripts can fetch one every night with <code>GET /api/backup</code>.</li>
+  <li><b>Restore</b> on this or another tester: results already there are kept and new ones added; you tick which settings to replace. Port settings are unticked when the backup comes from another tester.</li>
+  <li><b>Clean up old results</b>: keep results forever or for 3 months to 3 years, and at most a number of results.</li>
+</ul>
+
+<!-- ===================================================================== -->
+<h2 id="admin">21. For administrators</h2>
+<h3>Install</h3>
+<p>The tester needs Linux with systemd (Ubuntu 22.04/24.04 or similar), Python 3.8+, at least 6&nbsp;GB of RAM and 3 free CPU cores, and two free network ports per pair.
+  Never use the port you log in through.</p>
+<pre>tar xzf trex-traffic-tester-&lt;version&gt;.tar.gz
+cd trex-traffic-tester-&lt;version&gt;
+sudo ./install.sh --list      # see the network ports
+sudo ./install.sh             # asks how many pairs, which ports, and a password</pre>
+<p>The installer finds or downloads TRex, suggests the ports, writes <code>/etc/trex_cfg.yaml</code>, reserves memory, installs the web page in <code>/opt/trex-web</code> and starts the services
+  <code>trex-web</code> (the page), <code>trex-stl</code> and <code>trex-astf</code> (TRex in each mode; the page switches between them). See <code>./install.sh --help</code> and the README for all options.</p>
+<h3>Update, move, uninstall</h3>
+<ul>
+  <li><b>Update the web page</b>: unpack the new package and run <code>sudo ./install.sh --keep-trex-cfg</code>. Results and settings are kept.</li>
+  <li><b>Other ports</b>: run <code>sudo ./install.sh</code> again. Ports are only ever changed by the installer, never from the page: a wrong pick could cut the server off the network.</li>
+  <li><b>New server</b>: make a backup, install the package there, restore the backup.</li>
+  <li><b>Uninstall</b>: <code>sudo ./uninstall.sh</code> keeps the data; <code>--purge</code> removes it too.</li>
+</ul>
+<h3>Self-test</h3>
+<p><code>python3 tests/run.py</code> in the unpacked package checks the tester itself in about a minute, without TRex traffic or cables: planning, verdicts, storage, the API with its access rights,
+  and (with Chrome or Chromium installed) every page and dialog in a headless browser. <code>make-package.sh</code> runs it before building a package.</p>
+
+<!-- ===================================================================== -->
+<h2 id="trouble">22. Troubleshooting</h2>
+<table>
+  <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><td>A port has no link (grey dot)</td><td>Check the cable and the optics (SFP/QSFP) on both ends, and that the device port is enabled and at the same speed.
+      <i>Hardware: which network port is which</i> shows the live link state per port.</td></tr>
+    <tr><td>"Gateway did not answer"</td><td>On a routed port: check the device's IP on that cable and the TRex port's IP and gateway under <i>Change port settings</i>. Run <i>Check setup</i>.</td></tr>
+    <tr><td>Everything is lost, but links are up</td><td>Run <i>Check setup</i>: it shows whether packets arrive at the wrong port, come back on the sending port, or carry the wrong VLAN.
+      On a switch, both ports must be in the same VLAN.</td></tr>
+    <tr><td>A little loss at every speed</td><td>Often the device's own control traffic, or packets from other ports flooding in. Capture packets to see what else is on the ports.</td></tr>
+    <tr><td>Realistic traffic: connections fail at once</td><td>A router or firewall needs routes for the client and server ranges (see <a href="#astf">Realistic traffic</a>), and the firewall rules must allow them.</td></tr>
+    <tr><td>"Tester limit: …"</td><td>TRex itself could not keep up; see <a href="#tester">Is the tester the limit?</a></td></tr>
+    <tr><td>The page says "Engine problem"</td><td>TRex did not start. An administrator can look at <code>journalctl -u trex-stl -n 50</code> (or <code>trex-astf</code>).</td></tr>
+    <tr><td>Forgot the password</td><td>An administrator runs on the tester:
+      <code>sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password</code>, then <code>sudo systemctl restart trex-web</code>.</td></tr>
+    <tr><td>Browser warns about the certificate</td><td>Expected with the tester's self-signed certificate: check the address and continue, or install your own certificate under <i>Access</i>.</td></tr>
+  </tbody>
+</table>
+
+<!-- ===================================================================== -->
+<h2 id="glossary">23. Words used</h2>
+<table class="kv">
+  <tr><th>Device under test (DUT)</th><td>The switch, router or firewall being tested.</td></tr>
+  <tr><th>Line rate</th><td>The most a link carries. On the cable, every packet also takes 20 bytes of preamble and gap, so small packets give fewer Gbit/s of real data.</td></tr>
+  <tr><th>Throughput</th><td>The highest speed at which the device forwards every packet (RFC 2544).</td></tr>
+  <tr><th>Packets per second (pps, Mpps)</th><td>How many packets per second; for small packets the real limit of most devices. Mpps = million packets per second.</td></tr>
+  <tr><th>Delay, latency</th><td>The time a packet takes through the device, in microseconds (µs = 1/1,000,000&nbsp;s).</td></tr>
+  <tr><th>99&nbsp;% delay</th><td>99&nbsp;% of the packets arrived within this time. Better than the highest delay, which depends on a few packets.</td></tr>
+  <tr><th>Jitter</th><td>How much the delay varies from packet to packet. Matters for voice and video.</td></tr>
+  <tr><th>IMIX</th><td>A mix of packet sizes like real network traffic (standard: 64, 594 and 1518&nbsp;B).</td></tr>
+  <tr><th>Jumbo frame</th><td>A packet larger than 1518&nbsp;B, up to 9216&nbsp;B. Only passes where every device has jumbo frames enabled.</td></tr>
+  <tr><th>Flow</th><td>A stream of packets with the same addresses and ports. Devices often handle one flow on one core.</td></tr>
+  <tr><th>Layer 2 / Layer 3</th><td>Forwarding by MAC address (switch) or by IP address (router, firewall).</td></tr>
+  <tr><th>VLAN, QinQ</th><td>A tag that puts a packet in a virtual network; QinQ adds a second, outer tag.</td></tr>
+  <tr><th>DSCP</th><td>A number in each IP packet that marks its traffic class (46 = voice, 34 = video, 0 = normal). Devices use it to give priority.</td></tr>
+  <tr><th>Back-to-back, burst</th><td>Packets sent at full line rate without gaps. How long a burst a device takes shows its buffer.</td></tr>
+  <tr><th>Connections per second (CPS)</th><td>New TCP connections a firewall sets up per second.</td></tr>
+  <tr><th>RFC 2544</th><td>The standard method for benchmarking network devices: throughput, delay, frame loss and back-to-back.</td></tr>
+  <tr><th>pcap, pcapng</th><td>Capture file formats of Wireshark and tcpdump.</td></tr>
+</table>
+<p class="note endnote">TRex Traffic Tester manual. The page itself also explains every setting next to it.</p>
+</main>
+</div>
+</body>
+</html>
