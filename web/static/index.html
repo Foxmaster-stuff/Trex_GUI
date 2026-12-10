@@ -280,8 +280,13 @@
         <div class="cards stack" data-name="sweepmode">
           <button type="button" data-v="sweep" class="on"><b>Highest speed for each packet size</b><small>The classic data-sheet test (RFC 2544 "throughput")</small></button>
           <button type="button" data-v="burst"><b>Longest burst without loss (buffer test)</b><small>Sends bursts at full line rate and finds the longest one the device takes without dropping packets (RFC 2544 "back-to-back")</small></button>
+          <button type="button" data-v="rfc"><b>Full RFC 2544 report</b><small>All four standard tests in one run and one printable report: throughput, delay, frame loss and back-to-back bursts</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
+        <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
+          <b>1. Throughput</b>: the highest speed without a single lost packet. <b>2. Delay</b> at several loads, as a share of that throughput.
+          <b>3. Frame loss</b>: the loss at 100 %, 90 %, 80 % … of the line, until two steps in a row lose nothing. <b>4. Back-to-back</b>: the longest burst at line rate without loss.
+          RFC 2544 asks for 60-second throughput steps and 120-second delay steps; the shorter defaults here give the same answer on most devices in a fraction of the time.</p>
         <p class="help w-burst" hidden>Real traffic comes in bursts. A device that is slower than the line keeps up with a burst only as long as its buffer has room. This test finds that limit and estimates the buffer size.
           <b>Note:</b> a switch that forwards at full line rate from one port to one other port never needs its buffer, so it passes every burst. That result is correct, but it does not tell you the buffer size. Measuring a switch's buffer needs two ports sending into one.</p>
       </div>
@@ -330,13 +335,26 @@
         <p class="help">0 % is the strict RFC 2544 rule: a speed only passes if not a single packet is lost.</p>
       </div>
 
-      <div class="field w-burst" hidden>
+      <div class="field w-rfc" hidden>
+        <label for="rfcLoads">Measure delay at</label>
+        <div class="row"><input id="rfcLoads" value="10, 50, 90, 100" style="width:180px"><span class="unit">% of each size's throughput</span></div>
+      </div>
+      <div class="field w-rfc" hidden>
+        <label for="rfcLatTrial">Each delay step lasts</label>
+        <div class="row"><input type="number" id="rfcLatTrial" value="20" min="5" max="600"><span class="unit">seconds (RFC 2544: 120)</span></div>
+      </div>
+      <div class="field w-rfc check" hidden>
+        <label><input type="checkbox" id="rfcLoss" checked> Frame loss curve</label>
+        <label><input type="checkbox" id="rfcB2b" checked> Back-to-back bursts</label>
+      </div>
+
+      <div class="field w-burst w-rfc" hidden>
         <label for="bMaxMs">Longest burst to try</label>
         <div class="row"><input type="number" id="bMaxMs" value="1000" min="1" max="10000"><span class="unit">ms at full line rate</span></div>
         <p class="help" id="bMaxHelp"></p>
       </div>
 
-      <div class="field w-sweep">
+      <div class="field w-sweep w-rfc">
         <label for="sweepTrial">Each step lasts</label>
         <div class="row">
           <input type="number" id="sweepTrial" value="10" min="2" max="600">
@@ -358,7 +376,7 @@
           <input type="number" id="dscp_sweep" value="0" min="0" max="63">
           <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>
         </div>
-        <div class="field w-burst" hidden>
+        <div class="field w-burst w-rfc" hidden>
           <label for="bRepeats">Repeat each burst</label>
           <div class="row"><input type="number" id="bRepeats" value="3" min="1" max="50"><span class="unit">times</span></div>
           <p class="help">A burst length only passes if not one packet is lost in any of the repeats. RFC 2544 suggests 50; 3 is enough for a first look.</p>
@@ -367,7 +385,7 @@
           <label for="bPrec">Accuracy</label>
           <div class="row"><input type="number" id="bPrec" value="2" min="0.5" max="20" step="any"><span class="unit">%</span></div>
         </div>
-        <div class="field searchonly w-sweep">
+        <div class="field searchonly w-sweep w-rfc">
           <label for="sweepPrec">Accuracy</label>
           <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
           <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>

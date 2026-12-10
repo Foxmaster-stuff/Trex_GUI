@@ -153,10 +153,14 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544") else "")
 
 
 def _title(kind, p, suite_name=None):
+    if kind == "rfc2544":
+        sz = p.get("sizes") or []
+        return "RFC 2544: %s, %s" % (("%d–%d B (%d sizes)" % (sz[0], sz[-1], len(sz))) if len(sz) > 1 else "%s B" % (sz[0] if sz else "?"),
+                                     _dir_text(p))
     if kind == "failover":
         return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
     if kind == "qos":
@@ -248,6 +252,34 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             st, h = "fail", "%s lost (%.3f %%)" % (_pk(lost), loss)
         if sent:
             h += " · %.2f Gbit/s received" % (sum(d["avg_rx_bps"] for d in ds) / 1e9)
+    elif kind == "rfc2544":
+        rows = r.get("throughput", [])
+        for row in rows:
+            b = row.get("best") or {}
+            m.append(["Max speed without loss, %d B" % row["size"], _g(b.get("gbps", 0)), "Gbit/s", "higher"])
+            m.append(["Max packets/s without loss, %d B" % row["size"], round(b.get("mpps", 0), 3), "Mpps", "higher"])
+        for e in r.get("latency", []):
+            top = max(e.get("points") or [], key=lambda x: x["load"], default=None)
+            if top and top.get("avg") is not None:
+                m.append(["Average delay at %g %% of throughput, %d B" % (top["load"], e["size"]), round(top["avg"], 1), "µs", "lower"])
+        for row in r.get("b2b", []):
+            if row.get("max_frames") is not None:
+                m.append(["Longest burst without loss, %d B" % row["size"], row["max_frames"], "packets", "higher"])
+        blocked = [x["size"] for x in rows if x["status"] == "blocked"]
+        full = [x for x in rows if x["status"] == "pass" and x.get("best") and x["best"]["rate"] >= 100 - (p.get("precision") or 1)]
+        lats = [pt["avg"] for e in r.get("latency", []) for pt in e.get("points", []) if pt.get("avg") is not None]
+        tail = (" · delay up to %.0f µs" % max(lats)) if lats else ""
+        if not rows:
+            st, h = "stopped" if stopped else "error", "The throughput part did not finish"
+        elif blocked:
+            st, h = "fail", "Nothing got through at %s B" % ", ".join(str(x) for x in blocked)
+        elif len(full) == len(rows):
+            st, h = "pass", "Full line rate at every packet size" + tail
+        else:
+            st = "info"
+            h = "Throughput " + "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9) for x in rows[:5]) + tail
+        if stopped:
+            h += " (stopped early: some parts are missing)"
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -495,7 +527,27 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
     if stopped and st not in ("fail", "error"):
         st = "stopped"
         h = "Stopped early. " + h
+    st, h = _tester_verdict(kind, r, st, h)
     return {"status": st, "headline": h, "metrics": m}
+
+
+def _tester_verdict(kind, r, st, h):
+    """If TRex itself was the bottleneck, say so: the numbers then describe the tester, not the device."""
+    if not r or kind not in ("stl", "qos", "failover", "sweep", "burst", "rfc2544"):
+        return st, h
+    th = r.get("tester") or {}
+    rows = r.get("rows") or ((r.get("throughput") or []) + (r.get("b2b") or []))
+    capped = [x["size"] for x in rows if x.get("tester_limited")]
+    if capped:
+        why = "at %s B the tester itself could not keep up, so the device may do more there" % ", ".join(str(x) for x in capped)
+    elif th.get("limited"):
+        lim = [n.get("short") or n["text"] for n in th.get("notes", []) if n["level"] == "limit"]
+        why = lim[0] if lim else "the tester reached its own limit"
+    else:
+        return st, h
+    if st in ("fail", "warn", "pass", "info"):
+        st = "warn"
+    return st, "Tester limit: %s · %s" % (why, h)
 
 
 # ----------------------------------------------------------------------------- store

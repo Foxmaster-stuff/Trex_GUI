@@ -75,3 +75,8 @@ tr.tgtform td { border-bottom: 0; }
 body.ro .settgt, body.ro .deltgt, body.ro th.noprint, body.ro td.r { display: none; }
 body.ro .dev input { border-color: transparent !important; }
 body.ro p.note.noprint { display: none; }
+
+.testerbox { border-left: 4px solid #e07b00; background: #fff8ec; padding: 10px 14px; border-radius: 6px; margin: 8px 0 14px; }
+.testerbox.limit { border-left-color: #c62828; background: #fdeeee; }
+.testerbox ul { margin: 6px 0; padding-left: 20px; }
+.testerbox small { color: #555; }

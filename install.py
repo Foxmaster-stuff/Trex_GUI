@@ -621,7 +621,7 @@ def main():
         run(["systemctl", "stop", name + ".service"], check=False)
     os.makedirs(os.path.join(APP_DIR, "static"), exist_ok=True)
     os.makedirs(DATA_DIR, exist_ok=True)
-    for f in ("server.py", "engine.py", "results.py", "alerts.py", "soak.py", "automation.py", "targets.py", "backup.py", "access.py", "checks.py"):
+    for f in ("server.py", "engine.py", "results.py", "alerts.py", "soak.py", "automation.py", "targets.py", "backup.py", "access.py", "checks.py", "health.py"):
         shutil.copy2(os.path.join(APP_SRC, f), os.path.join(APP_DIR, f))
     if os.path.isfile(os.path.join(APP_SRC, "..", "VERSION")):
         shutil.copy2(os.path.join(APP_SRC, "..", "VERSION"), os.path.join(APP_DIR, "VERSION"))

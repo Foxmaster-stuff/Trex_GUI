@@ -36,6 +36,9 @@ These need checking once cables or a device under test are connected.
 - [ ] **Packet capture:** check that received packets show up in service mode on this NIC, and that the pcap opens in Wireshark with the right times.
 - [ ] **Failover test:** pull a cable on a device with a redundant path (or fail over a firewall pair) and compare the gap with the device's own logs. Check that background packets from the device (LLDP, STP) do not hide small losses, and that the gap windows show the right second.
 
+- [ ] **Tester limit detection:** run 64 B at 100 % both ways on this VM and check that the notes appear when TRex cannot keep up (CPU, sent < requested, `rx_out_of_buffer` on the ConnectX-5). Make sure a normal run shows no false warnings (TRex's `tx_expected_pps` vs `tx_pps`, first/last second skipped).
+- [ ] **RFC 2544:** run the full report once against a known device and compare with its data sheet; check the delay steps use the right rates and the frame-loss steps stop after two clean steps.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).

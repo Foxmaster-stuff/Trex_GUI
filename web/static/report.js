@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {failover: 'Failover / convergence', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -37,7 +37,7 @@ async function get(path) {
 // ------------------------------------------------------------------ SVG charts
 function niceMax(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
 const pps = (v) => v == null ? '–' : v >= 1e6 ? `${num(v / 1e6, 3)} M` : v >= 1e3 ? `${num(v / 1e3, 1)} k` : num(v, 0);
-function lineChart(series, unit) {
+function lineChart(series, unit, xfmt) {
   const W = 900, H = 240, L = 54, R = 12, T = 10, B = 30;
   const xs = series.flatMap((s) => s.pts.map((p) => p[0])), ys = series.flatMap((s) => s.pts.map((p) => p[1]));
   if (!xs.length) return '<p class="note">No live samples were recorded.</p>';
@@ -48,7 +48,7 @@ function lineChart(series, unit) {
     const y = ymax * i / 4;
     o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 2)}</text>`;
   }
-  for (let i = 0; i <= 5; i++) { const x = xmax * i / 5; o += `<text x="${X(x)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${secs(x)}</text>`; }
+  for (let i = 0; i <= 5; i++) { const x = xmax * i / 5; o += `<text x="${X(x)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${(xfmt || secs)(x)}</text>`; }
   o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">${esc(unit)}</text>`;
   for (const s of series) {
     if (!s.pts.length) continue;
@@ -103,6 +103,12 @@ function settings(kind, p) {
     if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
     rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
     rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+  } else if (kind === 'rfc2544') {
+    rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)], ['Flows', int(p.flows)],
+      ['Throughput', `binary search to within ${p.precision} % of the line, ${secs(p.trial)} per step, no loss allowed`],
+      ['Delay', `at ${(p.loads || []).map((x) => x + ' %').join(', ')} of each size's throughput, ${secs(p.lat_trial)} per step`],
+      ['Frame loss', p.frameloss ? `from 100 % of the line down in 10 % steps until two steps lose nothing, ${secs(p.trial)} per step` : 'not run'],
+      ['Back-to-back', p.b2b ? `bursts at line rate up to ${p.max_ms} ms, each length ${p.repeats} times` : 'not run']);
   } else if (kind === 'failover') {
     rows.push(['Traffic', `${p.frame_size} B packets at ${int(p.pps)} per second per direction (${num(p.gbps, 2)} Gbit/s)`],
       ['Resolution', `each lost packet = ${num(1000 / p.pps, 3)} ms without traffic`], ['Direction', dirText(p)],
@@ -149,7 +155,7 @@ function settings(kind, p) {
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover'].includes(kind) && p.traffic !== 'connections') {
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544'].includes(kind) && p.traffic !== 'connections') {
     rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
@@ -185,6 +191,46 @@ function stlSection(p, r, samples) {
         pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
     }
   }
+  return o;
+}
+
+function testerSection(r) {
+  const th = r && r.tester;
+  if (!th) return '';
+  const bits = [];
+  if (th.cpu_peak != null) bits.push(`sending cores up to ${num(th.cpu_peak, 0)} % busy`);
+  if (th.rxcpu_peak != null) bits.push(`receive core up to ${num(th.rxcpu_peak, 0)} %`);
+  if (th.tx_ratio != null) bits.push(`sent ${num(100 * th.tx_ratio, 1)} % of the requested packets`);
+  const notes = th.notes || [];
+  if (!notes.length) return `<p class="note">Tester check: TRex kept up (${bits.join(', ') || 'no problems seen'}), so these numbers are about the device.</p>`;
+  return `<div class="testerbox ${th.limited ? 'limit' : ''}"><b>${th.limited ? '⚠ The tester reached its own limit' : 'Tester check'}</b>
+    <ul>${notes.map((n) => `<li>${esc(n.text)}</li>`).join('')}</ul>${bits.length ? `<small>${bits.join(' · ')}</small>` : ''}</div>`;
+}
+
+function rfcSection(p, r) {
+  let o = '<h3>1. Throughput (RFC 2544, 26.1)</h3>' + sweepSection(Object.assign({}, p, {method: 'search'}), {rows: r.throughput || []});
+  const lat = r.latency || [];
+  if (lat.length) {
+    const loads = p.loads || [];
+    o += `<h3>2. Delay at load (26.2)</h3><p class="note">Average delay, and in brackets the delay 99 % of packets stayed within, at each share of the size's own throughput.</p>
+      <table><thead><tr><th>Size</th>${loads.map((l) => `<th class="n">${l} %</th>`).join('')}<th class="n">Highest delay</th><th class="n">Jitter</th></tr></thead><tbody>
+      ${lat.map((e) => { const by = {}; (e.points || []).forEach((x) => { by[x.load] = x; });
+        const pts = e.points || [], mx = pts.length ? Math.max(...pts.map((x) => x.max || 0)) : null, jt = pts.length ? Math.max(...pts.map((x) => x.jitter || 0)) : null;
+        return `<tr><td>${e.size} B</td>${e.skipped ? `<td colspan="${loads.length + 2}">not measured: ${esc(e.skipped)}</td>` : loads.map((l) => { const x = by[l];
+          return `<td class="n">${x && x.avg != null ? `${us(x.avg)}${x.p99 ? ` (${us(x.p99)})` : ''}${x.loss_pct ? ` <span class="worse">${pct(x.loss_pct)} lost</span>` : ''}` : '–'}</td>`; }).join('') +
+          `<td class="n">${mx != null ? us(mx) : '–'}</td><td class="n">${jt != null ? us(jt) : '–'}</td>`}</tr>`; }).join('')}</tbody></table>`;
+  }
+  const fl = r.frameloss || [];
+  if (fl.length) {
+    const rates = [...new Set(fl.flatMap((e) => (e.points || []).map((x) => x.rate)))].sort((a, b) => b - a);
+    o += `<h3>3. Frame loss rate (26.3)</h3><p class="note">Share of packets lost at each speed (% of the line). Steps stop after two loss-free speeds in a row.</p>
+      <table><thead><tr><th>Size</th>${rates.map((x) => `<th class="n">${x} %</th>`).join('')}</tr></thead><tbody>
+      ${fl.map((e) => { const by = {}; (e.points || []).forEach((x) => { by[x.rate] = x; });
+        return `<tr><td>${e.size} B</td>${rates.map((x) => `<td class="n">${by[x] ? (by[x].loss_pct ? `<span class="worse">${pct(by[x].loss_pct)}</span>` : '0') : ''}</td>`).join('')}</tr>`; }).join('')}</tbody></table>`;
+    const cols = ['#2b5fd9', '#e07b00', '#1f8a46', '#7b4bd6', '#c62828', '#00838f', '#6d4c41', '#ad1457'];
+    o += lineChart(fl.map((e, i) => ({color: cols[i % cols.length], label: `${e.size} B`, pts: (e.points || []).slice().sort((a, b) => a.rate - b.rate).map((x) => [x.rate, x.loss_pct])})), '% lost', (x) => `${num(x, 0)} %`);
+  }
+  if ((r.b2b || []).length) o += '<h3>4. Back-to-back frames (26.4)</h3>' + burstSection(p, {rows: r.b2b});
   return o;
 }
 
@@ -334,8 +380,8 @@ function burstSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return kind === 'failover' ? failoverSection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
-    : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '';
+  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+    : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 
 function portsSection(rec) {

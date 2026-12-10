@@ -37,6 +37,7 @@ from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
+import health  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -44,7 +45,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
@@ -667,6 +668,8 @@ class Engine(ChecksMixin):
             return self._plan_qos(params)
         if kind == "failover":
             return self._plan_failover(params)
+        if kind == "rfc2544":
+            return self._plan_rfc2544(params)
         if kind == "suite":
             return self._plan_suite(params)
         if kind == "soak":
@@ -921,6 +924,126 @@ class Engine(ChecksMixin):
         return {"dirs": dirs, "pairs": pairs, "streams": streams, "classes": classes, "class_pps": class_pps,
                 "duration": duration, "flows": flows, "latency": True, "pkt": opts, "mix": [(64, 1)], "summary": summary}
 
+    # ------------------------------------------------------------------ RFC 2544: the four classic tests, one report
+    RFC_SIZES = [64, 128, 256, 512, 1024, 1280, 1518]
+
+    def _plan_rfc2544(self, prm):
+        """Throughput per size (binary search), delay at loads relative to that throughput, frame loss from 100 %
+        down in 10 % steps until two loss-free steps, and back-to-back bursts. RFC 2544 sections 26.1-26.4."""
+        sizes = prm.get("sizes") or self.RFC_SIZES
+        try:
+            loads = sorted(set(float(x) for x in (prm.get("loads") or [10, 50, 90, 100])))
+            lat_trial = int(prm.get("lat_trial", 20))
+            trial = int(prm.get("trial", 10))
+        except Exception:
+            raise ValueError("The RFC 2544 settings must be numbers")
+        if not 1 <= len(loads) <= 10 or any(not 1 <= x <= 100 for x in loads):
+            raise ValueError("Delay loads must be 1 to 10 values between 1 and 100 %")
+        if not 5 <= lat_trial <= 600:
+            raise ValueError("Each delay step must last 5 to 600 seconds (RFC 2544: 120)")
+        if not 2 <= trial <= 600:
+            raise ValueError("Each throughput step must last 2 to 600 seconds (RFC 2544: 60)")
+        base = {k: prm[k] for k in ("pairs", "direction", "flows", "ip_version", "dscp") if k in prm}
+        sweep = self._plan_sweep(dict(base, sizes=sizes, method="search", trial=trial, tolerance=0,
+                                      precision=prm.get("precision", 1), latency=True))
+        do_loss, do_b2b = prm.get("frameloss", True) is not False, prm.get("b2b", True) is not False
+        burst = None
+        if do_b2b:
+            if len(sweep["sizes"]) > 8:
+                raise ValueError("The back-to-back part takes at most 8 packet sizes; pick fewer or leave it out")
+            burst = self._plan_burst(dict(base, sizes=sweep["sizes"], repeats=prm.get("repeats", 3), max_ms=prm.get("max_ms", 1000),
+                                          precision=2, flows=1))
+        n = len(sweep["sizes"])
+        est = sweep["duration"] + n * len(loads) * (lat_trial + SWEEP_GAP + 2) + \
+            (n * 4 * (trial + SWEEP_GAP + 2) if do_loss else 0) + (burst["duration"] if burst else 0)
+        summary = dict(sweep["summary"], loads=loads, lat_trial=lat_trial, frameloss=do_loss, b2b=do_b2b,
+                       repeats=burst["summary"]["repeats"] if burst else None, max_ms=burst["summary"]["max_ms"] if burst else None,
+                       estimate=est)
+        summary.pop("method", None)
+        return {"dirs": sweep["dirs"], "pairs": sweep["pairs"], "sweep": sweep, "burst": burst, "loads": loads,
+                "lat_trial": lat_trial, "trial": trial, "frameloss": do_loss, "duration": est, "summary": summary}
+
+    def _run_rfc2544(self, plan, t):
+        sw = plan["sweep"]
+        rf = t["rfc"] = {"phase": "throughput", "phases": ["throughput", "latency"] + (["frameloss"] if plan["frameloss"] else [])
+                         + (["b2b"] if plan["burst"] else []), "latency": [], "frameloss": [], "current": None}
+        t0 = time.time()
+        parts = []
+        out = {"throughput": [], "latency": rf["latency"], "frameloss": rf["frameloss"], "b2b": []}
+
+        def step(size, rate, secs, latency):
+            if self._stop_req.is_set():
+                raise _Stopped()
+            time.sleep(SWEEP_GAP)
+            streams, _ = self._stream_rates(sw["dirs"], [(size, 1)], "percent", rate)
+            tp = {"mix": [(size, 1)], "streams": streams, "duration": secs, "flows": sw["flows"], "latency": latency, "pkt": sw.get("pkt") or {}}
+            res = self._stl_trial(tp, t, t_offset=time.time() - t0)
+            if t.get("stopped_by_user"):
+                raise _Stopped()
+            parts.append(res.get("tester"))
+            ds = res["directions"]
+            lat = [d["latency"] for d in ds if d.get("latency")]
+            mx = lambda k: max((l.get(k) or 0) for l in lat) if lat else None
+            return {"rate": round(rate, 3), "loss_pct": max(d["loss_pct"] for d in ds) if ds else None,
+                    "gbps": sum(d["avg_rx_bps"] for d in ds), "mpps": sum(d["sent"] for d in ds) / float(secs) / 1e6,
+                    "avg": mx("avg"), "min": min((l.get("min") or 0) for l in lat) if lat else None, "max": mx("max"),
+                    "p99": mx("p99"), "p999": mx("p999"), "jitter": mx("jitter"),
+                    "tester": bool((res.get("tester") or {}).get("limited"))}
+
+        try:
+            # 1. throughput (the sweep keeps its own progress in t["sweep"])
+            self._run_sweep(sw, t)
+            out["throughput"] = t["result"]["rows"]
+            parts.append(t["result"].get("tester"))
+            t["phase"], t["result"] = "running", None
+            if t.get("stopped_by_user"):
+                raise _Stopped()
+            # 2. delay at loads relative to each size's throughput
+            rf["phase"] = "latency"
+            for row in out["throughput"]:
+                b = row.get("best")
+                entry = {"size": row["size"], "throughput_rate": b["rate"] if b else None, "points": []}
+                rf["latency"].append(entry)
+                if not b:
+                    entry["skipped"] = "nothing got through" if row["status"] == "blocked" else "no loss-free speed found"
+                    continue
+                for load in plan["loads"]:
+                    rate = b["rate"] * load / 100.0
+                    rf["current"] = {"size": row["size"], "load": load, "rate": round(rate, 2)}
+                    self._set("running", "Delay: %d-byte packets at %g %% of their throughput (%.1f %% of the line)" % (row["size"], load, rate))
+                    entry["points"].append(dict(step(row["size"], rate, plan["lat_trial"], True), load=load))
+            # 3. frame loss rate: 100 % down in 10 % steps until two steps in a row without loss
+            if plan["frameloss"]:
+                rf["phase"] = "frameloss"
+                for size in sw["sizes"]:
+                    entry = {"size": size, "points": []}
+                    rf["frameloss"].append(entry)
+                    clean = 0
+                    for rate in range(100, 0, -10):
+                        rf["current"] = {"size": size, "rate": rate}
+                        self._set("running", "Frame loss: %d-byte packets at %d %% of the line" % (size, rate))
+                        pt = step(size, float(rate), plan["trial"], False)
+                        entry["points"].append(pt)
+                        clean = clean + 1 if pt["loss_pct"] == 0 else 0
+                        if clean >= 2:
+                            break
+            # 4. back-to-back bursts
+            if plan["burst"]:
+                rf["phase"] = "b2b"
+                rf["current"] = None
+                time.sleep(SWEEP_GAP)
+                self._run_burst(plan["burst"], t)
+                out["b2b"] = t["result"]["rows"]
+                t["phase"] = "running"
+                if t.get("stopped_by_user"):
+                    raise _Stopped()
+        except _Stopped:
+            t["stopped_by_user"] = True
+        rf["phase"], rf["current"] = "done", None
+        out["tester"] = health.merge(parts)
+        t["result"] = out
+        t["phase"] = "done"
+
     # ------------------------------------------------------------------ failover / convergence
     def _plan_failover(self, prm):
         """Steady traffic at a known packet rate; every lost packet is 1/pps seconds without traffic."""
@@ -971,6 +1094,9 @@ class Engine(ChecksMixin):
                                          flow_stats=STLFlowLatencyStats(pg_id=LAT_PG_BASE + tx))], ports=[tx])
             c.clear_stats()
             txs = [tx for tx, _ in dirs]
+            rxs = [rx for _, rx in dirs]
+            xs0 = health.snapshot(c, sorted(set(txs) | set(rxs)))
+            first_sample = len(self.samples)
             c.start(ports=txs, mult="1", duration=plan["duration"], force=True)
         self._set("running", "Sending traffic: trigger the failover after %d seconds" % plan["warmup"])
         t0 = time.time()
@@ -1023,6 +1149,7 @@ class Engine(ChecksMixin):
         with self.lock:
             st = c.get_stats()
             lat = c.get_pgid_stats(pg_ids)
+            xs1 = health.snapshot(c, sorted(set(txs) | set(rxs)))
         res = {"pps": pps, "directions": [], "windows": fo["windows"]}
         tail = {}
         for w in fo["windows"]:
@@ -1043,6 +1170,7 @@ class Engine(ChecksMixin):
             if lt:
                 d["latency"] = lt
             res["directions"].append(d)
+        res["tester"] = health.assess(xs0, xs1, self.samples[first_sample:], txs, rxs, sum(d["lost"] for d in res["directions"]))
         t["result"] = res
         t["phase"] = "done"
 
@@ -1239,7 +1367,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -1381,6 +1509,12 @@ class Engine(ChecksMixin):
                 smp["rxp%d" % p] = st[p].get("rx_pps", 0)
                 smp["opk%d" % p] = st[p]["opackets"]
                 smp["ipk%d" % p] = st[p]["ipackets"]
+            g = st.get("global") or {}
+            if self.mode == "stl":                        # is TRex keeping up? (see health.py)
+                smp["cpu"] = round(g.get("cpu_util") or 0, 1)
+                smp["rxcpu"] = round(g.get("rx_cpu_util") or 0, 1)
+                smp["txe"] = g.get("tx_expected_pps") or 0
+                smp["txa"] = g.get("tx_pps") or 0
             smp.update(extra_fn(st, prev))
             prev = st
             self.samples.append(smp)
@@ -1436,6 +1570,8 @@ class Engine(ChecksMixin):
                 c.add_streams(streams, ports=[tx])
                 tx_ports.append(tx)
             c.clear_stats()
+            rx_ports = sorted({rx for rx, _ in plan["streams"].values()})
+            xs0 = health.snapshot(c, sorted(set(tx_ports) | set(rx_ports)))
             c.start(ports=tx_ports, mult="1", duration=plan["duration"], force=True)
         self._set("running", "Sending traffic")
 
@@ -1483,6 +1619,7 @@ class Engine(ChecksMixin):
         with self.lock:
             st = c.get_stats()
             lat = c.get_pgid_stats(pg_ids) if pg_ids else {}
+            xs1 = health.snapshot(c, sorted(set(tx_ports) | set(rx_ports)))
         res = {"directions": []}
         mine = self.samples[first_sample:]
         for tx, (rx, pps) in plan["streams"].items():
@@ -1504,6 +1641,8 @@ class Engine(ChecksMixin):
                 if lt:
                     d["latency"] = lt
             res["directions"].append(d)
+        res["tester"] = health.assess(xs0, xs1, self.samples[first_sample:], tx_ports, rx_ports,
+                                      sum(d["lost"] for d in res["directions"]))
         if ncl:
             res["classes"] = []
             for ci, cl in enumerate(plan["classes"]):
@@ -1561,7 +1700,11 @@ class Engine(ChecksMixin):
             worst = max(d["loss_pct"] for d in res["directions"])
             passed = all(d["sent"] > 0 and d["received"] > 0 for d in res["directions"]) and \
                 worst <= plan["tolerance"] + 1e-12
-            rows[-1]["trials"].append({"rate": round(rate, 2), "loss_pct": worst, "passed": passed})
+            th = res.get("tester") or {}
+            rows[-1]["trials"].append({"rate": round(rate, 2), "loss_pct": worst, "passed": passed, "tester": bool(th.get("limited"))})
+            rows[-1].setdefault("_health", []).append(th)
+            if not passed and th.get("limited"):
+                rows[-1]["tester_limited"] = True
             return passed, res, got
 
         def summarize(rate, res):
@@ -1615,7 +1758,10 @@ class Engine(ChecksMixin):
             if rows and rows[-1]["status"] == "running":
                 rows[-1]["status"] = "stopped"
         t["sweep"]["current"] = None
-        t["result"] = {"rows": rows}
+        parts = []
+        for r in rows:
+            parts += r.pop("_health", [])
+        t["result"] = {"rows": rows, "tester": health.merge(parts)}
         t["phase"] = "done"
 
     # ------------------------------------------------------------------ realistic traffic (ASTF)
@@ -2190,6 +2336,8 @@ class Engine(ChecksMixin):
                                          name="burst%d" % tx)], ports=[tx])
             c.clear_stats()
             txs = [tx for tx, _ in plan["dirs"]]
+            rxs = [rx for _, rx in plan["dirs"]]
+            xs0 = health.snapshot(c, rxs)
             c.start(ports=txs, force=True)
         t0 = time.time()
         longest = max(n_by_tx[tx] / pps_by_tx[tx] for tx in txs)
@@ -2206,6 +2354,8 @@ class Engine(ChecksMixin):
         time.sleep(0.5)                                  # packets still in the device
         with self.lock:
             st = c.get_stats()
+            xs1 = health.snapshot(c, rxs)
+        self._burst_drops = sum(health._delta(xs0, xs1, p, health.XS_DROP) for p in rxs)   # tester's own drops
         return {tx: (st[tx]["opackets"], st[rx]["ipackets"]) for tx, rx in plan["dirs"]}, took
 
     def _run_burst(self, plan, t):
@@ -2230,8 +2380,11 @@ class Engine(ChecksMixin):
                 sent = sum(a for a, _ in res.values())
                 lost = sum(max(0, a - b) for a, b in res.values())
                 ok = lost == 0 and sent >= n * len(pps)
-                row["trials"].append({"frames": n, "sent": sent, "lost": lost, "passed": ok})
+                tdrop = getattr(self, "_burst_drops", 0)
+                row["trials"].append({"frames": n, "sent": sent, "lost": lost, "passed": ok, "tester_drops": tdrop})
                 if not ok:
+                    if tdrop and tdrop >= 0.5 * lost:
+                        row["tester_limited"] = True
                     return False
             return True
 

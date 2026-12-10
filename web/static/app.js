@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {failover: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {rfc2544: 'sweep', failover: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -201,7 +201,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -647,12 +647,17 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
   }
   renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck();
+  for (const k of ['stl', 'sweep']) {                 // tester-limit note under the result (RFC 2544 has its own)
+    const el = $(`#${k}Result`), T2 = S.test && PANEL_OF[S.test.kind] === k ? S.test : null;
+    $$('.testernote.auto', el).forEach((x) => x.remove());
+    if (T2 && T2.result && T2.kind !== 'rfc2544' && !el.hidden) el.insertAdjacentHTML('beforeend', testerNote(T2.result).replace('testernote', 'testernote auto'));
+  }
   for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
   if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
@@ -1048,17 +1053,31 @@ function sweepSteps() {
   return segValue('method') === 'fixed' ? 1 : 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1))));
 }
 function syncSweepMode() {
-  const burst = segValue('sweepmode') === 'burst';
-  $$('#sweepForm .w-sweep').forEach((e) => { e.hidden = burst; });
-  $$('#sweepForm .w-burst').forEach((e) => { e.hidden = !burst; });
-  if (!burst) syncMethod();
+  const m = segValue('sweepmode');
+  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  if (m === 'sweep') syncMethod();
   const ms = +$('#bMaxMs').value || 0, lg = lineGbps();
   $('#bMaxHelp').textContent = ms ? `${ms} ms at ${lg}G is ${int(lg * 1e9 * ms / 1000 / 8 / 1024 / 1024)} MB of data, or ${int(lg * 1e9 * ms / 1000 / (8 * 84))} packets of 64 B. If the device takes even this without loss, the result says so.` : '';
   updateEstimate();
   if (S) render();
 }
 ['#bMaxMs', '#bRepeats', '#bPrec'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
+function rfcLoads() { return $('#rfcLoads').value.split(/[,; ]+/).filter(Boolean).map(Number); }
 function updateEstimate() {
+  if (segValue('sweepmode') === 'rfc') {
+    const n = sweepSizes.filter((x) => x.on).length, trial = +$('#sweepTrial').value || 10, lt = +$('#rfcLatTrial').value || 20;
+    const steps = 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1)))), loads = rfcLoads().length;
+    const ms = +$('#bMaxMs').value || 1000, rep = +$('#bRepeats').value || 3;
+    const bsteps = Math.ceil(Math.log2(Math.max(2, ms / 0.1))) + Math.ceil(Math.log2(50)) + 1;
+    const parts = [['throughput', n * steps * (trial + 4)], ['delay', n * loads * (lt + 4)]];
+    if ($('#rfcLoss').checked) parts.push(['frame loss', n * 4 * (trial + 4)]);
+    if ($('#rfcB2b').checked) parts.push(['bursts', n * (bsteps * (rep * 2.1 + ms / 2000) + 4 + ms / 250)]);
+    const total = parts.reduce((a, [, v]) => a + v, 0);
+    $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
+      : n > 8 && $('#rfcB2b').checked ? '<span style="color:var(--bad)">The back-to-back part takes at most 8 packet sizes.</span>'
+      : `${n} packet size${n > 1 ? 's' : ''} · ${parts.map(([k, v]) => `${k} about ${secs(v)}`).join(', ')} · <b>about ${secs(total)} in total</b>`;
+    return;
+  }
   if (segValue('sweepmode') === 'burst') {
     const n = sweepSizes.filter((x) => x.on).length, ms = +$('#bMaxMs').value || 1000, rep = +$('#bRepeats').value || 3, pr = +$('#bPrec').value || 2;
     const steps = Math.ceil(Math.log2(Math.max(2, ms / 0.1))) + Math.ceil(Math.log2(100 / pr)) + 1;
@@ -1073,8 +1092,16 @@ function updateEstimate() {
   $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
     : `${n} packet size${n > 1 ? 's' : ''} × ${steps === 1 ? '1 step' : `up to ${steps} steps`} of ${trial} s · <b>about ${secs(total)}</b> in total`;
 }
+['#rfcLoads', '#rfcLatTrial', '#rfcLoss', '#rfcB2b'].forEach((q) => $(q).addEventListener('input', updateEstimate));
 $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (segValue('sweepmode') === 'rfc') {
+    await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
+      trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value, loads: rfcLoads(),
+      lat_trial: +$('#rfcLatTrial').value, frameloss: $('#rfcLoss').checked, b2b: $('#rfcB2b').checked,
+      repeats: +$('#bRepeats').value, max_ms: +$('#bMaxMs').value, ...pktOpts('sweep')}, $('#sweepMsg'));
+    return;
+  }
   if (segValue('sweepmode') === 'burst') {
     await startTest('burst', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
       max_ms: +$('#bMaxMs').value, repeats: +$('#bRepeats').value, precision: +$('#bPrec').value, flows: +$('#sweepFlows').value, ...pktOpts('sweep')}, $('#sweepMsg'));
@@ -1186,9 +1213,10 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : segValue('sweepmode') === 'burst' ? 'burst' : 'sweep';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544'}[segValue('sweepmode')] || 'sweep';
   if (shown === 'burst') { renderBurst(S.test && S.test.kind === 'burst' ? S.test : null); return; }
+  if (shown === 'rfc2544') { renderRfc(S.test && S.test.kind === 'rfc2544' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {
     tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
@@ -1353,7 +1381,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {failover: 'Failover', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {rfc2544: 'RFC 2544', failover: 'Failover', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1402,6 +1430,10 @@ async function poll() {
     if (st.role === 'viewer' && !document.body.classList.contains('ro')) setReadOnly();
     if (first && st.test && ['qos', 'failover'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
+    }
+    if (first && st.test && ['burst', 'rfc2544'].includes(st.test.kind)) {
+      const v = st.test.kind === 'burst' ? 'burst' : 'rfc';
+      $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
@@ -1638,3 +1670,54 @@ $('#capRun').onclick = async () => {
     $('#ckProg').textContent = 'Starting…';
   } catch (x) { $('#ckMsg').textContent = x.message; }
 };
+
+// ------------------------------------------------------------------ RFC 2544
+const RFC_PART = {throughput: '1. Throughput', latency: '2. Delay', frameloss: '3. Frame loss', b2b: '4. Back-to-back'};
+function renderRfc(T) {
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left (estimate)`;
+  const rf = (T && T.rfc) || {}, live = T && T.phase === 'running', last = T && samples[samples.length - 1];
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const sc = T && T.sweep && T.sweep.current, bc = T && T.burst && T.burst.current;
+  const cur = rf.phase === 'throughput' ? sc : rf.phase === 'b2b' ? bc : rf.current;
+  const pairs = T ? dirsOf(T.params.direction, T.params.pairs || [0]) : dirsOf(segValue('sdirection'), selectedPairs('sweep'));
+  tiles[0].querySelector('small').textContent = 'Part';
+  $('#swSize').textContent = live ? (RFC_PART[rf.phase] || '–').slice(3) : '–';
+  $('#swSize').nextElementSibling.textContent = live && cur ? `${cur.size} B packets` : 'of 4';
+  tiles[1].querySelector('small').textContent = rf.phase === 'b2b' ? 'Burst now' : 'At speed';
+  $('#swRate').textContent = live && cur ? (rf.phase === 'b2b' ? int(cur.frames) : `${+(+cur.rate).toFixed(2)} %`) : '–';
+  $('#swStep').textContent = rf.phase === 'b2b' ? 'packets' : rf.phase === 'latency' && cur ? `of the line · ${cur.load} % of throughput` : '% of the line';
+  tiles[2].querySelector('small').textContent = 'Sent'; tiles[3].querySelector('small').textContent = 'Received';
+  $('#swSent').nextElementSibling.textContent = $('#swRecv').nextElementSibling.textContent = 'Gbit/s, total';
+  $('#swSent').textContent = live && last && rf.phase !== 'b2b' ? gbps(pairs.reduce((a, [t]) => a + last['tx' + t], 0)) : '–';
+  $('#swRecv').textContent = live && last && rf.phase !== 'b2b' ? gbps(pairs.reduce((a, [, r]) => a + last['rx' + r], 0)) : '–';
+  const rows = (T && T.result && T.result.throughput) || (T && T.sweep && T.sweep.rows) || [];
+  drawBars($('#sweepChart'), rows);
+  legend($('#sweepLegend'), [{color: '#2b5fd9', label: 'Throughput: highest speed without loss'}, {color: '#1f8a46', label: 'Full line rate, no loss'}]);
+  const st = $('#burstSteps');
+  st.hidden = !T;
+  if (T) {
+    const order = rf.phases || ['throughput', 'latency', 'frameloss', 'b2b'], at = order.indexOf(rf.phase);
+    st.innerHTML = `<ol class="rfcparts">${order.map((k, i) => `<li class="${rf.phase === 'done' || i < at ? 'done' : i === at ? 'now' : ''}">${RFC_PART[k]}${i === at && live ? ` <small>${esc(S.message || '')}</small>` : ''}</li>`).join('')}</ol>`;
+  }
+  const el = $('#sweepResult');
+  if (!T || (T.phase !== 'done' && T.phase !== 'failed')) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'RFC 2544 could not run', esc(T.error)); return; }
+  const sm = T.summary || {}, cl = {pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', icon = {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i';
+  const R = T.result || {}, lat = {};
+  (R.latency || []).forEach((e) => { lat[e.size] = e; });
+  el.innerHTML = verdict(cl, icon, sm.status === 'pass' ? 'Full line rate at every size' : sm.status === 'fail' ? 'Some sizes did not get through' : 'RFC 2544 finished', esc(sm.headline || '')) +
+    `<table><thead><tr><th>Size</th><th>Throughput</th><th>Packets/s</th><th>Delay avg at ${T.params.loads ? T.params.loads[T.params.loads.length - 1] : 100} %</th><th>Longest burst</th></tr></thead><tbody>
+    ${(R.throughput || []).map((r) => { const b = r.best || {}, e = lat[r.size], top = e && e.points && e.points[e.points.length - 1], bb = (R.b2b || []).find((x) => x.size === r.size);
+      return `<tr><th>${r.size} B</th><td>${r.best ? `${gbps(b.gbps)} Gbit/s (${+b.rate.toFixed(2)} %)` : esc(r.status)}</td><td>${r.best ? `${b.mpps.toFixed(3)} M` : '–'}</td>
+        <td>${top && top.avg != null ? usec(top.avg) : '–'}</td><td>${bb && bb.max_frames != null ? (bb.cap_reached ? 'no limit found' : `${int(bb.max_frames)} packets`) : '–'}</td></tr>`; }).join('')}</tbody></table>
+    ${testerNote(R)}<div class="explain">The full tables (delay at every load, the frame loss curve, burst details) are in the report: <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">open the RFC 2544 report</a>.</div>`;
+}
+
+// ------------------------------------------------------------------ is the tester the bottleneck?
+function testerNote(r) {
+  const th = r && r.tester;
+  if (!th || !(th.notes || []).length) return '';
+  return `<div class="explain testernote ${th.limited ? 'limit' : ''}"><b>${th.limited ? '⚠ The tester reached its own limit' : 'About the tester'}:</b> ${th.notes.map((n) => esc(n.text)).join(' ')}</div>`;
+}

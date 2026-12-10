@@ -379,3 +379,12 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 .qostable td.nw input { width: calc(100% - 16px); }
 .qostable td.c { text-align: center; }
 .qostable .del { padding: 0 4px; }
+
+.testernote { border-left: 4px solid var(--warn); background: #fff8ec; }
+.testernote.limit { border-left-color: var(--bad); background: #fdeeee; }
+.rfcparts { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 6px; }
+.rfcparts li { padding: 6px 10px; border-radius: 8px; background: #f2f4f8; color: var(--muted); }
+.rfcparts li.done { background: #e6f4ea; color: var(--ok); }
+.rfcparts li.done::before { content: "✓ "; }
+.rfcparts li.now { background: #e8effd; color: var(--accent); font-weight: 600; }
+.rfcparts li small { display: block; font-weight: 400; color: #4a5568; }
