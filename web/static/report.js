@@ -376,7 +376,7 @@ function previousSection(rec) {
     <table><thead><tr><th>Key number</th><th class="n">Previous</th><th class="n">This test</th><th class="n">Change</th><th></th></tr></thead><tbody>
     ${pv.changes.map((c) => `<tr class="${c.verdict}"><td>${esc(c.label)}</td><td class="n">${f(c.old)}${u(c)}</td><td class="n">${f(c.new)}${u(c)}</td>
       <td class="n">${c.pct != null ? `${c.pct > 0 ? '+' : ''}${num(c.pct, 1)} %` : '–'}</td><td>${word[c.verdict]}</td></tr>`).join('')}</tbody></table>
-    <p class="note">Worse means: throughput or rates down 10 % or more, delay up 20 % and at least 2 µs, any new packet loss, or more problem minutes or link drops.</p>`;
+    <p class="note">Worse means: throughput or rates down 10 % or more; average delay up 20 % and at least 2 µs; the 99 % delay up 30 % and at least 3 µs; any new packet loss; or more problem minutes or link drops. The 99.9 % and highest delay are shown but never decide, because a handful of odd packets moves them.</p>`;
 }
 
 // ------------------------------------------------------------------ comparison of two

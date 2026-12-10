@@ -100,8 +100,15 @@ def compare_metrics(old, new):
                 big = True
         elif unit in ("min", "") and up_is_bad:         # counts: problem minutes, link drops
             big = diff != 0
-        elif unit == "µs":                               # delay: 20 % and at least 2 µs
-            big = ov > 0 and abs(diff) / ov >= 0.2 and abs(diff) >= 2
+        elif unit == "µs":
+            # Extreme delays depend on a handful of packets and jump between identical runs:
+            # the highest delay and the 99.9 % value are shown but never decide.
+            if label.startswith("Highest delay") or "99.9 %" in label:
+                big = False
+            elif "99 %" in label:
+                big = ov > 0 and abs(diff) / ov >= 0.3 and abs(diff) >= 3
+            else:                                        # average delay, jitter: 20 % and at least 2 µs
+                big = ov > 0 and abs(diff) / ov >= 0.2 and abs(diff) >= 2
         else:                                            # throughput, rates, counts: 10 %
             big = ov > 0 and abs(diff) / ov >= 0.10
         if not big:
