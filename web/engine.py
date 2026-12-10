@@ -32,12 +32,17 @@ from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont,  # noq
                           Ether, IP, UDP)
 from results import ResultStore, summarize, title_of, downsample  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
-                           ASTFIPGenGlobal, ASTFCapInfo)
+                           ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
+                           ASTFTCPServerTemplate, ASTFTemplate)
 
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf"}      # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf",       # test kind -> TRex server mode
+             "cpsmax": "astf", "concmax": "astf"}
+CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
+CONN_RESP = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+LIMIT_GAP = 4                       # seconds between steps of the connection-rate search (old flows finish)
 SUITE_GAP = 3                       # seconds between suite steps
 MAX_SAMPLES = 3600
 SWEEP_GAP = 2                       # seconds of silence between sweep steps (lets queues drain)
@@ -602,6 +607,10 @@ class Engine:
             return self._plan_sweep(params)
         if kind == "suite":
             return self._plan_suite(params)
+        if kind == "cpsmax":
+            return self._plan_cpsmax(params)
+        if kind == "concmax":
+            return self._plan_concmax(params)
         raise ValueError("unknown test type")
 
     def start(self, kind, params, device=""):
@@ -827,7 +836,8 @@ class Engine:
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "sweep": self._run_sweep, "astf": self._run_astf}[kind]
+        return {"stl": self._run_stl, "sweep": self._run_sweep, "astf": self._run_astf,
+                "cpsmax": self._run_cpsmax, "concmax": self._run_concmax}[kind]
 
     def _run(self, kind, plan):
         t = self.test
@@ -1234,4 +1244,254 @@ class Engine:
                          for k in plan["pairs"]],
             "errors": errors,
         }
+        t["phase"] = "done"
+
+    # ------------------------------------------------------------------ connection limits (ASTF)
+    def _conn_common(self, prm):
+        pairs = self._pairs_param(prm)
+        crange = _ip_range(prm.get("client_range", "16.0.0.1-16.0.0.255"), "Client addresses")
+        srange = _ip_range(prm.get("server_range", "48.0.0.1-48.0.255.255"), "Server addresses")
+        per_pair = [{"pair": k, "clients": "-".join(_shift_first_octet(x, k) for x in crange),
+                     "servers": "-".join(_shift_first_octet(x, k) for x in srange)} for k in pairs]
+        return pairs, crange, srange, per_pair
+
+    def _plan_cpsmax(self, prm):
+        pairs, crange, srange, per_pair = self._conn_common(prm)
+
+        def num(key, label, default, lo, hi):
+            try:
+                v = float(prm.get(key, default))
+            except Exception:
+                raise ValueError("%s must be a number" % label)
+            if not lo <= v <= hi:
+                raise ValueError("%s must be between %s and %s" % (label, format(lo, ","), format(hi, ",")))
+            return v
+        start = num("start_cps", "Starting rate", 1000, 10, 10_000_000)
+        top = num("max_cps", "Highest rate to try", 1_000_000, 100, 50_000_000)
+        if top <= start:
+            raise ValueError("The highest rate to try must be above the starting rate")
+        trial = int(num("trial", "Each step", 10, 3, 300))
+        ok_pct = num("success_pct", "Connections that must succeed", 99.9, 90, 100)
+        prec = num("precision", "Accuracy", 5, 1, 50)
+        doubling = max(1, math.ceil(math.log2(top / start)))
+        steps = doubling + 1 + max(1, math.ceil(math.log2(100.0 / prec)))
+        estimate = steps * (trial + LIMIT_GAP + 2)
+        summary = {"pairs": pairs, "start_cps": start, "max_cps": top, "trial": trial, "success_pct": ok_pct,
+                   "precision": prec, "client_range": "-".join(crange), "server_range": "-".join(srange),
+                   "per_pair": per_pair, "estimate": estimate}
+        return {"pairs": pairs, "crange": crange, "srange": srange, "start": start, "top": top, "trial": trial,
+                "ok_pct": ok_pct, "prec": prec, "duration": estimate, "summary": summary}
+
+    def _plan_concmax(self, prm):
+        pairs, crange, srange, per_pair = self._conn_common(prm)
+        try:
+            target = int(float(prm.get("target", 100000)))
+            ramp = int(float(prm.get("ramp", 60)))
+            hold = int(float(prm.get("hold", 30)))
+        except Exception:
+            raise ValueError("Numbers only, please")
+        if not 100 <= target <= 50_000_000:
+            raise ValueError("Open connections to try must be between 100 and 50,000,000")
+        if not 5 <= ramp <= 3600:
+            raise ValueError("Ramp-up time must be between 5 seconds and 1 hour")
+        if not 5 <= hold <= 3600:
+            raise ValueError("Hold time must be between 5 seconds and 1 hour")
+        rate = target / float(ramp)
+        n_cl = sum(int(ipaddress.IPv4Address(crange[1])) - int(ipaddress.IPv4Address(crange[0])) + 1 for _ in pairs)
+        if target > n_cl * 60000:
+            raise ValueError("%s open connections need more client addresses: each address can hold about "
+                             "60,000. Widen the client range." % format(target, ","))
+        summary = {"pairs": pairs, "target": target, "ramp": ramp, "hold": hold, "rate": round(rate),
+                   "client_range": "-".join(crange), "server_range": "-".join(srange), "per_pair": per_pair}
+        return {"pairs": pairs, "crange": crange, "srange": srange, "target": target, "ramp": ramp, "hold": hold,
+                "rate": rate, "duration": ramp + hold + 5, "summary": summary}
+
+    @staticmethod
+    def _conn_profile(crange, srange, hold_s=0):
+        """One small HTTP request/response per connection; optionally keep the connection open hold_s seconds."""
+        prog_c = ASTFProgram()
+        prog_c.send(CONN_REQ)
+        prog_c.recv(len(CONN_RESP))
+        if hold_s:
+            prog_c.delay(int(hold_s * 1000000))
+        prog_s = ASTFProgram()
+        prog_s.recv(len(CONN_REQ))
+        prog_s.send(CONN_RESP)
+        prog_s.wait_for_peer_close()
+        ip_gen = ASTFIPGen(glob=ASTFIPGenGlobal(ip_offset="1.0.0.0"),
+                           dist_client=ASTFIPGenDist(ip_range=crange, distribution="seq"),
+                           dist_server=ASTFIPGenDist(ip_range=srange, distribution="seq"))
+        tmpl = ASTFTemplate(client_template=ASTFTCPClientTemplate(program=prog_c, ip_gen=ip_gen, cps=1),
+                            server_template=ASTFTCPServerTemplate(program=prog_s))
+        return ASTFProfile(default_ip_gen=ip_gen, templates=tmpl)
+
+    @staticmethod
+    def _conn_counters(st):
+        tr = st.get("traffic", {})
+        cl, sv = tr.get("client", {}), tr.get("server", {})
+        errs = {}
+        for side, d in (("client", cl), ("server", sv)):
+            for k, v in d.items():
+                if k.startswith("err_") and v:
+                    errs["%s:%s" % (side, k)] = v
+        return {"att": cl.get("tcps_connattempt", 0), "conn": cl.get("tcps_connects", 0),
+                "acc": sv.get("tcps_accepts", 0), "est": cl.get("m_est_flows", 0),
+                "flows": cl.get("m_active_flows", 0),
+                "drops": cl.get("tcps_conndrops", 0) + sv.get("tcps_conndrops", 0),
+                "rexmit": cl.get("tcps_rexmttimeo", 0) + sv.get("tcps_rexmttimeo", 0), "errs": errs}
+
+    @staticmethod
+    def _tester_limited(errs):
+        return any(k.split(":")[1] in ("err_no_memory", "err_flow_overflow", "err_cwf") for k in errs)
+
+    def _conn_extra(self):
+        def extra(st, prev):
+            k = self._conn_counters(st)
+            g = st.get("global", {})
+            return {"cps": g.get("tx_cps", 0), "flows": k["flows"], "est": k["est"], "att": k["att"],
+                    "conn": k["conn"], "drops": k["drops"]}
+        return extra
+
+    def _run_cpsmax(self, plan, t):
+        c = self.client
+        t["phase"] = "running"
+        trials = []
+        t["limit"] = {"trials": trials, "current": None}
+        mask = sum(1 << (2 * k) for k in plan["pairs"])
+        with self.lock:
+            c.reset()
+            self._apply_ports()
+            c.load_profile(self._conn_profile(plan["crange"], plan["srange"]))
+        t0 = time.time()
+
+        def trial(rate):
+            if self._stop_req.is_set():
+                raise _Stopped()
+            if trials:
+                time.sleep(LIMIT_GAP)
+            t["limit"]["current"] = {"cps": round(rate), "step": len(trials) + 1}
+            self._set("running", "Trying %s new connections per second" % format(int(rate), ","))
+            with self.lock:
+                c.clear_stats()
+                c.start(mult=rate, duration=plan["trial"], nc=True, block=False, client_mask=mask)
+            try:
+                self._sample_loop(t, lambda: any(v not in ("STATE_IDLE", "STATE_LOADED")
+                                                 for v in c.get_profiles_state().values()),
+                                  plan["trial"], self._conn_extra(), t_offset=time.time() - t0)
+            finally:
+                with self.lock:
+                    try:
+                        c.stop(block=True)
+                    except Exception:
+                        pass
+            if t.get("stopped_by_user"):
+                raise _Stopped()
+            time.sleep(1.0)
+            with self.lock:
+                k = self._conn_counters(c.get_stats(skip_zero=False))
+            asked = rate * plan["trial"]
+            ok = 100.0 * k["conn"] / k["att"] if k["att"] else 0.0
+            row = {"cps": round(rate), "attempted": k["att"], "completed": k["conn"], "success_pct": round(ok, 4),
+                   "reached_cps": round(k["att"] / float(plan["trial"])), "drops": k["drops"],
+                   "timeouts": k["rexmit"], "errors": k["errs"],
+                   "tester_limited": k["att"] < 0.9 * asked or self._tester_limited(k["errs"])}
+            row["passed"] = (not row["tester_limited"]) and k["att"] > 0 and ok >= plan["ok_pct"]
+            trials.append(row)
+            return row
+
+        res = {"best_cps": None, "first_fail": None, "limited_by": None, "trials": trials}
+        try:
+            rate, lo, hi = plan["start"], None, None
+            while True:                                   # 1. double until something fails
+                r = trial(rate)
+                if r["tester_limited"]:
+                    res["limited_by"] = "tester"
+                    break
+                if not r["passed"]:
+                    hi = rate
+                    break
+                lo = rate
+                if rate >= plan["top"]:
+                    res["limited_by"] = "max"
+                    break
+                rate = min(plan["top"], rate * 2)
+            if hi is not None and lo is not None:         # 2. narrow down between last pass and first fail
+                while (hi - lo) / hi * 100 > plan["prec"]:
+                    rate = (lo + hi) / 2.0
+                    r = trial(rate)
+                    if r["tester_limited"]:
+                        res["limited_by"] = "tester"
+                        break
+                    if r["passed"]:
+                        lo = rate
+                    else:
+                        hi = rate
+            if hi is not None and res["limited_by"] is None:
+                res["limited_by"] = "device"
+            res["best_cps"] = round(lo) if lo else None
+            res["first_fail"] = round(hi) if hi else None
+        except _Stopped:
+            t["stopped_by_user"] = True
+            passed = [x["cps"] for x in trials if x["passed"]]
+            res["best_cps"] = max(passed) if passed else None
+        t["limit"]["current"] = None
+        t["result"] = res
+        t["phase"] = "done"
+
+    def _run_concmax(self, plan, t):
+        c = self.client
+        t["phase"] = "running"
+        mask = sum(1 << (2 * k) for k in plan["pairs"])
+        total = plan["ramp"] + plan["hold"]
+        with self.lock:
+            c.reset()
+            self._apply_ports()
+            # every connection stays open past the end of the test, so the count only goes up
+            c.load_profile(self._conn_profile(plan["crange"], plan["srange"], hold_s=total + 30))
+            c.clear_stats()
+            c.start(mult=plan["rate"], duration=plan["ramp"], nc=True, block=False, client_mask=mask)
+        self._set("running", "Opening %s connections per second and keeping them open" % format(int(plan["rate"]), ","))
+        t0 = time.time()
+
+        def active():
+            el = time.time() - t0
+            if el > plan["ramp"]:
+                self._set("running", "Holding the connections open")
+            return el < total
+        try:
+            self._sample_loop(t, active, total, self._conn_extra())
+        finally:
+            t["phase"] = "finishing"
+            with self.lock:
+                try:
+                    k = self._conn_counters(c.get_stats(skip_zero=False))
+                except Exception:
+                    k = None
+                try:
+                    c.stop(block=False)
+                    c.reset()
+                except Exception:
+                    pass
+        sm = self.samples
+        peak = max([x.get("est", 0) for x in sm] or [0])
+        # when did new connections start failing? first second where many attempts did not complete
+        fail_at, prev = None, None
+        for x in sm:
+            if prev is not None and x["t"] <= plan["ramp"] + 2:
+                d_att, d_conn = x["att"] - prev["att"], x["conn"] - prev["conn"]
+                if d_att > 50 and d_conn < 0.95 * d_att:
+                    fail_at = {"t": x["t"], "est": prev.get("est", 0)}
+                    break
+            prev = x
+        k = k or {"att": 0, "conn": 0, "drops": 0, "rexmit": 0, "errs": {}}
+        res = {"peak_open": peak, "target": plan["target"], "attempted": k["att"], "completed": k["conn"],
+               "drops": k["drops"], "timeouts": k["rexmit"], "errors": k["errs"], "fail_at": fail_at,
+               "tester_limited": self._tester_limited(k["errs"])}
+        if res["tester_limited"]:
+            res["limited_by"] = "tester"
+        elif peak >= 0.99 * plan["target"] and not fail_at:
+            res["limited_by"] = "target"                  # held them all: the device may handle more
+        else:
+            res["limited_by"] = "device"
+        t["result"] = res
         t["phase"] = "done"

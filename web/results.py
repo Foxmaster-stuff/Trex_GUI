@@ -55,6 +55,11 @@ def title_of(kind, p, suite_name=None):
                                                                format(int(p.get("cps", 0)), ","))
     if kind == "suite":
         return "Test suite: %s" % (suite_name or p.get("suite_name") or p.get("suite"))
+    if kind == "cpsmax":
+        return "Connection limit: most new connections per second (%s to %s)" % (
+            format(int(p.get("start_cps", 0)), ","), format(int(p.get("max_cps", 0)), ","))
+    if kind == "concmax":
+        return "Connection limit: most open connections (up to %s)" % format(int(p.get("target", 0)), ",")
     return kind
 
 
@@ -145,6 +150,40 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         if st == "pass" and exp and r.get("avg_cps", 0) < exp * 0.95:
             st, h = "fail", "Reached %s new connections/s, expected %s" % (format(int(r["avg_cps"]), ","),
                                                                           format(int(exp), ","))
+    elif kind == "cpsmax":
+        best, fail, lim = r.get("best_cps"), r.get("first_fail"), r.get("limited_by")
+        tr = r.get("trials", [])
+        if best:
+            m.append(["Most new connections per second", best, "conn/s", "higher"])
+        f = lambda x: format(int(x), ",")
+        if not tr:
+            st, h = "stopped" if stopped else "error", "No step finished"
+        elif lim == "tester":
+            st = "warn"
+            h = "TRex itself could not open more than about %s connections/s" % f(max(x["reached_cps"] for x in tr))
+            h += (", and the device handled at least %s/s" % f(best)) if best else ""
+        elif lim == "max":
+            st, h = "pass", "Handled the highest rate tried, %s new connections/s, without failures" % f(best)
+        elif not best:
+            st, h = "fail", "Even %s new connections/s failed" % f(tr[0]["cps"])
+        else:
+            st, h = "info", "Up to %s new connections/s" % f(best) + (" (failed at %s/s)" % f(fail) if fail else "")
+        exp = crit.get("expect_cps")
+        if exp and st in ("info", "pass", "warn"):
+            st = "pass" if (best or 0) >= exp else "fail"
+            h += "; expected %s" % f(exp)
+    elif kind == "concmax":
+        peak, lim = r.get("peak_open", 0), r.get("limited_by")
+        f = lambda x: format(int(x), ",")
+        m.append(["Most open connections at once", peak, "", "higher"])
+        if not peak:
+            st, h = "stopped" if stopped else "fail", "No connection could be opened"
+        elif lim == "tester":
+            st, h = "warn", "TRex itself ran out of room for connections at %s open; the device held at least that many" % f(peak)
+        elif lim == "target":
+            st, h = "pass", "Held all %s connections open. Try a higher number to find the device's limit" % f(r.get("target", peak))
+        else:
+            st, h = "info", "Held up to %s open connections; new ones failed after that" % f(peak)
     elif kind == "suite":
         steps = r.get("steps", [])
         for s in steps:

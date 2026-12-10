@@ -6,6 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'suite', 'results'];
+const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', suite: 'suite'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -120,6 +121,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (g.dataset.name === 'method') syncMethod();
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
+  if (g.dataset.name === 'astfmode') syncAstfMode();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
   updateRateHelp();
 }));
@@ -310,10 +312,26 @@ $('#stlForm').onsubmit = async (e) => {
 };
 $('#astfForm').onsubmit = async (e) => {
   e.preventDefault();
-  const params = {pairs: selectedPairs('astf'), profile: segValue('profile'), cps: +$('#cps').value, duration: +$('#aDuration').value,
-    client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()};
-  await startTest('astf', params, $('#astfMsg'));
+  const mode = segValue('astfmode');
+  const base = {pairs: selectedPairs('astf'), client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()};
+  const params = mode === 'cpsmax' ? {...base, start_cps: +$('#cpsStart').value, max_cps: +$('#cpsTop').value, trial: +$('#cpsTrial').value,
+      success_pct: +$('#cpsOk').value, precision: +$('#cpsPrec').value}
+    : mode === 'concmax' ? {...base, target: +$('#concTarget').value, ramp: +$('#concRamp').value, hold: +$('#concHold').value}
+    : {...base, profile: segValue('profile'), cps: +$('#cps').value, duration: +$('#aDuration').value};
+  await startTest(mode, params, $('#astfMsg'));
 };
+function syncAstfMode() {
+  const mode = segValue('astfmode');
+  ['astf', 'cpsmax', 'concmax'].forEach((m) => $$('.m-' + m).forEach((e) => { e.hidden = m !== mode; }));
+  const st = +$('#cpsStart').value || 1, top = +$('#cpsTop').value || 1, tr = +$('#cpsTrial').value || 10, pr = +$('#cpsPrec').value || 5;
+  const steps = Math.max(1, Math.ceil(Math.log2(Math.max(2, top / st)))) + 1 + Math.max(1, Math.ceil(Math.log2(100 / pr)));
+  $('#cpsEst').textContent = `Takes at most about ${secs(steps * (tr + 6))} (${steps} steps). It usually finishes sooner.`;
+  const n = +$('#concTarget').value || 0, ramp = +$('#concRamp').value || 1, hold = +$('#concHold').value || 0;
+  $('#concHelp').textContent = `Opens ${Math.round(n / ramp).toLocaleString('en-US')} new connections per second for ${secs(ramp)}, then keeps them all open for ${secs(hold)}. Takes about ${secs(ramp + hold + 10)}. The device's idle timeout for TCP must be longer than this, or it closes connections by itself.`;
+  if (S) render();
+}
+['#cpsStart', '#cpsTop', '#cpsTrial', '#cpsPrec', '#concTarget', '#concRamp', '#concHold'].forEach((q) => $(q).addEventListener('input', syncAstfMode));
+$$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
 async function startTest(kind, params, msg) {
   msg.textContent = '';
   try { await api('/api/start', {kind, params, device: $('#devName').value.trim()}); samples = []; testId = null; poll(); }
@@ -335,7 +353,7 @@ $('#pwForm').addEventListener('submit', async (e) => {
 });
 
 // ------------------------------------------------------------------ chart
-function drawChart(canvas, series, xmax) {
+function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
   const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
   if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
   const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -351,7 +369,7 @@ function drawChart(canvas, series, xmax) {
     g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke();
     g.fillText(fmtAxis(v), L - 8, Y(v));
   }
-  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('Gbit/s', 0, 0); g.restore();
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(ylabel, 0, 0); g.restore();
   g.textAlign = 'center'; g.textBaseline = 'top';
   const xs = niceStep(xmax / 6);
   for (let v = 0; v <= xmax + 1e-9; v += xs) g.fillText(v >= 120 && xs % 60 === 0 ? `${v / 60} min` : `${v} s`, X(v), T + h + 8);
@@ -410,15 +428,15 @@ function render() {
 
   const T = S.test, running = busy && T;
   for (const k of ['stl', 'sweep', 'astf', 'suite']) {
-    const mine = running && T.kind === k;
+    const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
   }
   renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite();
-  for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && S.test.kind === k ? S.test : null);
+  for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
   if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
 
@@ -436,7 +454,7 @@ function progress(el, T) {
 }
 
 function renderLive(kind) {
-  const T = S.test && S.test.kind === kind ? S.test : null;
+  const T = S.test && PANEL_OF[S.test.kind] === kind ? S.test : null;
   const sm = T ? samples : [];
   const last = sm[sm.length - 1];
   progress($(`#${kind}Prog`), T);
@@ -481,6 +499,17 @@ function renderLive(kind) {
     const drops = T && T.result ? T.result.dropped : last ? last.drops : null;
     $('#aDrops').textContent = drops == null ? '–' : int(drops);
     $('#aDrops').parentElement.className = 'tile ' + (drops == null ? '' : drops ? 'bad' : 'good');
+    if (T && T.kind === 'cpsmax') {
+      drawChart($('#astfChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], 30, 'conn/s');
+      legend($('#astfLegend'), [{color: 'var(--c0)', label: 'New connections per second (each step)'}]);
+      renderLimitSteps(T); renderCpsResult(T); return;
+    }
+    if (T && T.kind === 'concmax') {
+      drawChart($('#astfChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.est || 0])}], T.duration, 'open');
+      legend($('#astfLegend'), [{color: 'var(--c0)', label: 'Open connections (fully set up)'}]);
+      $('#limitSteps').hidden = true; renderConcResult(T); return;
+    }
+    $('#limitSteps').hidden = true;
     drawChart($('#astfChart'), [
       {color: '#2b5fd9', pts: sm.map((s) => [s.t, sum(s, cl) / 1e9])},
       {color: '#e07b00', pts: sm.map((s) => [s.t, sum(s, sv) / 1e9])},
@@ -587,6 +616,49 @@ function renderAstfHelp() {
     : '';
 }
 ['#crange', '#srange'].forEach((q) => $(q).addEventListener('input', renderAstfHelp));
+
+// ------------------------------------------------------------------ connection limits
+function renderLimitSteps(T) {
+  const el = $('#limitSteps'), tr = (T.limit || {}).trials || (T.result || {}).trials || [], cur = (T.limit || {}).current;
+  el.hidden = !tr.length && !cur;
+  if (el.hidden) return;
+  el.innerHTML = `<table><thead><tr><th>Step</th><th>Rate tried</th><th>Reached</th><th>Succeeded</th><th class="l">Result</th></tr></thead><tbody>
+    ${tr.map((x, i) => `<tr><td>${i + 1}</td><td>${int(x.cps)}/s</td><td>${int(x.reached_cps)}/s</td><td>${pct(x.success_pct)}</td>
+      <td class="l">${x.tester_limited ? '<span class="badge warn">TRex limit</span>' : x.passed ? '<span class="badge pass">✓ OK</span>' : '<span class="badge fail">✖ Failed</span>'}</td></tr>`).join('')}
+    ${cur && T.phase !== 'done' ? `<tr><td>${cur.step}</td><td>${int(cur.cps)}/s</td><td colspan="3" class="muted">running…</td></tr>` : ''}</tbody></table>`;
+}
+function renderCpsResult(T) {
+  const el = $('#astfResult');
+  if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const r = T.result, p = T.params;
+  let v;
+  if (r.limited_by === 'tester') v = verdict('warn', '!', 'TRex reached its own limit first', `The device handled at least ${int(r.best_cps || 0)} new connections/s. To go higher, TRex needs more CPU cores (see the installer's --cores).`);
+  else if (r.limited_by === 'max') v = verdict('ok', '✔', `The device handled the highest rate tried: ${int(r.best_cps)} new connections/s`, 'Raise "Stop at" to look for the real limit.');
+  else if (!r.best_cps) v = verdict('bad', '✖', `Even ${int(p.start_cps)} new connections/s failed`, 'Check the cables, the port settings and (for a router or firewall) routes and rules for the client and server ranges. Or lower "Start at".');
+  else v = verdict('ok', '✔', `Limit: about ${int(r.best_cps)} new connections per second`, `At ${int(r.first_fail)}/s more than ${(100 - p.success_pct).toFixed(1)} % of connections failed. Accuracy: within ${p.precision} %.`);
+  if (T.stopped_by_user) v += `<div class="explain">You stopped this test early${r.best_cps ? `; the highest rate that worked so far was ${int(r.best_cps)}/s` : ''}.</div>`;
+  el.innerHTML = v + `<div class="explain"><b>How it works:</b> each step opens real TCP connections with a small web request for ${p.trial} s. A step passes when at least ${p.success_pct} % of the connections complete. The rate doubles until a step fails, then the test narrows in between the last good and the first failed rate.</div>`;
+}
+function renderConcResult(T) {
+  const el = $('#astfResult');
+  if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const r = T.result, p = T.params;
+  let v;
+  if (!r.peak_open) v = verdict('bad', '✖', 'No connection could be opened', 'Check the cables, the port settings and (for a router or firewall) routes and rules for the client and server ranges.');
+  else if (r.limited_by === 'tester') v = verdict('warn', '!', `TRex ran out of room at ${int(r.peak_open)} open connections`, 'The device held at least that many. TRex needs more memory (hugepages) for a higher number.');
+  else if (r.limited_by === 'target') v = verdict('ok', '✔', `The device held all ${int(p.target)} connections open`, 'Try a higher number to find where it stops.');
+  else v = verdict('ok', '✔', `Limit: about ${int(r.peak_open)} open connections`, r.fail_at ? `New connections started failing after ${secs(r.fail_at.t)}, with about ${int(r.fail_at.est)} open.` : 'The number of open connections stopped growing.');
+  if (T.stopped_by_user) v += `<div class="explain">You stopped this test early.</div>`;
+  el.innerHTML = v + `<table><tbody>
+    <tr><th>Most open connections at once</th><td>${int(r.peak_open)}</td></tr>
+    <tr><th>Connections tried / completed</th><td>${int(r.attempted)} / ${int(r.completed)}</td></tr>
+    <tr><th>Dropped connections</th><td>${int(r.drops)}</td></tr></tbody></table>
+    <div class="explain"><b>How it works:</b> TRex opens ${int(p.rate)} connections per second for ${secs(p.ramp)} and keeps every one of them open. The highest number that were fully set up at the same time is the result.</div>`;
+}
 
 // ------------------------------------------------------------------ packet size sweep
 let sweepSizes = SWEEP_SIZES.map((v) => ({v, on: v <= 1518}));
@@ -809,7 +881,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -854,7 +926,7 @@ async function poll() {
     if (st.samples.length) samples = samples.concat(st.samples);
     since = st.next;
     const first = !S; S = st;
-    if (first) { updateSuitePlan(); setTab(localStorage.getItem('tab') || (st.test ? st.test.kind : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (first) { updateSuitePlan(); syncAstfMode(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

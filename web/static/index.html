@@ -310,6 +310,60 @@
       </div>
 
       <div class="field">
+        <label>What do you want to find out?</label>
+        <div class="cards stack" data-name="astfmode">
+          <button type="button" data-v="astf" class="on"><b>How the device handles steady traffic</b><small>Real web or business connections at a rate you choose</small></button>
+          <button type="button" data-v="cpsmax"><b>Most new connections per second</b><small>Raises the rate step by step until connections start failing</small></button>
+          <button type="button" data-v="concmax"><b>Most open connections at once</b><small>Opens connections and keeps every one open until the device runs out of room</small></button>
+        </div>
+      </div>
+
+      <!-- most new connections per second -->
+      <div class="m-cpsmax" hidden>
+        <div class="field">
+          <label>Rates to try (new connections per second)</label>
+          <div class="row2">
+            <label class="sm">Start at<input type="number" id="cpsStart" value="1000" min="10"></label>
+            <label class="sm">Stop at (highest rate to try)<input type="number" id="cpsTop" value="1000000" min="100"></label>
+          </div>
+          <p class="help">The test doubles the rate each step until connections fail, then narrows in on the limit. Every connection is a full TCP handshake with a small web request, like the "connections per second" number on a firewall datasheet.</p>
+        </div>
+        <div class="field">
+          <label for="cpsTrial">Each step lasts</label>
+          <div class="row"><input type="number" id="cpsTrial" value="10" min="3" max="300"><span class="unit">seconds</span></div>
+        </div>
+        <details class="adv">
+          <summary>When does a step count as failed?</summary>
+          <div class="row2">
+            <label class="sm">Connections that must succeed, %<input type="number" id="cpsOk" value="99.9" min="90" max="100" step="any"></label>
+            <label class="sm">Stop narrowing when within, %<input type="number" id="cpsPrec" value="5" min="1" max="50" step="any"></label>
+          </div>
+        </details>
+        <p class="help" id="cpsEst"></p>
+      </div>
+
+      <!-- most open connections -->
+      <div class="m-concmax" hidden>
+        <div class="field">
+          <label for="concTarget">Open connections to try</label>
+          <div class="row">
+            <input type="number" id="concTarget" value="100000" min="100">
+            <div class="chips">
+              <button type="button" data-n="10000">10 000</button><button type="button" data-n="100000">100 000</button><button type="button" data-n="1000000">1 million</button><button type="button" data-n="4000000">4 million</button>
+            </div>
+          </div>
+          <p class="help">Pick more than the device should handle. If it holds them all, the result says so and you can try a higher number.</p>
+        </div>
+        <div class="field">
+          <div class="row2">
+            <label class="sm">Ramp-up time, seconds<input type="number" id="concRamp" value="60" min="5" max="3600"></label>
+            <label class="sm">Then hold for, seconds<input type="number" id="concHold" value="30" min="5" max="3600"></label>
+          </div>
+          <p class="help" id="concHelp"></p>
+        </div>
+      </div>
+
+      <div class="field m-astf">
         <label>Type of traffic</label>
         <div class="cards" data-name="profile">
           <button type="button" data-v="http" class="on"><b>Web browsing</b><small>HTTP page downloads</small></button>
@@ -317,7 +371,7 @@
         </div>
       </div>
 
-      <div class="field">
+      <div class="field m-astf">
         <label for="cps">New connections per second <span class="muted" id="cpsTotal"></span></label>
         <div class="row">
           <input type="number" id="cps" value="1000" min="1" max="5000000">
@@ -328,7 +382,7 @@
         <p class="help">How many new user connections start every second. Higher numbers stress the device's connection table and firewall rules.</p>
       </div>
 
-      <div class="field">
+      <div class="field m-astf">
         <label for="aDuration">How long</label>
         <div class="row">
           <input type="number" id="aDuration" value="60" min="5" max="86400">
@@ -371,6 +425,7 @@
       </div>
       <div class="chart"><canvas id="astfChart" aria-label="Throughput over time"></canvas></div>
       <div class="legend" id="astfLegend"></div>
+      <div id="limitSteps" hidden></div>
       <div id="astfResult" class="result" hidden></div>
     </div>
   </section>
@@ -500,7 +555,7 @@
       <li><b>Pick a test.</b>
         <ul><li><b>Traffic blast</b> sends as many packets as you ask for and checks how many come back. Use it to find the device's maximum speed, and to see packet loss and delay.</li>
             <li><b>Packet size sweep</b> tests one packet size after the other (64 B up to jumbo) and finds the highest speed without loss for each, like the numbers on a data sheet (RFC 2544).</li>
-            <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking.</li>
+            <li><b>Realistic traffic</b> opens real TCP connections between "clients" and "servers", like users browsing the web. Use it to test firewalls, NAT and connection tracking. It can also <b>find the limits</b>: the most new connections per second, and the most connections open at once.</li>
             <li><b>Test suites</b> run several of these in a row and give one report. Not sure where to start? Run the <i>Quick health check</i>.</li></ul></li>
       <li><b>Press Start</b> and watch the graph. A summary with a clear pass/fail line appears when the test ends.</li>
       <li><b>Every result is saved.</b> Under <i>Saved results</i> you can open a printable report (or save it as PDF), add notes, and compare two runs, for example before and after a firmware update.</li>

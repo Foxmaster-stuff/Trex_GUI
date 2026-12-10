@@ -13,7 +13,7 @@ function secs(s) {
 }
 const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
 const dateStr = (t) => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
-const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit'};
 const ST = {pass: 'Passed', fail: 'Failed', warn: 'Check', info: 'Measured', error: 'Could not run', stopped: 'Stopped'};
 const PALETTE = ['#5b8cff', '#f5a524', '#3ccf6e', '#c77dff', '#4dd4d4', '#ff7eb3', '#b5c94c', '#ff8a5b'];
 
@@ -83,6 +83,7 @@ function renderLive() {
     } else {
       prog = Math.min(1, (T.elapsed || 0) / Math.max(1, T.duration));
       meta = `<span>${esc(S.message)}</span><span>${secs(T.elapsed || 0)} of ${T.kind === 'sweep' ? 'about ' : ''}${secs(T.duration)}</span>`;
+      if (T.kind === 'cpsmax' && T.limit && T.limit.current) meta = `<span>Step ${T.limit.current.step}: trying ${fmt(T.limit.current.cps, 0)} new connections/s</span><span>at most ${secs(T.duration - el)} left</span>`;
       if (T.kind === 'sweep' && T.sweep && T.sweep.current) meta = `<span>Testing ${T.sweep.current.size}-byte packets at ${fmt(T.sweep.current.rate, 1)} % of the line</span><span>about ${secs(T.duration - el)} left</span>`;
     }
     sc.className = 'card status';
@@ -101,12 +102,12 @@ function renderLive() {
   }
 
   // tiles
-  const conn = kind === 'astf';
+  const conn = ['astf', 'cpsmax', 'concmax'].includes(kind);
   $('#t1').textContent = last ? gb(sum(last, 'tx')) : '–';
   $('#t2').textContent = last ? gb(sum(last, 'rx')) : '–';
   if (conn) {
     $('#t3l').textContent = 'New connections'; $('#t3').textContent = last ? fmt(last.cps, 0) : '–'; $('#t3u').textContent = 'per second'; $('#t3box').className = 'tile';
-    $('#t4l').textContent = 'Open connections'; $('#t4').textContent = last ? fmt(last.flows, 0) : '–'; $('#t4u').textContent = 'right now';
+    $('#t4l').textContent = 'Open connections'; $('#t4').textContent = last ? fmt(kind === 'concmax' ? last.est : last.flows, 0) : '–'; $('#t4u').textContent = 'right now';
   } else {
     const sent = last ? sum(last, 'opk') : 0, lost = last ? Math.max(0, sent - sum(last, 'ipk')) : 0;
     const lp = sent ? 100 * lost / sent : 0;

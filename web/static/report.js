@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite'};
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -91,6 +91,13 @@ function settings(kind, p) {
   } else if (kind === 'astf') {
     rows.push(['Traffic type', p.profile_name], ['New connections per second', int(p.cps) + ((p.pairs || []).length > 1 ? ' (total)' : '')], ['Duration', secs(p.duration)]);
     (p.per_pair || [{pair: 0, clients: p.client_range, servers: p.server_range}]).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
+  } else if (kind === 'cpsmax') {
+    rows.push(['Rates tried', `from ${int(p.start_cps)} up to ${int(p.max_cps)} new connections/s`], ['Each step', secs(p.trial)],
+      ['A step passes when', `at least ${p.success_pct} % of connections complete`], ['Accuracy', `within ${p.precision} %`]);
+    (p.per_pair || []).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
+  } else if (kind === 'concmax') {
+    rows.push(['Open connections tried', int(p.target)], ['Ramp-up', `${secs(p.ramp)} at ${int(p.rate)} new connections/s`], ['Hold', secs(p.hold)]);
+    (p.per_pair || []).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
   } else if (kind === 'suite') {
     rows.push(['Suite', p.suite_name], ['Direction', dirText(p)]);
     if (p.expect_gbps) rows.push(['Expected throughput (datasheet)', p.expect_gbps + ' Gbit/s']);
@@ -157,10 +164,32 @@ function astfSection(p, r, samples) {
   return o;
 }
 
+function cpsSection(p, r, samples) {
+  const tr = r.trials || [];
+  let o = `<table class="kv"><tbody><tr><th>Most new connections per second</th><td><b>${r.best_cps ? int(r.best_cps) + '/s' : '–'}</b></td></tr>
+    ${r.first_fail ? `<tr><th>First rate that failed</th><td>${int(r.first_fail)}/s</td></tr>` : ''}
+    <tr><th>What stopped the search</th><td>${esc({device: 'The device: connections started failing', tester: 'TRex itself could not go faster', max: 'The highest rate to try was reached'}[r.limited_by] || 'Stopped early')}</td></tr></tbody></table>`;
+  o += `<table><thead><tr><th>Step</th><th class="n">Rate tried</th><th class="n">Reached</th><th class="n">Tried</th><th class="n">Completed</th><th class="n">Succeeded</th><th>Result</th></tr></thead><tbody>
+    ${tr.map((x, i) => `<tr><td>${i + 1}</td><td class="n">${int(x.cps)}/s</td><td class="n">${int(x.reached_cps)}/s</td><td class="n">${int(x.attempted)}</td><td class="n">${int(x.completed)}</td>
+      <td class="n">${num(x.success_pct, 3)} %</td><td>${x.tester_limited ? 'TRex limit' : x.passed ? 'OK' : 'Failed'}</td></tr>`).join('')}</tbody></table>`;
+  if (samples && samples.length) o += lineChart([{color: '#2b5fd9', label: 'New connections per second', pts: samples.map((s) => [s.t, s.cps || 0])}], 'conn/s');
+  return o;
+}
+function concSection(p, r, samples) {
+  let o = `<table class="kv"><tbody><tr><th>Most open connections at once</th><td><b>${int(r.peak_open)}</b></td></tr>
+    <tr><th>Connections tried / completed</th><td>${int(r.attempted)} / ${int(r.completed)}</td></tr>
+    ${r.fail_at ? `<tr><th>New connections started failing</th><td>after ${secs(r.fail_at.t)}, with about ${int(r.fail_at.est)} open</td></tr>` : ''}
+    <tr><th>Dropped connections</th><td>${int(r.drops)}</td></tr>
+    <tr><th>What limited the result</th><td>${esc({device: 'The device', tester: 'TRex ran out of room for connections', target: 'Nothing: the device held every connection tried'}[r.limited_by] || '')}</td></tr></tbody></table>`;
+  if (samples && samples.length) o += lineChart([{color: '#2b5fd9', label: 'Open connections (fully set up)', pts: samples.map((s) => [s.t, s.est || 0])}], 'open');
+  return o;
+}
+
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples) : '';
+  return kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+    : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '';
 }
 
 function portsSection(rec) {
