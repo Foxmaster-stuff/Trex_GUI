@@ -124,6 +124,7 @@
           <button type="button" data-v="blast" class="on"><b>Steady traffic at one speed</b><small>Packet loss, delay and throughput at the speed you choose</small></button>
           <button type="button" data-v="qos"><b>Does priority traffic survive congestion? (QoS)</b><small>Voice or video traffic, marked with DSCP, next to normal traffic that fills the line</small></button>
           <button type="button" data-v="failover"><b>How long does traffic stop during a failover?</b><small>Steady traffic while you pull a cable or reboot one unit of a pair; measures the gap in milliseconds</small></button>
+          <button type="button" data-v="y1564"><b>Is a service delivered as agreed? (Y.1564)</b><small>Each service ramped up to its agreed rate, then all together for 15 minutes: pass or fail per service on loss, delay, delay variation and availability</small></button>
           <button type="button" data-v="replay"><b>Replay a capture file</b><small>Send traffic recorded with Wireshark or tcpdump through the device, and count what gets lost</small></button>
         </div>
       </div>
@@ -242,6 +243,34 @@
         <div class="row">and 99 % of it arrives within <input type="number" id="qosDelay" min="1" step="any" placeholder="optional" style="width:110px"><span class="unit">µs</span></div>
       </div>
 
+      <div class="field w-y" hidden>
+        <label>Services</label>
+        <div class="row"><select id="yPreset">
+          <option value="voice_video_data">Voice + video + data</option>
+          <option value="one">One Ethernet service</option>
+          <option value="custom">My own services</option>
+        </select></div>
+        <div id="yRows" class="ysvcs"></div>
+        <div class="row mixfoot"><button type="button" class="secondary small" id="yAdd">+ Add a service</button><span id="ySum" class="help"></span></div>
+        <p class="help"><b>CIR</b> is the rate the service must carry without loss; <b>EIR</b> is extra the network may carry but may also drop (0 = none).
+          The limits are the service acceptance criteria from the contract; leave a delay limit empty to not check it. Each service is told apart by its DSCP value.</p>
+      </div>
+      <div class="field w-y" hidden>
+        <label>Steps</label>
+        <div class="row"><input id="ySteps" value="25, 50, 75, 100" style="width:160px"><span class="unit">% of the CIR, each lasting</span>
+          <input type="number" id="yStepSecs" value="60" min="5" max="600" style="width:80px"><span class="unit">seconds</span></div>
+        <label class="inl"><input type="checkbox" id="yPolice" checked> Check policing: send above CIR + EIR and expect the excess to be dropped</label>
+        <p class="help">Y.1564 asks for 60-second steps. After the CIR steps, a service with an EIR is sent at CIR + EIR (it must still get at least its CIR through),
+          then the policing step sends CIR + 125 % of the EIR (125 % of the CIR without EIR): the network should drop what is above CIR + EIR.</p>
+      </div>
+      <div class="field w-y" hidden>
+        <label>Performance test: all services at their CIR together</label>
+        <div class="row"><select id="yPerf"><option value="900">15 minutes (Y.1564)</option><option value="7200">2 hours</option><option value="86400">24 hours</option><option value="0">Leave it out</option></select>
+          <span class="unit">available at least</span><input type="number" id="yAvail" value="99.9" min="0" max="100" step="any" style="width:90px"><span class="unit">% of the time</span></div>
+        <div class="row"><span class="unit">Rates count</span><select id="yLayer"><option value="l2">frames (layer 2, as most contracts do)</option><option value="l1">the line (layer 1, with the 20 B preamble and gap)</option></select></div>
+        <p class="help" id="yEstimate"></p>
+      </div>
+
       <div class="field w-blast">
         <label>Packet size</label>
         <div class="seg" data-name="frame_size">
@@ -295,7 +324,7 @@
         <p class="help" id="rateHelp"></p>
       </div>
 
-      <div class="field w-nrp">
+      <div class="field w-nrp w-ny">
         <label for="duration">How long</label>
         <div class="row">
           <input type="number" id="duration" value="30" min="1" max="86400">
@@ -318,7 +347,7 @@
           <div class="seg" data-name="ipv_stl"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
           <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
         </div>
-        <div class="field w-nqos">
+        <div class="field w-nqos w-ny">
           <label for="dscp_stl">DSCP marking <span class="muted">(traffic class)</span></label>
           <input type="number" id="dscp_stl" value="0" min="0" max="63">
           <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>

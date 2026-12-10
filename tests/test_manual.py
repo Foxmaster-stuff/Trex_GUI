@@ -24,7 +24,7 @@ class Manual(unittest.TestCase):
         listed = re.search(r'<span id="kinds">(.*?)</span>', self.html, re.S).group(1)
         kinds = set(re.findall(r"<code>([a-z0-9]+)</code>", listed))
         self.assertEqual(kinds, set(engine.KIND_MODE) | {"suite"},
-                         "a test type was added or removed: update the manual (section 18 and the chapter for it)")
+                         "a test type was added or removed: update the manual (the API list in the automation chapter, and a chapter for it)")
 
     def test_the_page_links_to_it(self):
         with open(os.path.join(harness.WEB, "static", "index.html")) as f:

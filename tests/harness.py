@@ -107,11 +107,57 @@ def fake_result(kind, plan):
     return {}
 
 
+FAKE_DEVICE = {"police": True, "loss_pct": 0.0, "delay_us": 8.0, "outage_s": 0}
+
+
+def fake_stl_trial(self, plan, t, t_offset=0.0):
+    """Stands in for Engine._stl_trial in Y.1564 runs: a device that forwards everything up to each service's
+    CIR+EIR (or everything, with FAKE_DEVICE["police"] False), losing FAKE_DEVICE["loss_pct"] %."""
+    secs, cls = plan["duration"], plan.get("classes") or []
+    lat = {"min": FAKE_DEVICE["delay_us"] - 2, "avg": FAKE_DEVICE["delay_us"], "max": FAKE_DEVICE["delay_us"] + 20,
+           "jitter": 1.0, "p50": 8, "p90": 9, "p99": FAKE_DEVICE["delay_us"] + 4, "p999": FAKE_DEVICE["delay_us"] + 6,
+           "hist": [], "out_of_order": 0, "dup": 0}
+    keep = 1 - FAKE_DEVICE["loss_pct"] / 100.0
+    res = {"directions": [], "classes": [], "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
+    for tx, (rx, pps) in plan["streams"].items():
+        sent = int(pps * secs)
+        got = sent
+        if FAKE_DEVICE["police"] and len(cls) == 1:
+            got = min(sent, int(self._y_pps(cls[0], cls[0]["cir"] + cls[0]["eir"]) * secs))
+        got = int(got * keep)
+        res["directions"].append({"pair": tx // 2, "from": tx, "to": rx, "sent": sent, "received": got, "lost": sent - got,
+                                  "loss_pct": 100.0 * (sent - got) / sent if sent else 0.0, "avg_tx_bps": 1, "avg_rx_bps": 1,
+                                  "avg_tx_pps": pps, "avg_rx_pps": pps, "sent_bytes": 1, "received_bytes": 1})
+    for ci, c in enumerate(cls):
+        res["classes"].append({"name": c["name"], "dscp": c["dscp"], "priority": True, "size": c["size"], "rate": c["rate"],
+                               "avg_size": c["avg_size"], "per_dir": [{"from": tx, "to": rx, "sample_sent": 1000,
+                                                                       "sample_lost": int(1000 * (1 - keep)),
+                                                                       "loss_pct": 100 * (1 - keep), "latency": dict(lat), "rate_gbps": 1}
+                                                                      for tx, (rx, _) in plan["streams"].items()]})
+    if plan.get("pg_hook"):                     # one call per second, like the sample loop
+        n = {}
+        for sec in range(int(secs)):
+            down = sec < FAKE_DEVICE["outage_s"]
+            fs = {}
+            for ci in range(len(cls)):
+                for tx in plan["streams"]:
+                    pg = E.QOS_PG_BASE + 8 * tx + ci
+                    a, b = n.get(pg, (0, 0))
+                    n[pg] = (a + 100, b + (0 if down else 100))
+                    fs[pg] = {"tx_pkts": {"total": n[pg][0]}, "rx_pkts": {"total": n[pg][1]}}
+            plan["pg_hook"]({"flow_stats": fs})
+    return res
+
+
 def fake_run(self, kind, plan):
     """Stands in for Engine._run: finishes the test at once with fake_result, then saves it like a real run."""
     t = self.test
     try:
         t["phase"] = "running"
+        if kind == "y1564":                     # the real runner, over fake trials
+            self._run_y1564(plan, t)
+            self._set("ready", "Ready")
+            return
         t["result"] = fake_result(kind, plan)
         # the real runners also keep live progress in the test (the page reads it)
         if kind == "sweep":
@@ -143,6 +189,8 @@ def make_engine(data=DATA):
     e.state, e.mode, e.message = "ready", "stl", "Ready"
     e.port_info = [{"link": True, "speed": 25, "src_mac": "02:00:00:00:00:%02x" % p} for p in range(e.nports)]
     e._run = fake_run.__get__(e)
+    e._stl_trial = fake_stl_trial.__get__(e)
+    e.step_gap = 0
     return e
 
 

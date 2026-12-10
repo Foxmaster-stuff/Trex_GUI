@@ -46,7 +46,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -70,6 +70,15 @@ QOS_PRESETS = {
                     {"name": "Normal traffic", "dscp": 0, "size": "imix", "rate": 80, "priority": False}],
     "voice": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 5, "priority": True},
               {"name": "Normal traffic", "dscp": 0, "size": "imix", "rate": 95, "priority": False}],
+}
+Y1564_MAX = 8                       # services; pg_id QOS_PG_BASE + 8 * port + service
+Y1564_STEPS = [25, 50, 75, 100]     # % of CIR (ITU-T Y.1564 section 8.1.2)
+Y1564_PRESETS = {
+    "voice_video_data": [
+        {"name": "Voice", "dscp": 46, "size": 128, "cir": 10, "eir": 0, "flr": 0.01, "ftd": 10000, "fdv": 2000},
+        {"name": "Video", "dscp": 34, "size": 1024, "cir": 100, "eir": 0, "flr": 0.01, "ftd": 20000, "fdv": 5000},
+        {"name": "Data", "dscp": 0, "size": "imix", "cir": 200, "eir": 100, "flr": 0.1, "ftd": 30000, "fdv": None}],
+    "one": [{"name": "Ethernet service", "dscp": 0, "size": 1518, "cir": 1000, "eir": 0, "flr": 0.01, "ftd": 10000, "fdv": 5000}],
 }
 AVL = os.path.join(TREX_DIR, "avl")
 
@@ -285,6 +294,50 @@ def _shift_first_octet(ip, k):
     return ".".join(a)
 
 
+class _Availability:
+    """Y.1564 availability per service and sending port, from per-second loss of the timestamped packets
+    (ITU-T Y.1563): a second with more than 50 % loss is severely errored; 10 of them in a row start unavailable
+    time (counting those 10 s), 10 good seconds in a row end it."""
+
+    def __init__(self, nserv, tx_ports):
+        self.last, self.state = {}, {}
+        self.keys = [(si, tx) for si in range(nserv) for tx in tx_ports]
+        for k in self.keys:
+            self.state[k] = {"secs": 0, "unavail": 0, "down": False, "run": 0}
+
+    def add(self, allpg):
+        fs = allpg.get("flow_stats") or {}
+        for si, tx in self.keys:
+            f = fs.get(QOS_PG_BASE + 8 * tx + si) or {}
+            sent, got = (f.get("tx_pkts") or {}).get("total", 0), (f.get("rx_pkts") or {}).get("total", 0)
+            s0, g0 = self.last.get((si, tx), (0, 0))
+            self.last[(si, tx)] = (sent, got)
+            ds, dg = sent - s0, got - g0
+            if ds <= 0:
+                continue
+            self.tick((si, tx), (ds - dg) / float(ds) > 0.5)
+
+    def tick(self, k, bad):
+        s = self.state[k]
+        s["secs"] += 1
+        if s["down"]:
+            s["unavail"] += 1
+            s["run"] = s["run"] + 1 if not bad else 0
+            if s["run"] >= 10:                      # back: the last 10 good seconds were available after all
+                s["down"], s["unavail"], s["run"] = False, s["unavail"] - 10, 0
+        else:
+            s["run"] = s["run"] + 1 if bad else 0
+            if s["run"] >= 10:                      # down: the 10 bad seconds count as unavailable
+                s["down"], s["unavail"], s["run"] = True, s["unavail"] + 10, 0
+
+    def unavailable(self, si, tx):
+        return self.state[(si, tx)]["unavail"]
+
+    def availability(self, si, tx):
+        s = self.state[(si, tx)]
+        return 100.0 * (1 - s["unavail"] / float(s["secs"])) if s["secs"] else None
+
+
 class _Stopped(Exception):
     pass
 
@@ -311,6 +364,7 @@ class Engine(ChecksMixin):
         self.targets = TargetStore(data_dir)
         self.pcaps = replay.Library(data_dir)
         self.alerter = Alerter(data_dir, self.hostname)
+        self.step_gap = SWEEP_GAP                # silence between Y.1564 steps (the tests set it to 0)
         self.on_finished = None                  # called with the test when it has been saved (the queue uses it)
         self._soak = None
         self.job = None                      # last setup check / packet capture (not a saved test)
@@ -672,6 +726,8 @@ class Engine(ChecksMixin):
             return self._plan_burst(params)
         if kind == "qos":
             return self._plan_qos(params)
+        if kind == "y1564":
+            return self._plan_y1564(params)
         if kind == "failover":
             return self._plan_failover(params)
         if kind == "rfc2544":
@@ -935,6 +991,249 @@ class Engine(ChecksMixin):
                        **self._pkt_summary(opts, dirs))
         return {"dirs": dirs, "pairs": pairs, "streams": streams, "classes": classes, "class_pps": class_pps,
                 "duration": duration, "flows": flows, "latency": True, "pkt": opts, "mix": [(64, 1)], "summary": summary}
+
+    # ------------------------------------------------------------------ ITU-T Y.1564 service activation
+    def _plan_y1564(self, prm):
+        """Each service alone, ramped up to its CIR, then CIR+EIR and a policing step; then all services together
+        at CIR for the performance test. Each step is checked against the service's limits (SAC)."""
+        pairs = self._pairs_param(prm)
+        direction, dirs = self._directions(prm.get("direction", "both"), pairs)
+        opts = self._pkt_opts(dict(prm, dscp=0), dirs)
+        layer = prm.get("rate_layer", "l2")
+        if layer not in ("l2", "l1"):
+            raise ValueError("Pick how rates are counted: frames (layer 2) or the line (layer 1)")
+        extra = 0 if layer == "l2" else 20
+        raw = prm.get("services")
+        if raw is None:
+            raw = Y1564_PRESETS["voice_video_data"]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= Y1564_MAX:
+            raise ValueError("Use 1 to %d services" % Y1564_MAX)
+        try:
+            steps = sorted(set(float(x) for x in (prm.get("steps") or Y1564_STEPS)))
+            step_secs = int(prm.get("step_secs", 60))
+            perf_secs = int(prm.get("perf_secs", 900))
+            tol = float(prm.get("police_tol", 5))
+            avail = float(prm.get("avail", 99.9))
+        except Exception:
+            raise ValueError("The Y.1564 settings must be numbers")
+        if not 1 <= len(steps) <= 10 or any(not 1 <= x <= 100 for x in steps):
+            raise ValueError("Give 1 to 10 steps, each 1 to 100 % of the CIR")
+        if not 5 <= step_secs <= 600:
+            raise ValueError("Each step must last 5 to 600 seconds (Y.1564: 60)")
+        if perf_secs and not 60 <= perf_secs <= 86400:
+            raise ValueError("The performance test must last 1 minute to 24 hours (Y.1564: 15 minutes), or 0 to leave it out")
+        if not 0 <= tol <= 50:
+            raise ValueError("The rate tolerance must be 0 to 50 %")
+        if not 0 <= avail <= 100:
+            raise ValueError("Availability must be 0 to 100 %")
+        police = bool(prm.get("police", True))
+        line = min(self._line_gbps(tx) for tx, _ in dirs) * 1e9
+        services, names, dscps = [], set(), set()
+
+        def num(c, k, name, label, opt=False):
+            v = c.get(k)
+            if v in (None, ""):
+                if opt:
+                    return None
+                raise ValueError("%s: give the %s" % (name, label))
+            try:
+                return float(v)
+            except Exception:
+                raise ValueError("%s: the %s must be a number" % (name, label))
+
+        for i, c in enumerate(raw):
+            name = str(c.get("name") or "Service %d" % (i + 1)).strip()[:40]
+            if name in names:
+                raise ValueError("Give every service its own name (%s is used twice)" % name)
+            names.add(name)
+            try:
+                dscp = int(c.get("dscp", 0))
+            except Exception:
+                raise ValueError("%s: DSCP must be a number" % name)
+            if not 0 <= dscp <= 63:
+                raise ValueError("%s: DSCP must be from 0 to 63" % name)
+            dscps.add(dscp)
+            cir, eir = num(c, "cir", name, "CIR (Mbit/s)"), num(c, "eir", name, "EIR", True) or 0.0
+            if cir <= 0 or eir < 0:
+                raise ValueError("%s: the CIR must be above 0 and the EIR 0 or more" % name)
+            flr = num(c, "flr", name, "frame loss limit", True)
+            ftd = num(c, "ftd", name, "delay limit", True)
+            fdv = num(c, "fdv", name, "delay variation limit", True)
+            if flr is not None and not 0 <= flr <= 100:
+                raise ValueError("%s: the frame loss limit must be 0 to 100 %%" % name)
+            if any(x is not None and x <= 0 for x in (ftd, fdv)):
+                raise ValueError("%s: delay limits must be above 0 µs (or empty for no limit)" % name)
+            size = c.get("size", 512)
+            if size == "imix":
+                mix = self._fit_mix(IMIX, dirs, opts, True)
+            else:
+                try:
+                    size = int(size)
+                except Exception:
+                    raise ValueError("%s: packet size must be a number or imix" % name)
+                if not MIN_FRAME <= size <= MAX_FRAME:
+                    raise ValueError("%s: packet size must be between %d and %d bytes" % (name, MIN_FRAME, MAX_FRAME))
+                self._check_sizes([size], dirs, opts)
+                mix = [(size, 1)]
+            wsum = float(sum(w for _, w in mix))
+            sv = {"name": name, "dscp": dscp, "size": size, "mix": mix, "cir": cir, "eir": eir, "flr": flr, "ftd": ftd,
+                  "fdv": fdv, "priority": True, "rate": cir, "avg_size": sum(s * w for s, w in mix) / wsum,
+                  "lsize": max(mix[0][0], 128)}
+            sv["bits"] = sum((s + extra) * 8 * w for s, w in mix) / wsum           # per packet, as counted for the rates
+            sv["lbits"] = (sv["lsize"] + extra) * 8
+            st = [{"kind": "cir", "pct": x, "mbps": cir * x / 100.0, "label": "%g %% of CIR" % x} for x in steps]
+            if eir:
+                st.append({"kind": "eir", "mbps": cir + eir, "label": "CIR + EIR"})
+            if police:
+                st.append({"kind": "police", "mbps": cir + 1.25 * eir if eir else 1.25 * cir,
+                           "label": "Policing: CIR + 125 % of EIR" if eir else "Policing: 125 % of CIR"})
+            for x in st:
+                if self._y_l1(sv, x["mbps"]) > line * 1.0001:
+                    raise ValueError("%s: the step '%s' needs %g Mbit/s, more than the line carries" % (name, x["label"], x["mbps"]))
+            sv["steps"] = st
+            services.append(sv)
+        if len(dscps) < len(services):
+            raise ValueError("Give every service its own DSCP value: the device tells them apart by it")
+        if perf_secs and sum(self._y_l1(sv, sv["cir"]) for sv in services) > line * 1.0001:
+            raise ValueError("All CIRs together are more than the line carries, so the performance test cannot run")
+        flows = int(prm.get("flows", 100))
+        if not 1 <= flows <= 60000:
+            raise ValueError("Number of flows must be between 1 and 60000")
+        nsteps = sum(len(sv["steps"]) for sv in services)
+        duration = nsteps * (step_secs + SWEEP_GAP + 2) + (perf_secs + 3 if perf_secs else 0)
+        summary = dict({"direction": direction, "pairs": pairs, "flows": flows, "steps": steps, "step_secs": step_secs,
+                        "perf_secs": perf_secs, "police": police, "police_tol": tol, "avail": avail, "rate_layer": layer,
+                        "services": [{k: sv[k] for k in ("name", "dscp", "size", "cir", "eir", "flr", "ftd", "fdv")} for sv in services]},
+                       **self._pkt_summary(opts, dirs))
+        return {"dirs": dirs, "pairs": pairs, "services": services, "step_secs": step_secs, "perf_secs": perf_secs,
+                "tol": tol, "avail": avail, "flows": flows, "pkt": opts, "duration": duration, "summary": summary}
+
+    @staticmethod
+    def _y_pps(sv, mbps):
+        """Packets/s for a service rate, counting its timestamped sample stream (same rule as _stl_trial)."""
+        bps = mbps * 1e6
+        pps = 2 * bps / (sv["bits"] + sv["lbits"])               # half of the packets are samples ...
+        if pps / 2 > QOS_SAMPLE_PPS:                             # ... up to QOS_SAMPLE_PPS
+            pps = QOS_SAMPLE_PPS + (bps - QOS_SAMPLE_PPS * sv["lbits"]) / sv["bits"]
+        return pps
+
+    def _y_l1(self, sv, mbps):
+        pps = self._y_pps(sv, mbps)
+        lat = min(QOS_SAMPLE_PPS, pps / 2)
+        return (pps - lat) * (sv["avg_size"] + 20) * 8 + lat * (sv["lsize"] + 20) * 8
+
+    @staticmethod
+    def _y_fdv(l):
+        """Frame delay variation (ITU-T Y.1541): the 99.9 % delay minus the lowest delay."""
+        if not l or l.get("min") is None:
+            return None
+        top = l.get("p999") or l.get("p99") or l.get("max")
+        return max(0.0, (top or 0) - l["min"]) if top is not None else None
+
+    def _y_trial(self, plan, t, svcs, mbps_of, secs, t_start, hook=None):
+        streams, class_pps = {}, {}
+        for tx, rx in plan["dirs"]:
+            class_pps[tx] = [self._y_pps(sv, mbps_of(sv)) for sv in svcs]
+            streams[tx] = (rx, sum(class_pps[tx]))
+        tp = {"streams": streams, "classes": svcs, "class_pps": class_pps, "duration": secs, "flows": plan["flows"],
+              "latency": True, "pkt": plan["pkt"], "mix": [(64, 1)], "pg_hook": hook}
+        res = self._stl_trial(tp, t, t_offset=time.time() - t_start)
+        if t.get("stopped_by_user"):
+            raise _Stopped()
+        return res
+
+    def _run_y1564(self, plan, t):
+        t_start = time.time()
+        rows, tol = [], plan["tol"] / 100.0
+        y = t["y1564"] = {"stage": "config", "rows": rows, "perf": None, "current": None,
+                          "total": sum(len(sv["steps"]) for sv in plan["services"])}
+        t["phase"] = "running"
+        testers = []
+        try:
+            for si, sv in enumerate(plan["services"]):
+                for step in sv["steps"]:
+                    if self._stop_req.is_set():
+                        raise _Stopped()
+                    if rows:
+                        time.sleep(self.step_gap)
+                    y["current"] = {"service": si, "name": sv["name"], "label": step["label"], "mbps": step["mbps"]}
+                    self._set("running", "%s: %s (%g Mbit/s)" % (sv["name"], step["label"], step["mbps"]))
+                    res = self._y_trial(plan, t, [sv], lambda _s, m=step["mbps"]: m, plan["step_secs"], t_start)
+                    testers.append(res.get("tester") or {})
+                    rows.append(self._y_config_row(sv, si, step, res, plan, tol))
+            if plan["perf_secs"]:
+                y["stage"], y["current"] = "perf", {"label": "All services at their CIR"}
+                time.sleep(self.step_gap)
+                self._set("running", "Performance test: all services at their CIR")
+                av = _Availability(len(plan["services"]), [tx for tx, _ in plan["dirs"]])
+                res = self._y_trial(plan, t, plan["services"], lambda s: s["cir"], plan["perf_secs"], t_start, hook=av.add)
+                testers.append(res.get("tester") or {})
+                y["perf"] = self._y_perf(plan, res, av)
+        except _Stopped:
+            t["stopped_by_user"] = True
+        y["current"] = None
+        y["stage"] = "done"
+        lim = [x for x in testers if x.get("limited")]
+        t["result"] = {"config": rows, "perf": y["perf"], "tester": lim[0] if lim else (testers[-1] if testers else {}),
+                       "directions": []}
+        t["phase"] = "done"
+
+    def _y_config_row(self, sv, si, step, res, plan, tol):
+        dirs, why = [], []
+        bits = step["mbps"] * 1e6 / max(1e-9, self._y_pps(sv, step["mbps"]))          # average bits per packet
+        cl = (res.get("classes") or [{}])[0]
+        for d, cd in zip(res["directions"], cl.get("per_dir") or [{}] * len(res["directions"])):
+            secs = plan["step_secs"]
+            ir_tx = d["sent"] * bits / secs / 1e6
+            ir_rx = d["received"] * bits / secs / 1e6
+            l = cd.get("latency")
+            dirs.append({"from": d["from"], "to": d["to"], "sent": d["sent"], "lost": d["lost"], "flr": d["loss_pct"],
+                         "ir_tx": ir_tx, "ir_rx": ir_rx, "ftd": l and l.get("avg"), "fdv": self._y_fdv(l), "latency": l})
+        for x in dirs:
+            way = " (port %d → %d)" % (x["from"], x["to"]) if len(dirs) > 1 else ""
+            if step["kind"] == "cir":
+                if sv["flr"] is not None and x["flr"] > sv["flr"]:
+                    why.append("frame loss %.3g %% (limit %g %%)%s" % (x["flr"], sv["flr"], way))
+                if sv["ftd"] and x["ftd"] is not None and x["ftd"] > sv["ftd"]:
+                    why.append("delay %.0f µs (limit %g)%s" % (x["ftd"], sv["ftd"], way))
+                if sv["fdv"] and x["fdv"] is not None and x["fdv"] > sv["fdv"]:
+                    why.append("delay variation %.0f µs (limit %g)%s" % (x["fdv"], sv["fdv"], way))
+            else:                                  # CIR+EIR and policing: the received rate must stay within CIR .. CIR+EIR
+                if x["ir_rx"] < sv["cir"] * (1 - tol):
+                    why.append("received %.4g Mbit/s, less than the CIR of %g%s" % (x["ir_rx"], sv["cir"], way))
+                if step["kind"] == "police" and x["ir_rx"] > (sv["cir"] + sv["eir"]) * (1 + tol):
+                    why.append("received %.4g Mbit/s, more than CIR + EIR (%g): the excess was not policed%s"
+                               % (x["ir_rx"], sv["cir"] + sv["eir"], way))
+            if x["sent"] == 0:
+                why.append("nothing was sent%s" % way)
+        return {"service": si, "name": sv["name"], "kind": step["kind"], "label": step["label"], "mbps": step["mbps"],
+                "dirs": dirs, "pass": not why, "why": why, "tester_limited": bool((res.get("tester") or {}).get("limited"))}
+
+    def _y_perf(self, plan, res, av):
+        out = []
+        for si, (sv, c) in enumerate(zip(plan["services"], res.get("classes") or [])):
+            per, why = [], []
+            for cd in c.get("per_dir") or []:
+                l = cd.get("latency")
+                x = {"from": cd["from"], "to": cd["to"], "flr": cd.get("loss_pct"), "ftd": l and l.get("avg"),
+                     "fdv": self._y_fdv(l), "latency": l, "avail": av.availability(si, cd["from"]),
+                     "unavailable_s": av.unavailable(si, cd["from"])}
+                x["ir_rx"] = sv["cir"] * (1 - (x["flr"] or 0) / 100.0)
+                per.append(x)
+                way = " (port %d → %d)" % (x["from"], x["to"]) if len(c.get("per_dir") or []) > 1 else ""
+                if x["flr"] is None:
+                    why.append("nothing measured%s" % way)
+                    continue
+                if sv["flr"] is not None and x["flr"] > sv["flr"]:
+                    why.append("frame loss %.3g %% (limit %g %%)%s" % (x["flr"], sv["flr"], way))
+                if sv["ftd"] and x["ftd"] is not None and x["ftd"] > sv["ftd"]:
+                    why.append("delay %.0f µs (limit %g)%s" % (x["ftd"], sv["ftd"], way))
+                if sv["fdv"] and x["fdv"] is not None and x["fdv"] > sv["fdv"]:
+                    why.append("delay variation %.0f µs (limit %g)%s" % (x["fdv"], sv["fdv"], way))
+                if x["avail"] is not None and x["avail"] < plan["avail"]:
+                    why.append("available %.3f %% of the time (limit %g %%)%s" % (x["avail"], plan["avail"], way))
+            out.append({"service": si, "name": sv["name"], "dirs": per, "pass": not why, "why": why})
+        return {"secs": plan["perf_secs"], "services": out}
 
     # ------------------------------------------------------------------ RFC 2544: the four classic tests, one report
     RFC_SIZES = [64, 128, 256, 512, 1024, 1280, 1518]
@@ -1644,7 +1943,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -1873,7 +2172,13 @@ class Engine(ChecksMixin):
             out = {}
             if pg_ids:
                 with self.lock:
-                    lat = c.get_pgid_stats(pg_ids).get("latency", {})
+                    allpg = c.get_pgid_stats(pg_ids)
+                lat = allpg.get("latency", {})
+                if plan.get("pg_hook"):
+                    try:
+                        plan["pg_hook"](allpg)
+                    except Exception:
+                        traceback.print_exc()
                 for pg in pg_ids:
                     l = lat.get(pg, {}).get("latency", {})
                     if ncl:                                # QoS: q<class>_<port> = delay; lat<port> = top priority class

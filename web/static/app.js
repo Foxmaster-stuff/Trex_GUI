@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -202,7 +202,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -462,6 +462,10 @@ $('#stlForm').onsubmit = async (e) => {
       timing: $('#rpTiming').value, speedup: +$('#rpSpeedup').value, rate_value: +$('#rpRate').value, repeat: +$('#rpRepeat').value || 1,
       max_seconds: $('#rpMax').value || null, max_loss_pct: +$('#rpLoss').value || 0, addresses: $('#rpAddr').value,
       squeeze: $('#rpSqueeze').checked, keep_vlan: $('#rpKeepVlan').checked}, $('#stlMsg'));
+    return;
+  }
+  if (segValue('stlmode') === 'y1564') {
+    await startTest('y1564', yParams(), $('#stlMsg'));
     return;
   }
   if (segValue('stlmode') === 'qos') {
@@ -731,7 +735,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -847,6 +851,7 @@ function describeStl(p) {
 function renderStlResult(T) {
   const el = $('#stlResult');
   if ((T && T.kind === 'qos') || (!T && segValue('stlmode') === 'qos')) return renderQosResult(T, el);
+  if ((T && T.kind === 'y1564') || (!T && segValue('stlmode') === 'y1564')) return renderYResult(T, el);
   if ((T && T.kind === 'failover') || (!T && segValue('stlmode') === 'failover')) return renderFailoverResult(T, el);
   if ((T && T.kind === 'replay') || (!T && segValue('stlmode') === 'replay')) return renderReplayResult(T, el);
   if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
@@ -1493,7 +1498,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1540,7 +1545,7 @@ async function poll() {
     since = st.next;
     const first = !S; S = st;
     if (st.role === 'viewer' && !document.body.classList.contains('ro')) setReadOnly();
-    if (first && st.test && ['qos', 'failover', 'replay'].includes(st.test.kind)) {
+    if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
     if (first && st.test && ['burst', 'rfc2544'].includes(st.test.kind)) {
@@ -1668,6 +1673,8 @@ function syncStlMode() {
   $$('#stlForm .w-nrp').forEach((e) => { e.hidden = m === 'replay'; });
   if (m === 'replay') { if (!pcapsLoaded) loadPcaps(); rpHelp(); }
   $$('#stlForm .w-nqos').forEach((e) => { e.hidden = q; });
+  $$('#stlForm .w-y').forEach((e) => { e.hidden = m !== 'y1564'; });
+  if (m === 'y1564') { $$('#stlForm .w-ny').forEach((e) => { e.hidden = true; }); drawY(); }
   if (q) { drawQos(); if (+$('#duration').value < 60) $('#duration').value = 60; }
   if (m === 'failover') { if (+$('#duration').value < 60) $('#duration').value = 120; foHelp(); }
   if (S) render();
@@ -1700,6 +1707,102 @@ function renderQosResult(T, el) {
     <div class="explain">Loss and delay per class are measured on its timestamped packets (up to 10,000 per second per class). Total over all traffic: ${int(T.result.directions.reduce((a, d) => a + d.lost, 0))} of ${int(T.result.directions.reduce((a, d) => a + d.sent, 0))} packets lost.</div>`;
 }
 drawQos();
+
+// ------------------------------------------------------------------ ITU-T Y.1564 service test
+const Y_PRESETS = {
+  voice_video_data: [{name: 'Voice', dscp: 46, size: 128, cir: 10, eir: 0, flr: 0.01, ftd: 10000, fdv: 2000},
+    {name: 'Video', dscp: 34, size: 1024, cir: 100, eir: 0, flr: 0.01, ftd: 20000, fdv: 5000},
+    {name: 'Data', dscp: 0, size: 'imix', cir: 200, eir: 100, flr: 0.1, ftd: 30000, fdv: null}],
+  one: [{name: 'Ethernet service', dscp: 0, size: 1518, cir: 1000, eir: 0, flr: 0.01, ftd: 10000, fdv: 5000}],
+};
+let yServices = Y_PRESETS.voice_video_data.map((c) => ({...c}));
+const yNum = (v) => v === '' || v == null ? null : +v;
+function ySteps() { return $('#ySteps').value.split(/[\s,;]+/).filter(Boolean).map(Number); }
+function yParams() {
+  return {pairs: selectedPairs('stl'), direction: segValue('direction'), services: yServices.map((c) => ({...c})),
+    steps: ySteps(), step_secs: +$('#yStepSecs').value, police: $('#yPolice').checked, perf_secs: +$('#yPerf').value,
+    avail: +$('#yAvail').value, rate_layer: $('#yLayer').value, flows: +$('#flows').value, ip_version: pktOpts('stl').ip_version};
+}
+function yEstimate() {
+  const n = ySteps().length, st = +$('#yStepSecs').value || 0, perf = +$('#yPerf').value;
+  const steps = yServices.reduce((a, c) => a + n + (+c.eir > 0 ? 1 : 0) + ($('#yPolice').checked ? 1 : 0), 0);
+  $('#yEstimate').textContent = `${steps} steps of ${st} s${perf ? ` and a ${secs(perf)} performance test` : ''}: about ${secs(steps * (st + 4) + perf)} in total.`;
+}
+function drawY() {
+  $('#yRows').innerHTML = yServices.map((c, i) => `<div class="ysvc" data-i="${i}">
+    <div class="yl1"><input class="yn" value="${esc(c.name)}" maxlength="40" aria-label="Service name">
+      <label>DSCP <input class="yd" type="number" min="0" max="63" value="${c.dscp}"></label>
+      ${yServices.length > 1 ? '<button type="button" class="del" title="Remove this service">×</button>' : ''}</div>
+    <div class="yl2"><select class="ys" aria-label="Packet size">${QOS_SIZES.map((z) => `<option value="${z}" ${String(z) === String(c.size) ? 'selected' : ''}>${z === 'imix' ? 'IMIX' : z + ' B'}</option>`).join('')}</select>
+      <label title="Committed information rate: the agreed rate">CIR <input class="yc" type="number" min="0.001" step="any" value="${c.cir}"></label>
+      <label title="Excess information rate: allowed above the CIR, may be dropped">EIR <input class="ye" type="number" min="0" step="any" value="${c.eir || 0}"></label><span class="unit">Mbit/s</span></div>
+    <div class="yl3">Pass when loss ≤ <input class="yl" type="number" min="0" max="100" step="any" value="${c.flr ?? ''}" placeholder="any"> %,
+      delay ≤ <input class="yt" type="number" min="1" step="any" value="${c.ftd ?? ''}" placeholder="any"> µs,
+      variation ≤ <input class="yv" type="number" min="1" step="any" value="${c.fdv ?? ''}" placeholder="any"> µs</div></div>`).join('');
+  $('#yAdd').hidden = yServices.length >= 8;
+  ySum(); yEstimate();
+}
+function ySum() {
+  const cir = yServices.reduce((a, c) => a + (+c.cir || 0), 0), line = lineGbps() * 1000;
+  $('#ySum').innerHTML = `CIRs together: <b style="color:${cir > line ? 'var(--bad)' : 'inherit'}">${+cir.toFixed(3)} Mbit/s</b> of the ${+line.toFixed(0)} Mbit/s line` +
+    (cir > line ? ' · too much for the performance test' : '');
+}
+$('#yRows').addEventListener('input', (e) => {
+  const tr = e.target.closest('.ysvc'); if (!tr) return;
+  const c = yServices[+tr.dataset.i];
+  c.flr = yNum($('.yl', tr).value); c.ftd = yNum($('.yt', tr).value); c.fdv = yNum($('.yv', tr).value);
+  c.name = $('.yn', tr).value; c.dscp = +$('.yd', tr).value; c.cir = +$('.yc', tr).value; c.eir = +$('.ye', tr).value || 0;
+  const z = $('.ys', tr).value; c.size = z === 'imix' ? 'imix' : +z;
+  $('#yPreset').value = 'custom'; ySum(); yEstimate();
+});
+$('#yRows').addEventListener('click', (e) => {
+  if (!e.target.classList.contains('del')) return;
+  yServices.splice(+e.target.closest('.ysvc').dataset.i, 1); $('#yPreset').value = 'custom'; drawY();
+});
+$('#yAdd').onclick = () => {
+  const used = new Set(yServices.map((c) => c.dscp)), d = [26, 18, 10, 24, 16, 8, 0, 46, 34].find((x) => !used.has(x)) ?? 1;
+  yServices.push({name: `Service ${yServices.length + 1}`, dscp: d, size: 512, cir: 50, eir: 0, flr: 0.01, ftd: 10000, fdv: null});
+  $('#yPreset').value = 'custom'; drawY();
+};
+$('#yPreset').onchange = () => { const p = Y_PRESETS[$('#yPreset').value]; if (p) { yServices = p.map((c) => ({...c})); drawY(); } };
+['#ySteps', '#yStepSecs', '#yPerf', '#yPolice'].forEach((q) => $(q).addEventListener('input', yEstimate));
+$('#yPerf').addEventListener('change', yEstimate); $('#yPolice').addEventListener('change', yEstimate);
+const mbit = (v) => v == null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(3)} Gbit/s` : `${v >= 100 ? v.toFixed(1) : v.toPrecision(3)} Mbit/s`;
+const worstOf = (ds, k, lo) => { const v = (ds || []).map((d) => d[k]).filter((x) => x != null); return v.length ? (lo ? Math.min(...v) : Math.max(...v)) : null; };
+function yStepRows(rows) {
+  return rows.map((x) => `<tr class="${x.pass ? '' : 'worse'}"><th>${esc(x.name)}</th><td>${esc(x.label)}</td><td>${mbit(x.mbps)}</td>
+    <td>${mbit(worstOf(x.dirs, 'ir_rx', true))}</td><td>${pct(worstOf(x.dirs, 'flr'))}</td><td>${usec(worstOf(x.dirs, 'ftd'))}</td><td>${usec(worstOf(x.dirs, 'fdv'))}</td>
+    <td>${x.pass ? '<span class="badge pass">pass</span>' : `<span class="badge fail" title="${esc(x.why.join('; '))}">fail</span>`}</td></tr>`).join('');
+}
+const Y_HEAD = '<thead><tr><th>Service</th><th>Step</th><th>Sent</th><th>Received</th><th>Frame loss</th><th>Delay (avg)</th><th>Delay variation</th><th></th></tr></thead>';
+function renderYResult(T, el) {
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const y = T.y1564 || {}, rows = (T.result && T.result.config) || y.rows || [], perf = (T.result && T.result.perf) || y.perf;
+  let head = '';
+  if (!T.result) {
+    const c = y.current;
+    head = `<div class="explain"><b>${y.stage === 'perf' ? 'Performance test' : `Step ${rows.length + 1} of ${y.total || '?'}`}:</b> ${c ? esc(c.name ? `${c.name}, ${c.label} (${mbit(c.mbps)})` : c.label) : 'preparing'}</div>`;
+  } else {
+    const sm = T.summary || {}, st = sm.status || 'info';
+    head = verdict({pass: 'ok', fail: 'bad'}[st] || 'warn', {pass: '✔', fail: '✖'}[st] || '!',
+      {pass: 'Every service was delivered as agreed', fail: 'A service was not delivered as agreed', stopped: 'Stopped'}[st] || 'Finished', esc(sm.headline || ''));
+  }
+  let pf = '';
+  if (perf) {
+    pf = `<h4>Performance test: all services at their CIR for ${secs(perf.secs)}</h4><table class="ytab"><thead><tr><th>Service</th><th>Frame loss</th><th>Delay (avg)</th><th>Delay variation</th><th>Available</th><th></th></tr></thead><tbody>
+      ${perf.services.map((x) => `<tr class="${x.pass ? '' : 'worse'}"><th>${esc(x.name)}</th><td>${pct(worstOf(x.dirs, 'flr'))}</td><td>${usec(worstOf(x.dirs, 'ftd'))}</td>
+        <td>${usec(worstOf(x.dirs, 'fdv'))}</td><td>${worstOf(x.dirs, 'avail', true) == null ? '–' : worstOf(x.dirs, 'avail', true).toFixed(3) + ' %'}</td>
+        <td>${x.pass ? '<span class="badge pass">pass</span>' : '<span class="badge fail">fail</span>'}</td></tr>`).join('')}</tbody></table>`;
+  }
+  const whys = rows.filter((x) => !x.pass).map((x) => `<li><b>${esc(x.name)}, ${esc(x.label)}:</b> ${esc(x.why.join('; '))}</li>`)
+    .concat(perf ? perf.services.filter((x) => !x.pass).map((x) => `<li><b>${esc(x.name)}, performance test:</b> ${esc(x.why.join('; '))}</li>`) : []);
+  if (whys.length) pf += `<h4>Why it failed</h4><ul class="ywhy">${whys.join('')}</ul>`;
+  el.innerHTML = head + (rows.length ? `<h4>Service configuration test: each service alone</h4><div class="ywrap"><table class="ytab">${Y_HEAD}<tbody>${yStepRows(rows)}</tbody></table></div>` : '') + pf +
+    '<div class="explain">Worst direction shown. Received rate and frame loss of the steps come from all packets; in the performance test, loss, delay and availability per service come from its timestamped packets (up to 10,000 per second). Delay variation = the delay 99.9 % of packets stayed within, minus the lowest delay.</div>';
+}
+drawY();
 
 // ------------------------------------------------------------------ failover test
 function foHelp() {

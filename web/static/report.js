@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -126,6 +126,14 @@ function settings(kind, p) {
       ['Resolution', `each lost packet = ${num(1000 / p.pps, 3)} ms without traffic`], ['Direction', dirText(p)],
       ['Quiet time before the failover', secs(p.warmup)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)]);
     if (p.max_outage_ms) rows.push(['Passes when traffic stops for at most', `${p.max_outage_ms} ms`]);
+  } else if (kind === 'y1564') {
+    (p.services || []).forEach((c) => rows.push([`Service: ${c.name}`, `DSCP ${c.dscp}, ${c.size === 'imix' ? 'IMIX' : c.size + ' B'} packets, CIR ${c.cir} Mbit/s${c.eir ? `, EIR ${c.eir} Mbit/s` : ''}; ` +
+      `passes with loss ≤ ${c.flr == null ? 'any' : c.flr + ' %'}, delay ≤ ${c.ftd == null ? 'any' : c.ftd + ' µs'}, delay variation ≤ ${c.fdv == null ? 'any' : c.fdv + ' µs'}`]));
+    rows.push(['Configuration steps', `${(p.steps || []).join(', ')} % of the CIR${p.police ? ', CIR + EIR (when there is an EIR) and policing' : ', CIR + EIR (when there is an EIR)'}; ${secs(p.step_secs)} each`],
+      ['Performance test', p.perf_secs ? `all services together at their CIR for ${secs(p.perf_secs)}; available at least ${p.avail} % of the time` : 'left out'],
+      ['Rates count', p.rate_layer === 'l1' ? 'the line (layer 1, with the 20 B preamble and gap)' : 'frames (layer 2)'],
+      ['Policing and CIR + EIR steps pass when', `the received rate is between the CIR and CIR + EIR, ${p.police_tol} % tolerance`],
+      ['Direction', dirText(p)], ['Flows', int(p.flows)]);
   } else if (kind === 'qos') {
     (p.classes || []).forEach((c) => rows.push([`Class: ${c.name}`, `DSCP ${c.dscp}, ${c.size === 'imix' ? 'IMIX' : c.size + ' B'} packets, ${c.rate} % of the line${c.priority ? ', priority' : ''}`]));
     rows.push(['Total per sending port', `${p.total_rate} % of the line`], ['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)],
@@ -167,7 +175,7 @@ function settings(kind, p) {
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544'].includes(kind) && p.traffic !== 'connections') {
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564'].includes(kind) && p.traffic !== 'connections') {
     rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
@@ -282,6 +290,25 @@ function failoverSection(p, r, samples) {
         pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
   }
   return o;
+}
+
+function ySection(p, r) {
+  const W = (ds, k, lo) => { const v = (ds || []).map((d) => d[k]).filter((x) => x != null); return v.length ? (lo ? Math.min(...v) : Math.max(...v)) : null; };
+  const mb = (v) => v == null ? '–' : v >= 1000 ? num(v / 1000, 3) + ' Gbit/s' : num(v, 3) + ' Mbit/s';
+  const ok = (x) => x.pass ? '<b class="btxt">pass</b>' : `<b class="wtxt">fail</b>: ${esc((x.why || []).join('; '))}`;
+  let o = `<h3>Service configuration test</h3><p class="note">Each service alone, step by step. Worst direction shown.</p><table><thead><tr><th>Service</th><th>Step</th><th class="n">Sent</th><th class="n">Received</th>
+    <th class="n">Frame loss</th><th class="n">Delay avg</th><th class="n">Delay variation</th><th>Result</th></tr></thead><tbody>
+    ${(r.config || []).map((x) => `<tr class="${x.pass ? '' : 'worse'}"><td>${esc(x.name)}</td><td>${esc(x.label)}</td><td class="n">${mb(x.mbps)}</td><td class="n">${mb(W(x.dirs, 'ir_rx', true))}</td>
+      <td class="n">${pct(W(x.dirs, 'flr'))}</td><td class="n">${us(W(x.dirs, 'ftd'))}</td><td class="n">${us(W(x.dirs, 'fdv'))}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table>`;
+  if (r.perf) {
+    o += `<h3>Service performance test</h3><p class="note">All services together at their CIR for ${secs(r.perf.secs)}. Loss, delay and availability per service come from its timestamped packets (up to 10,000 per second per service and sending port).
+      A second with more than half the packets lost is severely errored; 10 of them in a row make the service unavailable until 10 good seconds in a row (ITU-T Y.1563).</p>
+      <table><thead><tr><th>Service</th><th class="n">Frame loss</th><th class="n">Delay avg</th><th class="n">Delay variation</th><th class="n">Available</th><th class="n">Unavailable</th><th>Result</th></tr></thead><tbody>
+      ${r.perf.services.map((x) => `<tr class="${x.pass ? '' : 'worse'}"><td>${esc(x.name)}</td><td class="n">${pct(W(x.dirs, 'flr'))}</td><td class="n">${us(W(x.dirs, 'ftd'))}</td>
+        <td class="n">${us(W(x.dirs, 'fdv'))}</td><td class="n">${W(x.dirs, 'avail', true) == null ? '–' : num(W(x.dirs, 'avail', true), 3) + ' %'}</td>
+        <td class="n">${secs(W(x.dirs, 'unavailable_s') || 0)}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table>`;
+  }
+  return o + '<p class="note">Delay variation (FDV) = the delay 99.9 % of packets stayed within, minus the lowest delay (ITU-T Y.1541).</p>';
 }
 
 function qosSection(p, r, samples) {
@@ -412,7 +439,7 @@ function burstSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

@@ -7,6 +7,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Self-test:** cable port 0 directly to port 1 and record a baseline, so later results can show what TRex itself can do.
 
 ## Verify with real traffic
+- [ ] **Y.1564:** run it through a device with a policer (or a shaper) and check: the CIR steps pass, the policing step passes only where the excess is really dropped, and the received rates match the device's own counters. Check availability with a cable pulled for 15+ s during the performance test.
 - [ ] **Queue:** queue a test that switches the engine mode (e.g. traffic blast, then realistic traffic) and check the next one starts cleanly after each switch; check the "Queue done" e-mail arrives.
 - [ ] **Traffic blast, packet size sweep, realistic traffic:** check the numbers against a known device.
 - [ ] **Test suites:** run Quick health check, Switch and Firewall end to end, including the engine switching between modes.

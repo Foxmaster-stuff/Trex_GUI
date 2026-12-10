@@ -153,7 +153,7 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564") else "")
 
 
 def _title(kind, p, suite_name=None):
@@ -173,6 +173,9 @@ def _title(kind, p, suite_name=None):
         return "Replay: %s, %s%s, %s" % (p.get("file_name", "?"), sp, rep, _dir_text(p))
     if kind == "failover":
         return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
+    if kind == "y1564":
+        sv = p.get("services") or []
+        return "Y.1564: %s, %s" % (", ".join("%s %g Mbit/s" % (x["name"], x["cir"]) for x in sv), _dir_text(p))
     if kind == "qos":
         cl = p.get("classes") or []
         return "Priority (QoS): %s, %s" % (" + ".join("%s (DSCP %s)" % (c["name"], c["dscp"]) for c in cl if c.get("priority")),
@@ -348,6 +351,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h += " · note: %s packets were already lost before the failover (lower the speed)" % format(warm, ",")
             if st == "pass":
                 st = "warn"
+    elif kind == "y1564":
+        st, h = _y1564_summary(p, r, m, stopped)
     elif kind == "qos":
         ds = r.get("directions", [])
         cls = r.get("classes", [])
@@ -571,9 +576,61 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
     return {"status": st, "headline": h, "metrics": m}
 
 
+def _no_port(why):
+    """'frame loss 1 % (limit 0.1 %) (port 0 → 1)' -> without the direction, for the one-line verdict."""
+    return re.sub(r" \(port \d+ → \d+\)$", "", why)
+
+
+def _y1564_summary(p, r, m, stopped):
+    """Verdict per service: every configuration step and the performance test must pass."""
+    rows, perf = r.get("config") or [], r.get("perf")
+    names = [x["name"] for x in p.get("services") or []]
+    failed, notes = [], []
+    for name in names:
+        mine = [x for x in rows if x["name"] == name]
+        bad = [x for x in mine if not x["pass"]]
+        pf = next((x for x in (perf or {}).get("services", []) if x["name"] == name), None)
+        if bad:
+            failed.append(name)
+            notes.append("%s failed at %s: %s" % (name, bad[0]["label"], _no_port(bad[0]["why"][0])))
+        elif pf and not pf["pass"]:
+            failed.append(name)
+            notes.append("%s failed the performance test: %s" % (name, _no_port(pf["why"][0])))
+        cir = [x for x in mine if x["kind"] == "cir" and x.get("dirs")]
+        if cir:
+            top = cir[-1]
+            m.append(["%s: frame loss at %s" % (name, top["label"]), round(max(d["flr"] for d in top["dirs"]), 6), "%", "lower"])
+        if pf and pf["dirs"]:
+            ds = pf["dirs"]
+            vals = lambda k: [d[k] for d in ds if d.get(k) is not None]
+            if vals("flr"):
+                m.append(["%s: frame loss (performance test)" % name, round(max(vals("flr")), 6), "%", "lower"])
+            if vals("ftd"):
+                m.append(["%s: delay (performance test)" % name, round(max(vals("ftd")), 1), "µs", "lower"])
+            if vals("fdv"):
+                m.append(["%s: delay variation (performance test)" % name, round(max(vals("fdv")), 1), "µs", "lower"])
+            if vals("avail"):
+                m.append(["%s: availability" % name, round(min(vals("avail")), 4), "%", "higher"])
+    planned = len(names)
+    if not rows:
+        return ("stopped" if stopped else "fail"), "No step finished"
+    if failed:
+        more = " (and %d more)" % (len(notes) - 2) if len(notes) > 2 else ""
+        return "fail", "%d of %d service%s failed · %s%s" % (len(failed), planned, "" if planned == 1 else "s", "; ".join(notes[:2]), more)
+    if stopped:
+        return "stopped", "No service failed in the %d step%s that ran" % (len(rows), "" if len(rows) == 1 else "s")
+    if any(not d["sent"] for x in rows for d in x["dirs"]):
+        return "fail", "No packets were sent (are the links up?)"
+    if perf:
+        mins = perf["secs"] // 60
+        return "pass", "All %d service%s passed every step and the %s performance test" % (
+            planned, "" if planned == 1 else "s", ("%d-minute" % mins) if mins < 120 else "%d-hour" % (mins // 60))
+    return "pass", "All %d service%s passed every step (no performance test)" % (planned, "" if planned == 1 else "s")
+
+
 def _tester_verdict(kind, r, st, h):
     """If TRex itself was the bottleneck, say so: the numbers then describe the tester, not the device."""
-    if not r or kind not in ("stl", "qos", "failover", "sweep", "burst", "rfc2544"):
+    if not r or kind not in ("stl", "qos", "failover", "sweep", "burst", "rfc2544", "y1564"):
         return st, h
     th = r.get("tester") or {}
     rows = r.get("rows") or ((r.get("throughput") or []) + (r.get("b2b") or []))

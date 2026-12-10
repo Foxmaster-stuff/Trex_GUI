@@ -413,3 +413,22 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 .qact button { background: none; border: 1px solid var(--line2); border-radius: 6px; width: 30px; height: 28px; cursor: pointer; color: var(--text); }
 .qact button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .qact button:disabled { opacity: .35; cursor: default; }
+
+/* Y.1564 services: one small block each */
+.ysvcs { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ysvc { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.ysvc > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ysvc label { display: flex; gap: 5px; align-items: center; font-size: 13px; font-weight: 600; margin: 0; }
+.ysvc .yn { flex: 1; min-width: 120px; font-weight: 600; }
+.ysvc .yd { width: 62px; } .ysvc .ys { width: 92px; } .ysvc .yc, .ysvc .ye { width: 80px; }
+.ysvc .yl3 { font-size: 12.5px; color: var(--muted); gap: 4px; }
+.ysvc .yl3 input { width: 72px; padding: 2px 4px; height: auto; }
+.ysvc .del { background: none; border: 0; font-size: 18px; color: var(--muted); cursor: pointer; padding: 0 4px; }
+.ysvc .del:hover { color: var(--bad); }
+.ywrap { overflow-x: auto; }
+table.ytab { font-size: 13px; }
+table.ytab td, table.ytab th { padding-left: 6px; padding-right: 6px; }
+ul.ywhy { font-size: 13px; padding-left: 18px; }
+ul.ywhy li { margin: 3px 0; }
+label.inl { display: flex; gap: 8px; align-items: center; font-weight: 400; margin-top: 8px; }
+label.inl input { width: auto; }

@@ -26,6 +26,7 @@
     <li><a href="#blast">Traffic blast</a></li>
     <li><a href="#qos">Priority traffic (QoS)</a></li>
     <li><a href="#failover">Failover</a></li>
+    <li><a href="#y1564">Service test (Y.1564)</a></li>
     <li><a href="#replay">Replay a capture file</a></li>
     <li><a href="#sweep">Packet size sweep</a></li>
     <li><a href="#burst">Burst / buffer test</a></li>
@@ -140,6 +141,7 @@
     <tr><td>How big a burst does the device take before it drops packets? How big is its buffer?</td><td><a href="#burst">Burst / buffer test</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
+    <tr><td>Does a carrier or WAN service deliver what the contract says, per service?</td><td><a href="#y1564">Service test (Y.1564)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>Does the device pass this particular traffic I recorded?</td><td><a href="#replay">Replay a capture file</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How does a firewall handle real users' connections?</td><td><a href="#astf">Realistic traffic</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
@@ -197,7 +199,35 @@
   and <i>never came back</i> if traffic was still gone at the end. Loss during the quiet time is a warning: it means the speed was too high.</p>
 
 <!-- ===================================================================== -->
-<h2 id="replay">8. Replay a capture file</h2>
+<h2 id="y1564">8. Service test (ITU-T Y.1564)</h2>
+<p><b>Answers:</b> is each service on a link delivered as agreed? This is the acceptance test for Ethernet and IP services from a carrier or a WAN:
+  every service gets its agreed rate, and stays within the agreed loss, delay and delay variation.</p>
+<p><b>How it works:</b> you describe each service (up to 8): its DSCP value, packet size, its agreed rates and its limits. The test has two parts:</p>
+<ol>
+  <li><b>Service configuration test</b>: each service alone, in steps up to its agreed rate (by default 25, 50, 75 and 100 % of the CIR), 60 seconds per step.
+    Every step is checked against the service's limits. A service with an EIR is then sent at CIR + EIR: at least the CIR must get through.
+    The <b>policing</b> step sends CIR + 125 % of the EIR (or 125 % of the CIR without EIR): the network should drop what is above CIR + EIR, and still deliver the CIR.</li>
+  <li><b>Service performance test</b>: all services together at their CIR for 15 minutes (or 2 or 24 hours), checked against the limits and for <b>availability</b>.</li>
+</ol>
+<table class="kv">
+  <tr><th>CIR</th><td>Committed information rate: the rate the service must carry within its limits, in Mbit/s.</td></tr>
+  <tr><th>EIR</th><td>Excess information rate: extra the network may carry above the CIR, but may also drop. 0 = none.</td></tr>
+  <tr><th>Limits</th><td>The service acceptance criteria from the contract: frame loss (%), average delay (µs) and delay variation (µs). Leave a limit empty to not check it.
+    1 ms = 1000 µs.</td></tr>
+  <tr><th>Rates count</th><td>Frames (layer 2, the usual way contracts count) or the line (layer 1, including the 20 bytes of preamble and gap per frame).</td></tr>
+  <tr><th>Availability</th><td>A second in which more than half of a service's packets are lost is severely errored. Ten of them in a row make the service unavailable,
+    until ten good seconds in a row (ITU-T Y.1563). Default limit: available 99.9 % of the time.</td></tr>
+</table>
+<p><b>Reading the result:</b> a table with every step of every service: the rate sent and received, frame loss, delay and delay variation, and pass or fail with the reason.
+  Then the performance test per service. The test passes only if every service passes every step and the performance test.</p>
+<p><b>How it measures:</b> in the configuration steps only one service is sent, so loss is counted from every packet. In the performance test, loss, delay and availability
+  of each service come from its timestamped packets (up to 10,000 per second per service), as in the <a href="#qos">QoS test</a>. Delay variation is the delay 99.9 % of packets stayed
+  within, minus the lowest delay (ITU-T Y.1541).</p>
+<p class="tip">A link with no policer (for example a plain switch) fails the policing step: everything sent arrives, also above CIR + EIR. Untick <i>Check policing</i> when the path is not supposed to police.</p>
+<p class="tip">With three services, the default settings take about 30 minutes: 13 steps of 60 s plus the 15-minute performance test. The page shows the estimate.</p>
+
+<!-- ===================================================================== -->
+<h2 id="replay">9. Replay a capture file</h2>
 <p><b>Answers:</b> does the device pass this exact traffic? An unusual protocol, a packet that once crashed it, or a recorded busy minute.</p>
 <p><b>How it works:</b> upload a capture from Wireshark or tcpdump (pcap or pcapng, up to 1&nbsp;GB). The page shows what is in it: packets, recorded time, average rate,
   IPv4/IPv6, TCP/UDP, sizes and the busiest conversations. TRex sends its IP packets out of one port and counts what arrives on the other.
@@ -218,7 +248,7 @@
   For firewalls use <a href="#astf">Realistic traffic</a>. Delay is not measured when replaying. One port replays on one TRex core; if TRex cannot keep the requested speed the result says so.</p>
 
 <!-- ===================================================================== -->
-<h2 id="sweep">9. Packet size sweep</h2>
+<h2 id="sweep">10. Packet size sweep</h2>
 <p><b>Answers:</b> what is the highest speed without packet loss for each packet size? These are the numbers on a data sheet (RFC 2544 "throughput").</p>
 <p><b>How it works:</b> for each size, TRex tries a speed, and goes up or down depending on whether packets were lost (a binary search), until the maximum is known within the accuracy you set (default 1&nbsp;% of the line).
   Alternatively, <i>Same speed for all sizes</i> runs one step per size at a speed you choose.</p>
@@ -231,7 +261,7 @@
 <p class="tip">Line rate counts the 20 bytes of preamble and gap per packet that the cable carries but the device never sees. A 25G link carries only 17&nbsp;Gbit/s of 64-byte packets.</p>
 
 <!-- ===================================================================== -->
-<h2 id="burst">10. Burst / buffer test</h2>
+<h2 id="burst">11. Burst / buffer test</h2>
 <p><b>Answers:</b> how long a burst at full line rate does the device take without dropping packets? (RFC 2544 "back-to-back")</p>
 <p><b>How it works:</b> TRex sends bursts at line rate, doubling the length until packets are lost, then narrows in. Each length is repeated (default 3 times, RFC 2544: 50)
   and only passes if none of the repeats lose a packet. A last long burst shows how fast the overloaded device forwards, which gives an estimate of its buffer size.</p>
@@ -239,7 +269,7 @@
   measuring a switch's buffer needs two ports sending into one.</p>
 
 <!-- ===================================================================== -->
-<h2 id="rfc2544">11. RFC 2544 report</h2>
+<h2 id="rfc2544">12. RFC 2544 report</h2>
 <p><b>Answers:</b> the standard benchmark vendors and customers expect, in one run and one printable report. For every packet size, in this order:</p>
 <ol>
   <li><b>Throughput</b>: the highest speed without a single lost packet.</li>
@@ -259,7 +289,7 @@
 <p>The page shows an estimate of the time before you start. The report states which step lengths were used, and the 60-second check for each size.</p>
 
 <!-- ===================================================================== -->
-<h2 id="astf">12. Realistic traffic</h2>
+<h2 id="astf">13. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. Every connection is a real TCP handshake, a data transfer and a close,
   so the device has to track each one, just like with real users.</p>
@@ -273,7 +303,7 @@
   and failed or dropped connections.</p>
 
 <!-- ===================================================================== -->
-<h2 id="limits">13. Connection limits</h2>
+<h2 id="limits">14. Connection limits</h2>
 <p>Also on the <i>Realistic traffic</i> tab, two tests find a firewall's limits:</p>
 <table class="kv">
   <tr><th>Most new connections per second</th><td>Doubles the rate each step until connections fail, then narrows in on the limit (within 5&nbsp;% by default).
@@ -285,7 +315,7 @@
 <p>If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.</p>
 
 <!-- ===================================================================== -->
-<h2 id="soak">14. Long test</h2>
+<h2 id="soak">15. Long test</h2>
 <p><b>Answers:</b> does the device stay stable for hours or days?</p>
 <p><b>How it works:</b> steady traffic for 1 hour up to 7 days. Every minute is checked for packet loss, delay above a limit, link drops and failing connections.
   Problems and recoveries are listed with the time they happened.</p>
@@ -300,7 +330,7 @@
 <p><b>Reading the result:</b> one bar per minute, red for minutes with a problem, the list of what happened, and the number of problem minutes and link drops.</p>
 
 <!-- ===================================================================== -->
-<h2 id="suites">15. Test suites</h2>
+<h2 id="suites">16. Test suites</h2>
 <p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
 <table class="kv">
   <tr><th>Quick health check</th><td>About 2–3 minutes: 64&nbsp;B at 10&nbsp;%, 1518&nbsp;B at 50&nbsp;%, IMIX at 50&nbsp;% of the line, and web connections at 100 per second.
@@ -311,7 +341,7 @@
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="results">16. Results and reports</h2>
+<h2 id="results">17. Results and reports</h2>
 <p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
 <h3>The report</h3>
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
@@ -338,7 +368,7 @@
   with failed runs and targets marked. <i>Wall screen mode</i> hides the trends and makes everything bigger; open <code>/dashboard?tv=1</code> to start in that mode.</p>
 
 <!-- ===================================================================== -->
-<h2 id="tester">17. Is the tester the limit?</h2>
+<h2 id="tester">18. Is the tester the limit?</h2>
 <p>A traffic generator has limits too. Every packet test checks TRex itself while it runs:</p>
 <ul>
   <li>did TRex send all the packets it was asked to (or did its sending cores run out)?</li>
@@ -350,7 +380,7 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">18. Queue, schedules, alerts and the API</h2>
+<h2 id="auto">19. Queue, schedules, alerts and the API</h2>
 <h3 id="queue">The queue</h3>
 <p>To run several tests one after another, set up each one on its tab and press <i>＋ Add to queue</i> next to the Start button, for example a strict RFC&nbsp;2544 run,
   then a failover test, then a long test overnight. You can also add tests while another test is running: the settings on every tab stay editable.</p>
@@ -391,12 +421,12 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>,
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>,
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page, run it once, and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->
-<h2 id="access">19. Access and security</h2>
+<h2 id="access">20. Access and security</h2>
 <table class="kv">
   <tr><th>Full-access password</th><td>Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out.</td></tr>
   <tr><th>Read-only password</th><td>For colleagues: they can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start, stop or change anything.
@@ -408,7 +438,7 @@
 <p>After 10 wrong passwords from one address, signing in is blocked for 5 minutes.</p>
 
 <!-- ===================================================================== -->
-<h2 id="backup">20. Backup and cleanup</h2>
+<h2 id="backup">21. Backup and cleanup</h2>
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
   <li><b>Download a backup</b>: one file with all results, targets, schedules, alert settings, API tokens and port settings (never the login password). Keep it private: it contains the alert e-mail password.
@@ -418,7 +448,7 @@
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="admin">21. For administrators</h2>
+<h2 id="admin">22. For administrators</h2>
 <h3>Install</h3>
 <p>The tester needs Linux with systemd (Ubuntu 22.04/24.04 or similar), Python 3.8+, at least 6&nbsp;GB of RAM and 3 free CPU cores, and two free network ports per pair.
   Never use the port you log in through.</p>
@@ -440,7 +470,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   and (with Chrome or Chromium installed) every page and dialog in a headless browser. <code>make-package.sh</code> runs it before building a package.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">22. Troubleshooting</h2>
+<h2 id="trouble">23. Troubleshooting</h2>
 <table>
   <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
   <tbody>
@@ -460,7 +490,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="glossary">23. Words used</h2>
+<h2 id="glossary">24. Words used</h2>
 <table class="kv">
   <tr><th>Device under test (DUT)</th><td>The switch, router or firewall being tested.</td></tr>
   <tr><th>Line rate</th><td>The most a link carries. On the cable, every packet also takes 20 bytes of preamble and gap, so small packets give fewer Gbit/s of real data.</td></tr>
