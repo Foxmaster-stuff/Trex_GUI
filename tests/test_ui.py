@@ -1,0 +1,247 @@
+"""
+The pages in a real headless browser: every tab, mode and dialog of the tester page is clicked through, a few tests
+are started (they finish at once with made-up results), and every report, the dashboard and the version page are
+opened. Any JavaScript error fails the test.
+
+Needs Chrome or Chromium (set CHROME=/path/to/chrome, or have chromium / google-chrome / a Playwright download).
+Skipped when none is found.
+"""
+import base64
+import glob
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+import harness
+from harness import Client
+
+
+def find_chrome():
+    cands = [os.environ.get("CHROME")] + [shutil.which(n) for n in ("chromium", "chromium-browser", "google-chrome",
+                                                                     "google-chrome-stable", "chrome-headless-shell")]
+    cands += sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")))
+    cands += sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux/chrome")))
+    return next((c for c in cands if c and os.access(c, os.X_OK)), None)
+
+
+CHROME = find_chrome()
+
+
+class DevTools:
+    """Just enough of the Chrome DevTools protocol over a WebSocket (no extra Python packages needed)."""
+
+    def __init__(self, ws_url):
+        hostport, path = ws_url[len("ws://"):].split("/", 1)
+        host, port = hostport.split(":")
+        self.s = socket.create_connection((host, int(port)), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall(("GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (path, hostport, key)).encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += self.s.recv(4096)
+        assert b" 101 " in buf.split(b"\r\n")[0], buf[:200]
+        self.rest = buf.split(b"\r\n\r\n", 1)[1]
+        self.n, self.events = 0, []
+
+    def _read(self, n):
+        while len(self.rest) < n:
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise ConnectionError("browser closed the connection")
+            self.rest += chunk
+        out, self.rest = self.rest[:n], self.rest[n:]
+        return out
+
+    def _recv(self):
+        msg = b""
+        while True:
+            b0, b1 = self._read(2)
+            ln = b1 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._read(8))[0]
+            data = self._read(ln)
+            if b0 & 0x0F in (0x1, 0x0):
+                msg += data
+            if b0 & 0x80 and b0 & 0x0F in (0x0, 0x1):
+                return json.loads(msg)
+
+    def _send(self, obj):
+        data = json.dumps(obj).encode()
+        mask = os.urandom(4)
+        hdr = bytes([0x81])
+        if len(data) < 126:
+            hdr += bytes([0x80 | len(data)])
+        elif len(data) < 65536:
+            hdr += bytes([0x80 | 126]) + struct.pack(">H", len(data))
+        else:
+            hdr += bytes([0x80 | 127]) + struct.pack(">Q", len(data))
+        self.s.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def call(self, method, **params):
+        self.n += 1
+        my = self.n
+        self._send({"id": my, "method": method, "params": params})
+        while True:
+            m = self._recv()
+            if m.get("id") == my:
+                if "error" in m:
+                    raise RuntimeError("%s: %s" % (method, m["error"]))
+                return m.get("result", {})
+            if "method" in m:
+                self.events.append(m)
+
+    def js(self, expr, timeout=60):
+        r = self.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True, timeout=timeout * 1000)
+        if r.get("exceptionDetails"):
+            d = r["exceptionDetails"]
+            raise AssertionError("JavaScript error: %s" % ((d.get("exception") or {}).get("description") or d.get("text")))
+        return (r.get("result") or {}).get("value")
+
+    def errors(self):
+        out = []
+        for ev in self.events:
+            p = ev.get("params", {})
+            if ev["method"] == "Runtime.exceptionThrown":
+                d = p["exceptionDetails"]
+                out.append((d.get("exception") or {}).get("description") or d.get("text"))
+            elif ev["method"] == "Runtime.consoleAPICalled" and p.get("type") == "error":
+                out.append(" ".join(str(a.get("value") or a.get("description")) for a in p.get("args", [])))
+            elif ev["method"] == "Log.entryAdded" and p["entry"].get("level") == "error":
+                e = p["entry"]
+                if "favicon" not in (e.get("url") or ""):
+                    out.append("%s %s" % (e.get("text"), e.get("url") or ""))
+        self.events = []
+        return out
+
+
+WALK = r"""
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const seen = [];
+  const visible = (e) => e && !e.disabled && e.offsetParent !== null;
+  for (const tab of document.querySelectorAll('nav.tabs [data-tab]')) {
+    tab.click(); await sleep(250); seen.push('tab:' + tab.dataset.tab);
+    const panel = document.getElementById('panel-' + tab.dataset.tab);
+    for (const g of panel.querySelectorAll('.cards[data-name], .seg[data-name]')) {
+      for (const b of g.querySelectorAll('button')) if (visible(b)) { b.click(); await sleep(60); }
+      const first = g.querySelector('button'); if (visible(first)) { first.click(); await sleep(60); }
+    }
+    for (const d of panel.querySelectorAll('details')) d.open = true;
+  }
+  for (const id of ['btnCheck', 'btnBackup', 'btnPw', 'btnAuto', 'btnAlerts', 'btnHelp']) {
+    const b = document.getElementById(id);
+    if (!b) continue;
+    if (!visible(b)) { const tab = b.closest('.panel'); if (tab) document.querySelector(`[data-tab="${tab.id.slice(6)}"]`).click(); await sleep(150); }
+    b.click(); await sleep(400); seen.push('dialog:' + id);
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  }
+  document.querySelector('[data-tab="stl"]').click(); await sleep(100);
+  document.getElementById('btnEditPorts').click(); await sleep(200); seen.push('ports');
+  document.getElementById('btnCancelPorts').click();
+  return seen;
+})()
+"""
+
+START = r"""
+(async (tab, group, mode, btn) => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  document.querySelector(`[data-tab="${tab}"]`).click(); await sleep(150);
+  if (group) { document.querySelector(`[data-name="${group}"] [data-v="${mode}"]`).click(); await sleep(150); }
+  document.getElementById(btn).click();
+  for (let i = 0; i < 60; i++) {
+    await sleep(250);
+    const el = document.getElementById(tab + 'Result');
+    if (S && S.test && S.test.saved && el && !el.hidden && el.textContent.trim()) return el.textContent.trim().slice(0, 300);
+  }
+  throw new Error('no result shown for ' + mode + ': ' + (document.getElementById(tab + 'Msg') || {}).textContent);
+})
+"""
+
+
+@unittest.skipUnless(CHROME, "no Chrome or Chromium found (set CHROME=/path/to/chrome)")
+class Pages(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        s = harness.start_server()
+        cls.url, cls.engine = s["url"], s["H"].engine
+        c = Client(cls.url)
+        assert c.login()[0] == 200
+        cls.cookie = c.cookie.split("=", 1)[1]
+        cls.prof = tempfile.mkdtemp(dir=harness.TMP)
+        cls.proc = subprocess.Popen([CHROME, "--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+                                     "--user-data-dir=" + cls.prof, "--window-size=1400,1000", "about:blank"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        port = None
+        t0 = time.time()
+        while time.time() - t0 < 30 and port is None:
+            line = cls.proc.stderr.readline().decode(errors="replace")
+            if "DevTools listening on ws://" in line:
+                port = int(line.split("ws://", 1)[1].split("/")[0].split(":")[1])
+        if port is None:
+            raise RuntimeError("the browser did not start")
+        pages = json.load(urllib.request.urlopen("http://127.0.0.1:%d/json/list" % port))
+        cls.dt = DevTools(next(p for p in pages if p["type"] == "page")["webSocketDebuggerUrl"])
+        for m in ("Runtime.enable", "Page.enable", "Network.enable", "Log.enable"):
+            cls.dt.call(m)
+        cls.dt.call("Network.setCookie", name="trexweb", value=cls.cookie, url=cls.url)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.kill()
+        cls.proc.wait()
+
+    def open(self, path, wait=2.5):
+        self.dt.events = []
+        self.dt.call("Page.navigate", url=self.url + path)
+        time.sleep(wait)
+        self.assertTrue(self.dt.js("document.readyState") in ("interactive", "complete"))
+
+    def assertNoErrors(self, where):
+        errs = self.dt.errors()
+        self.assertEqual(errs, [], "JavaScript errors on %s:\n%s" % (where, "\n".join(errs)))
+
+    def test_1_tester_page_every_tab_mode_and_dialog(self):
+        self.open("/")
+        seen = self.dt.js(WALK)
+        self.assertIn("tab:results", seen)
+        self.assertIn("dialog:btnCheck", seen)
+        self.assertNoErrors("the tester page")
+
+    def test_2_start_tests_and_open_their_reports(self):
+        self.open("/")
+        ids = []
+        for tab, group, mode, btn in (("stl", "stlmode", "blast", "stlStart"), ("stl", "stlmode", "qos", "stlStart"),
+                                      ("stl", "stlmode", "failover", "stlStart"), ("sweep", "sweepmode", "sweep", "sweepStart"),
+                                      ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart")):
+            with self.subTest(mode=mode):
+                text = self.dt.js("%s(%s)" % (START, ", ".join(json.dumps(x) for x in (tab, group, mode, btn))))
+                self.assertTrue(text)
+                ids.append(self.engine.test["id"])
+                self.assertNoErrors("the result of " + mode)
+        for rid in ids:
+            with self.subTest(report=rid):
+                self.open("/report?id=" + rid)
+                self.assertGreater(self.dt.js("document.body.innerText.length"), 500)
+                self.assertNoErrors("the report " + rid)
+        self.open("/report?ids=%s,%s" % (ids[0], ids[0]))
+        self.assertNoErrors("comparing two results")
+
+    def test_3_dashboard_and_versions(self):
+        for path in ("/dashboard", "/versions"):
+            with self.subTest(path=path):
+                self.open(path)
+                self.assertNoErrors(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

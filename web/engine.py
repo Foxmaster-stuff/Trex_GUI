@@ -186,7 +186,8 @@ def read_trex_cfg(path=TREX_CFG):
     """Pull the few values the UI needs out of the TRex config (simple parser, no yaml dependency)."""
     info = {"interfaces": [], "line_gbps": None}
     try:
-        text = open(path).read()
+        with open(path) as f:
+            text = f.read()
     except OSError:
         return info
     m = re.search(r"^\s*-?\s*interfaces\s*:\s*\[([^\]]*)\]", text, re.M)

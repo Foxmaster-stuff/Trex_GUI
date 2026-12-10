@@ -1,0 +1,209 @@
+"""
+Shared setup for the tests.
+
+- Uses the real TRex client and scapy when TRex is installed (on a tester), else small stand-ins (tests/stubs),
+  so the tests run on any machine with Python 3.
+- Everything writes to a temporary data folder; the real /opt/trex-web/data and /etc/trex_cfg.yaml are never touched.
+- The engine is the real Engine class, but it never starts TRex or systemctl: its background threads are not started
+  and running a test is replaced by `fake_run`, which "finishes" a test instantly with a made-up result.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+WEB = os.path.join(ROOT, "web")
+TREX_DIR = os.environ.get("TREX_DIR", "/opt/trex/v3.08")
+REAL_TREX = os.path.isdir(os.path.join(TREX_DIR, "automation/trex_control_plane/interactive/trex"))
+
+TMP = tempfile.mkdtemp(prefix="trexweb-test-")
+DATA = os.path.join(TMP, "data")
+os.makedirs(DATA)
+CFG = os.path.join(TMP, "trex_cfg.yaml")
+with open(CFG, "w") as f:
+    f.write("- port_limit: 2\n  version: 2\n  interfaces: ['07:00.0', '08:00.0']\n  port_bandwidth_gb: 25\n")
+os.environ["TREX_CFG"] = CFG
+os.environ["TREX_WEB_DATA"] = DATA
+if not REAL_TREX:
+    sys.path.insert(0, os.path.join(HERE, "stubs"))
+sys.path.insert(0, WEB)
+
+import engine as E  # noqa: E402
+import results  # noqa: E402
+
+PASSWORD = "test-pass-1"
+
+
+def cleanup():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def fake_result(kind, plan):
+    """A plausible finished result for a plan, so saving, summaries and reports can be exercised."""
+    lat = {"min": 5, "avg": 9.5, "max": 40, "jitter": 1.2, "p50": 9, "p90": 12, "p99": 18, "p999": 30,
+           "hist": [[10, 900], [20, 90], [40, 10]], "out_of_order": 0, "dup": 0}
+    dirs = plan.get("dirs") or [(0, 1)]
+
+    def d(tx, rx, lost=0):
+        return {"pair": tx // 2, "from": tx, "to": rx, "sent": 1000000, "received": 1000000 - lost, "lost": lost,
+                "loss_pct": lost / 1e4, "avg_tx_bps": 2e9, "avg_rx_bps": 2e9, "avg_tx_pps": 1e5, "avg_rx_pps": 1e5,
+                "sent_bytes": 1, "received_bytes": 1, "latency": dict(lat)}
+    if kind in ("stl", "qos"):
+        r = {"directions": [d(tx, rx) for tx, rx in dirs],
+             "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
+        if kind == "qos":
+            r["directions"] = [d(tx, rx, 5000) for tx, rx in dirs]
+            r["classes"] = [{"name": c["name"], "dscp": c["dscp"], "priority": c["priority"], "size": c["size"], "rate": c["rate"],
+                             "avg_size": c["avg_size"], "per_dir": [{"from": tx, "to": rx, "sample_sent": 1000,
+                                                                     "sample_lost": 0 if c["priority"] else 50,
+                                                                     "loss_pct": 0.0 if c["priority"] else 5.0,
+                                                                     "latency": dict(lat), "rate_gbps": 1} for tx, rx in dirs]}
+                            for c in plan["classes"]]
+        return r
+    if kind == "failover":
+        return {"pps": plan["pps"], "windows": [{"from": tx, "to": rx, "start": 12.0, "end": 13.0, "lost": 30000, "ms": 300.0} for tx, rx in dirs],
+                "directions": [dict(d(tx, rx, 30000), outage_ms=300.0, extra=0, warm_lost=0, recovered=True,
+                                    windows=[{"from": tx, "start": 12.0, "end": 13.0, "ms": 300.0}]) for tx, rx in dirs]}
+    if kind == "sweep":
+        return {"rows": [{"size": s, "status": "pass", "trials": [{"rate": 100, "loss_pct": 0, "passed": True}],
+                          "best": {"rate": 100, "gbps": 2e10, "mpps": 10, "loss_pct": 0, "lat_avg": 9, "lat_max": 40, "lat_p99": 18,
+                                   "per_dir": []}, "line_gbps": 25 * s / (s + 20.0), "line_mpps": 10} for s in plan["sizes"]],
+                "tester": None}
+    if kind == "burst":
+        return {"rows": [{"size": s, "status": "measured", "line_pps": 1e7, "cap": 10 ** 7, "max_frames": 5000, "first_fail": 5200,
+                          "cap_reached": False, "max_ms": 0.5, "trials": [{"frames": 5000, "sent": 5000, "lost": 0, "passed": True}],
+                          "drain_pct": 40, "buffer_bytes": 100000, "forward_gbps": 10, "tx_pct": 99.9} for s in plan["sizes"]]}
+    if kind == "rfc2544":
+        sw = fake_result("sweep", plan["sweep"])
+        return {"throughput": sw["rows"],
+                "latency": [{"size": s, "throughput_rate": 100, "points": [dict(lat, load=l, rate=l, loss_pct=0, gbps=1, mpps=1, tester=False)
+                                                                            for l in plan["loads"]]} for s in plan["sweep"]["sizes"]],
+                "frameloss": [{"size": s, "points": [{"rate": 100, "loss_pct": 0}, {"rate": 90, "loss_pct": 0}]} for s in plan["sweep"]["sizes"]],
+                "b2b": fake_result("burst", plan["burst"])["rows"] if plan.get("burst") else [], "tester": None}
+    if kind == "astf":
+        return {"attempted": 10000, "completed": 10000, "dropped": 0, "avg_cps": 1000, "avg_up_bps": 1e8, "avg_down_bps": 1e9,
+                "peak_flows": 500, "retransmits": 0}
+    return {}
+
+
+def fake_run(self, kind, plan):
+    """Stands in for Engine._run: finishes the test at once with fake_result, then saves it like a real run."""
+    t = self.test
+    try:
+        t["phase"] = "running"
+        t["result"] = fake_result(kind, plan)
+        # the real runners also keep live progress in the test (the page reads it)
+        if kind == "sweep":
+            t["sweep"] = {"rows": t["result"]["rows"], "current": None}
+        elif kind == "burst":
+            t["burst"] = {"rows": t["result"]["rows"], "current": None}
+        elif kind == "rfc2544":
+            t["sweep"] = {"rows": t["result"]["throughput"], "current": None}
+            t["rfc"] = {"phase": "done", "phases": ["throughput", "latency", "frameloss", "b2b"], "latency": t["result"]["latency"],
+                        "frameloss": t["result"]["frameloss"], "current": None}
+        elif kind == "failover":
+            t["failover"] = {"stage": "trigger", "warmup": plan["warmup"], "outage_ms": {}, "warm_lost": {}, "windows": t["result"]["windows"]}
+        t["phase"] = "done"
+        self._set("ready", "Ready")
+    finally:
+        self._save_result(t)
+
+
+def make_engine(data=DATA):
+    """The real Engine, without its TRex threads, with two linked 25G ports."""
+    boot, idle = E.Engine._boot, E.Engine._idle_poller
+    E.Engine._boot = E.Engine._idle_poller = lambda self: None
+    try:
+        e = E.Engine(data)
+    finally:
+        E.Engine._boot, E.Engine._idle_poller = boot, idle
+    e.state, e.mode, e.message = "ready", "stl", "Ready"
+    e.port_info = [{"link": True, "speed": 25, "src_mac": "02:00:00:00:00:%02x" % p} for p in range(e.nports)]
+    e._run = fake_run.__get__(e)
+    return e
+
+
+def wait_saved(e, timeout=5):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if e.test and e.test.get("saved"):
+            return e.test
+        time.sleep(0.02)
+    raise AssertionError("the test was not saved (see the traceback above)")
+
+
+# ------------------------------------------------------------------ the real web server on a free local port
+_server = {}
+
+
+def start_server():
+    if _server:
+        return _server
+    import server
+    import automation
+    import backup
+    import access
+    conf = server.load_conf()
+    server.set_password(conf, PASSWORD)
+    H = server.Handler
+    H.conf = conf
+    H.engine = make_engine()
+    H.tokens = automation.TokenStore(DATA)
+    H.sched = automation.Scheduler(H.engine, DATA)
+    H.house = backup.Housekeeping(DATA, H.engine.results)
+    H.tls = access.Tls(DATA)
+    srv = server.QuietServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _server.update(url="http://127.0.0.1:%d" % srv.server_address[1], srv=srv, H=H, server=server)
+    return _server
+
+
+class Client:
+    """A tiny HTTP client that keeps the session cookie, like a browser."""
+
+    def __init__(self, base, token=None):
+        self.base, self.cookie, self.token = base, None, token
+
+    def req(self, method, path, body=None, ctype="application/json", raw=False, headers=None):
+        data = None
+        h = dict(headers or {})
+        if body is not None:
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            h["Content-Type"] = ctype
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        if self.token:
+            h["Authorization"] = "Bearer " + self.token
+        r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(r, timeout=20) as resp:
+                code, hdrs, out = resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            code, hdrs, out = e.code, e.headers, e.read()
+        sc = hdrs.get("Set-Cookie")
+        if sc and sc.startswith("trexweb="):
+            v = sc.split(";")[0]
+            self.cookie = None if v == "trexweb=" else v
+        if raw:
+            return code, out
+        try:
+            return code, json.loads(out or b"null")
+        except ValueError:
+            return code, out.decode(errors="replace")
+
+    def get(self, path, **kw):
+        return self.req("GET", path, **kw)
+
+    def post(self, path, body=None, **kw):
+        return self.req("POST", path, body if body is not None else {}, **kw)
+
+    def login(self, pw=PASSWORD):
+        return self.post("/api/login", {"password": pw})

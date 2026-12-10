@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""
+Run all tests of the TRex Traffic Tester:  python3 tests/run.py [--quick]
+
+  --quick   skip the browser test (about 40 seconds); the rest takes a few seconds.
+
+Works on any machine with Python 3; nothing is installed and no real data is touched. On a tester (TRex in
+/opt/trex/v3.08 or $TREX_DIR) it also builds real packets. The browser test needs Chrome or Chromium ($CHROME).
+"""
+import os
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+
+def main():
+    quick = "--quick" in sys.argv
+    import harness
+    names = ["test_results", "test_engine", "test_storage", "test_api"] + ([] if quick else ["test_ui"])
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    t0 = time.time()
+    print("TRex Traffic Tester tests (%s, %s)" % ("real TRex libraries" if harness.REAL_TREX else "without TRex",
+                                                 "no browser" if quick else "with browser"), flush=True)
+    res = unittest.TextTestRunner(verbosity=1, stream=sys.stdout).run(suite)
+    harness.cleanup()
+    skipped = {}
+    for _, why in res.skipped:
+        skipped[why] = skipped.get(why, 0) + 1
+    for why, n in skipped.items():
+        print("  skipped %d: %s" % (n, why))
+    ok = res.wasSuccessful()
+    print("%s: %d tests in %.0f s" % ("ALL PASSED" if ok else "FAILED", res.testsRun, time.time() - t0))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

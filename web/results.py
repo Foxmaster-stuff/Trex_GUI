@@ -287,7 +287,7 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             m.append(["Traffic stopped, port %d → %d" % (d["from"], d["to"]), round(d["outage_ms"], 1), "ms", "lower"])
         worst = max((d["outage_ms"] for d in ds), default=0)
         m.append(["Longest stop", round(worst, 1), "ms", "lower"])
-        m.append(["Packets lost", sum(d["lost"] for d in ds), "", "lower"])
+        m.append(["Packets lost", sum(d["lost"] for d in ds), "packets", "lower"])
         lim = p.get("max_outage_ms")
         warm = sum(d.get("warm_lost", 0) for d in ds)
         nwin = len(r.get("windows", []))

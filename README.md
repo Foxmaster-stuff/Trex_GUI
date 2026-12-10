@@ -118,11 +118,26 @@ sudo ./uninstall.sh --purge    # removes everything except TRex and /etc/trex_cf
 ```
 install.sh / install.py   installer
 uninstall.sh              remove
-make-package.sh           build dist/trex-traffic-tester-<version>.tar.gz
+make-package.sh           run the tests, then build dist/trex-traffic-tester-<version>.tar.gz
+tests/                    automated tests of the tester itself (python3 tests/run.py)
 web/server.py             web server: login, API, static files (Python standard library only)
 web/engine.py             talks to TRex: mode switching, port setup, tests, statistics
 web/static/               the page (HTML, CSS, JavaScript, no external downloads)
 ```
+
+## Tests of the tester itself
+
+`python3 tests/run.py` checks the tester without TRex, cables or a device, in about 45 seconds (`--quick`: a few seconds, no browser):
+
+- planning every test type, with good and bad settings, and the port settings
+- the pass / fail / warning verdicts and titles for every test type, comparisons with earlier runs, targets, the tester-limit check
+- saving results, backup and restore, API tokens and schedule times
+- the real web server on a local port: login, the read-only password and read-only tokens, starting a test, results, backup download
+- a headless browser (Chrome or Chromium, `CHROME=/path`) that clicks through every tab, mode and dialog, starts each kind of test and opens every report, the dashboard and the version page; any JavaScript error fails it
+
+Tests run in a temporary folder: real results and settings are never touched, no traffic is sent. A finished test is made up instantly. On a tester (TRex in `/opt/trex/v3.08` or `$TREX_DIR`) real packets are also built and checked; elsewhere small stand-ins replace TRex and scapy.
+
+`make-package.sh` runs the tests first and builds no package when one fails (`QUICK_TESTS=1` skips the browser, `SKIP_TESTS=1` skips all). The package contains `tests/`, so they can be run on a new server from the unpacked folder before installing.
 
 ## Sample data
 
