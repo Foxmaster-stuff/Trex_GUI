@@ -179,14 +179,16 @@ class Alerter:
             except Exception:
                 pass
 
+    def _teams_card(self, icon, msg):
+        return _teams_card_body(icon, msg, self.hostname)
+
     def _webhook(self, w, msg):
         icon = ICON.get(msg["status"], "")
         line = "%s *%s* (TRex %s)\n%s\n<%s|Open the report>" % (icon, msg["subject"], self.hostname, msg["text"], msg["link"])
         if w["kind"] == "slack":
             body = {"text": line}
         elif w["kind"] == "teams":
-            body = {"text": "%s **%s** (TRex %s)  \n%s  \n[Open the report](%s)" % (
-                icon, msg["subject"], self.hostname, msg["text"].replace("\n", "  \n"), msg["link"])}
+            body = self._teams_card(icon, msg)
         else:
             body = msg
         req = urllib.request.Request(w["url"], data=json.dumps(body).encode(), method="POST",
@@ -194,6 +196,30 @@ class Alerter:
         with urllib.request.urlopen(req, timeout=20) as r:
             if r.status >= 300:
                 raise RuntimeError("HTTP %s" % r.status)
+
+
+COLOR = {"pass": "Good", "ok": "Good", "fail": "Attention", "error": "Attention", "problem": "Attention",
+         "warn": "Warning", "stopped": "Warning"}
+
+
+def _teams_card_body(icon, msg, hostname):
+    """Adaptive Card: what Teams Workflows (Power Automate "post to a channel when a webhook request is
+    received") needs; the old Office 365 connector webhooks accept it too. A plain {"text": ...} is
+    accepted with 202 by Workflows but the flow then fails and nothing shows in the channel."""
+    body = [{"type": "TextBlock", "text": "%s %s" % (icon, msg["subject"]), "weight": "Bolder", "size": "Medium",
+             "wrap": True, "color": COLOR.get(msg["status"], "Default")},
+            {"type": "TextBlock", "text": "TRex %s · %s" % (hostname, msg["time"]), "isSubtle": True,
+             "spacing": "None", "size": "Small", "wrap": True}]
+    for ln in msg["text"].split("\n"):
+        if ln.strip():
+            body.append({"type": "TextBlock", "text": ln.strip(), "wrap": True, "spacing": "Small",
+                         **({"weight": "Bolder"} if ln.rstrip().endswith(":") else {})})
+    card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
+            "version": "1.4", "body": body, "msteams": {"width": "Full"}}
+    if str(msg.get("link") or "").startswith(("http://", "https://")):
+        card["actions"] = [{"type": "Action.OpenUrl", "title": "Open the report", "url": msg["link"]}]
+    return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
+                                                "contentUrl": None, "content": card}]}
 
 
 class Throttle:

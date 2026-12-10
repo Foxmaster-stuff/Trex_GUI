@@ -727,8 +727,9 @@
     <fieldset>
       <legend><label class="check"><input type="checkbox" id="aHook"> Chat message (webhook)</label></legend>
       <label class="sm">Kind
-        <select id="aKind"><option value="slack">Slack (also Mattermost, Rocket.Chat)</option><option value="teams">Microsoft Teams</option><option value="json">Plain JSON (for your own scripts)</option></select></label>
+        <select id="aKind"><option value="slack">Slack (also Mattermost, Rocket.Chat)</option><option value="teams">Microsoft Teams (Workflows or older connector)</option><option value="json">Plain JSON (for your own scripts)</option></select></label>
       <label class="sm">Webhook address<input id="aUrl" placeholder="https://hooks.slack.com/services/…"></label>
+      <p class="hint">Teams: in the channel, choose <b>Workflows</b> → "Post to a channel when a webhook request is received", and paste the address it gives you. Messages are sent as an Adaptive Card. If a test alert says "sent" but nothing shows up, open the workflow's run history in Power Automate to see why.</p>
     </fieldset>
     <fieldset>
       <legend>When to send</legend>
