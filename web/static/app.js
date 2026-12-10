@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite'};   // test kind -> tab
+const PANEL_OF = {stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -145,6 +145,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'astfmode') syncAstfMode();
+  if (g.dataset.name === 'sweepmode') syncSweepMode();
   if (g.dataset.name === 'soaktraffic') syncSoak();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
   updateRateHelp();
@@ -454,7 +455,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? '▶ Start sweep' : k === 'suite' ? '▶ Start suite' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
@@ -852,7 +853,27 @@ function syncMethod() {
 function sweepSteps() {
   return segValue('method') === 'fixed' ? 1 : 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1))));
 }
+function syncSweepMode() {
+  const burst = segValue('sweepmode') === 'burst';
+  $$('#sweepForm .w-sweep').forEach((e) => { e.hidden = burst; });
+  $$('#sweepForm .w-burst').forEach((e) => { e.hidden = !burst; });
+  if (!burst) syncMethod();
+  const ms = +$('#bMaxMs').value || 0, lg = lineGbps();
+  $('#bMaxHelp').textContent = ms ? `${ms} ms at ${lg}G is ${int(lg * 1e9 * ms / 1000 / 8 / 1024 / 1024)} MB of data, or ${int(lg * 1e9 * ms / 1000 / (8 * 84))} packets of 64 B. If the device takes even this without loss, the result says so.` : '';
+  updateEstimate();
+  if (S) render();
+}
+['#bMaxMs', '#bRepeats', '#bPrec'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
 function updateEstimate() {
+  if (segValue('sweepmode') === 'burst') {
+    const n = sweepSizes.filter((x) => x.on).length, ms = +$('#bMaxMs').value || 1000, rep = +$('#bRepeats').value || 3, pr = +$('#bPrec').value || 2;
+    const steps = Math.ceil(Math.log2(Math.max(2, ms / 0.1))) + Math.ceil(Math.log2(100 / pr)) + 1;
+    const total = n * (steps * (rep * 2.1 + ms / 2000) + 4 + ms / 250);
+    $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
+      : n > 8 ? '<span style="color:var(--bad)">Pick at most 8 packet sizes for the burst test.</span>'
+      : `${n} packet size${n > 1 ? 's' : ''} × up to ${steps} burst lengths × ${rep} repeats · <b>at most about ${secs(total)}</b>, usually less`;
+    return;
+  }
   const n = sweepSizes.filter((x) => x.on).length, steps = sweepSteps(), trial = +$('#sweepTrial').value || 10;
   const total = n * steps * (trial + 4);
   $('#sweepEstimate').innerHTML = !n ? '<span style="color:var(--bad)">Pick at least one packet size.</span>'
@@ -860,6 +881,11 @@ function updateEstimate() {
 }
 $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (segValue('sweepmode') === 'burst') {
+    await startTest('burst', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
+      max_ms: +$('#bMaxMs').value, repeats: +$('#bRepeats').value, precision: +$('#bPrec').value, flows: +$('#sweepFlows').value}, $('#sweepMsg'));
+    return;
+  }
   const params = {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
     method: segValue('method'), rate: +$('#sweepRate').value, trial: +$('#sweepTrial').value,
     tolerance: +$('#sweepTol').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value,
@@ -867,6 +893,71 @@ $('#sweepForm').onsubmit = async (e) => {
   await startTest('sweep', params, $('#sweepMsg'));
 };
 drawSizeChips(); syncMethod();
+
+// ------------------------------------------------------------------ burst / buffer test
+const kb = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${int(b)} B`;
+const ms = (x) => x >= 100 ? `${x.toFixed(0)} ms` : x >= 1 ? `${x.toFixed(2)} ms` : `${(x * 1000).toFixed(0)} µs`;
+function renderBurst(T) {
+  progress($('#sweepProg'), T);
+  if (!T) T = {phase: 'idle', params: {}};
+  if (T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · at most about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left`;
+  const cur = T.burst && T.burst.current, live = T.phase === 'running', rows = (T.burst && T.burst.rows) || (T.result && T.result.rows) || [];
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  $('#swSize').textContent = live && cur ? `${cur.size} B` : '–';
+  tiles[1].querySelector('small').textContent = 'Burst now';
+  $('#swRate').textContent = live && cur ? int(cur.frames) : '–';
+  $('#swStep').textContent = live && cur ? (cur.drain ? `packets · ${ms(cur.ms)} · measuring forwarding speed` : `packets · ${ms(cur.ms)} · try ${cur.repeat} of ${cur.repeats}`) : 'packets';
+  const r = rows[rows.length - 1], best = r ? Math.max(0, ...r.trials.filter((x) => x.passed).map((x) => x.frames)) : 0;
+  tiles[2].querySelector('small').textContent = 'Longest without loss';
+  $('#swSent').textContent = live && r ? (best ? int(best) : '–') : '–';
+  $('#swSent').nextElementSibling.textContent = live && r && best ? `packets · ${ms(best / r.line_pps * 1000)} so far` : 'packets, so far';
+  tiles[3].querySelector('small').textContent = 'Steps';
+  $('#swRecv').textContent = cur ? cur.step : '–';
+  $('#swRecv').nextElementSibling.textContent = 'bursts sent';
+  drawBurstBars($('#sweepChart'), rows);
+  legend($('#sweepLegend'), [{color: '#2b5fd9', label: 'Longest burst without loss (ms at line rate)'}, {color: '#1f8a46', label: 'No loss up to the longest burst tried'}]);
+  const st = $('#burstSteps');
+  st.hidden = !rows.length;
+  st.innerHTML = rows.length ? `<table><thead><tr><th>Size</th><th>Burst tried</th><th>Length</th><th>Lost</th><th class="l">Result</th></tr></thead><tbody>
+    ${rows.flatMap((x) => x.trials.slice(-6).map((y) => `<tr><td>${x.size} B</td><td>${int(y.frames)}</td><td>${ms(y.frames / x.line_pps * 1000)}</td><td>${int(y.lost)}</td>
+      <td class="l">${y.passed ? '<span class="badge pass">✓ no loss</span>' : '<span class="badge fail">✖ loss</span>'}</td></tr>`)).join('')}</tbody></table>
+    <p class="help">Showing the last tries of each size.</p>` : '';
+  const el = $('#sweepResult');
+  if (T.phase !== 'done' && T.phase !== 'failed') { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The burst test could not run', esc(T.error)); return; }
+  const fin = rows.filter((x) => 'max_frames' in x), sm = T.summary || {};
+  let v = sm.status === 'pass' ? verdict('ok', '✔', 'The device kept up with every burst', 'Even the longest burst tried went through without loss. Either the device forwards at full line rate (then no buffer is needed), or its buffer is larger than this. Raise "Longest burst to try" to look further.')
+    : sm.status === 'fail' ? verdict('bad', '✖', esc(sm.headline || 'Even short bursts lost packets'), 'Check the cables and port settings. If a short Traffic blast at the same speed works, the device has almost no buffer at this size.')
+    : !fin.length ? verdict('warn', '!', 'Stopped before any size finished', '')
+    : verdict('ok', '✔', 'Burst limit found', esc(sm.headline || ''));
+  el.innerHTML = v + `<table><thead><tr><th>Size</th><th>Longest burst without loss</th><th>Forwards at</th><th>Estimated buffer</th></tr></thead><tbody>
+    ${fin.map((x) => `<tr><th>${x.size} B</th><td>${x.cap_reached ? `≥ ${int(x.max_frames)} packets (${ms(x.max_ms)}), no limit found` : `${int(x.max_frames)} packets (${ms(x.max_ms)})`}</td>
+      <td>${x.drain_pct != null ? `${x.drain_pct.toFixed(1)} % of the line (${x.forward_gbps} Gbit/s)` : x.cap_reached ? 'full line rate' : '–'}</td>
+      <td>${x.buffer_bytes != null ? `about ${kb(x.buffer_bytes)}` : '–'}${x.tx_pct != null && x.tx_pct < 95 ? `<br><small class="warntxt">TRex sent at only ${x.tx_pct.toFixed(0)} % of line rate, so the real limit may be lower</small>` : ''}</td></tr>`).join('')}</tbody></table>
+    <div class="explain"><b>How it works:</b> each burst is sent at full line rate, ${T.params.repeats} time${T.params.repeats > 1 ? 's' : ''}; it passes only if not one packet is lost. The burst length doubles until packets are lost, then the test narrows in.
+      A final long burst shows how fast the device forwards when it is overloaded. <b>Estimated buffer</b> = longest burst × the part of it the device could not forward at once.</div>`;
+}
+function drawBurstBars(canvas, rows) {
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const L = 52, R = 12, T = 12, B = 30, w = W - L - R, h = H - T - B;
+  const val = (x) => 'max_ms' in x ? x.max_ms : Math.max(0, ...x.trials.filter((y) => y.passed).map((y) => y.frames / x.line_pps * 1000));
+  const ymax = Math.max(rows.length ? 0.001 : 1, ...rows.map(val)), step = niceStep(ymax * 1.1 / 4), top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
+  const Y = (y) => T + h - y / top * h;
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
+  g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('ms at line rate', 0, 0); g.restore();
+  if (!rows.length) { g.textAlign = 'center'; g.fillStyle = '#8a94a6'; g.font = '14px system-ui, sans-serif'; g.fillText('A bar appears for each packet size', L + w / 2, T + h / 2); return; }
+  const bw = w / Math.max(rows.length, 4);
+  rows.forEach((x, i) => {
+    const v = val(x), cx = L + bw * i + bw * 0.2;
+    g.fillStyle = x.cap_reached ? '#1f8a46' : '#2b5fd9'; g.fillRect(cx, Y(v), bw * 0.6, T + h - Y(v));
+    g.fillStyle = '#1d2433'; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillText(v ? ms(v) : '', cx + bw * 0.3, Y(v) - 3);
+    g.fillStyle = '#5b6475'; g.textBaseline = 'top'; g.fillText(`${x.size} B`, cx + bw * 0.3, T + h + 8);
+  });
+}
 
 function drawBars(canvas, rows) {
   const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
@@ -901,6 +992,14 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
+  const busyHere = S.test && ['sweep', 'burst'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : segValue('sweepmode') === 'burst' ? 'burst' : 'sweep';
+  if (shown === 'burst') { renderBurst(S.test && S.test.kind === 'burst' ? S.test : null); return; }
+  $('#burstSteps').hidden = true;
+  $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {
+    tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
+    if (i >= 2) tl.querySelector('em').textContent = 'Gbit/s, total';
+  });
   const T = S.test && S.test.kind === 'sweep' ? S.test : null;
   progress($('#sweepProg'), T);
   if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left (estimate)`;
@@ -1060,7 +1159,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test'};
+const KIND_NAME = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1105,7 +1204,7 @@ async function poll() {
     if (st.samples.length) samples = samples.concat(st.samples);
     since = st.next;
     const first = !S; S = st;
-    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

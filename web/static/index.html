@@ -207,8 +207,16 @@
   <section class="panel" id="panel-sweep" role="tabpanel" hidden>
     <form class="card settings" id="sweepForm">
       <h2>1. Choose the test</h2>
-      <p class="sub">Tests one packet size after the other and finds how fast the device can forward each one.
-        This is the classic data-sheet test (RFC 2544 "throughput").</p>
+      <div class="field">
+        <label>What do you want to find out?</label>
+        <div class="cards stack" data-name="sweepmode">
+          <button type="button" data-v="sweep" class="on"><b>Highest speed for each packet size</b><small>The classic data-sheet test (RFC 2544 "throughput")</small></button>
+          <button type="button" data-v="burst"><b>Longest burst without loss (buffer test)</b><small>Sends bursts at full line rate and finds the longest one the device takes without dropping packets (RFC 2544 "back-to-back")</small></button>
+        </div>
+        <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
+        <p class="help w-burst" hidden>Real traffic comes in bursts. A device that is slower than the line keeps up with a burst only as long as its buffer has room. This test finds that limit and estimates the buffer size.
+          <b>Note:</b> a switch that forwards at full line rate from one port to one other port never needs its buffer, so it passes every burst. That result is correct, but it does not tell you the buffer size. Measuring a switch's buffer needs two ports sending into one.</p>
+      </div>
 
       <div class="field pairfield" hidden>
         <label>Port pairs to use</label>
@@ -235,7 +243,7 @@
         <p class="help">The standard RFC 2544 sizes are 64 to 1518 B. Add the jumbo sizes only if the device has jumbo frames enabled.</p>
       </div>
 
-      <div class="field">
+      <div class="field w-sweep">
         <label>How to test each size</label>
         <div class="cards" data-name="method">
           <button type="button" data-v="search" class="on"><b>Find the maximum speed</b><small>Tries different speeds and finds the highest one without packet loss</small></button>
@@ -243,18 +251,24 @@
         </div>
       </div>
 
-      <div class="field" id="fixedRateField" hidden>
+      <div class="field w-sweep" id="fixedRateField" hidden>
         <label for="sweepRate">Speed <span class="muted">(per direction)</span></label>
         <div class="row"><input type="number" id="sweepRate" value="100" min="0.1" max="100" step="any"><span class="unit">% of the line</span></div>
       </div>
 
-      <div class="field searchonly">
+      <div class="field searchonly w-sweep">
         <label for="sweepTol">Allowed packet loss</label>
         <div class="row"><input type="number" id="sweepTol" value="0" min="0" max="10" step="any"><span class="unit">%</span></div>
         <p class="help">0 % is the strict RFC 2544 rule: a speed only passes if not a single packet is lost.</p>
       </div>
 
-      <div class="field">
+      <div class="field w-burst" hidden>
+        <label for="bMaxMs">Longest burst to try</label>
+        <div class="row"><input type="number" id="bMaxMs" value="1000" min="1" max="10000"><span class="unit">ms at full line rate</span></div>
+        <p class="help" id="bMaxHelp"></p>
+      </div>
+
+      <div class="field w-sweep">
         <label for="sweepTrial">Each step lasts</label>
         <div class="row">
           <input type="number" id="sweepTrial" value="10" min="2" max="600">
@@ -266,7 +280,16 @@
 
       <details class="adv">
         <summary>More options</summary>
-        <div class="field searchonly">
+        <div class="field w-burst" hidden>
+          <label for="bRepeats">Repeat each burst</label>
+          <div class="row"><input type="number" id="bRepeats" value="3" min="1" max="50"><span class="unit">times</span></div>
+          <p class="help">A burst length only passes if not one packet is lost in any of the repeats. RFC 2544 suggests 50; 3 is enough for a first look.</p>
+        </div>
+        <div class="field w-burst" hidden>
+          <label for="bPrec">Accuracy</label>
+          <div class="row"><input type="number" id="bPrec" value="2" min="0.5" max="20" step="any"><span class="unit">%</span></div>
+        </div>
+        <div class="field searchonly w-sweep">
           <label for="sweepPrec">Accuracy</label>
           <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
           <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>
@@ -275,7 +298,7 @@
           <label for="sweepFlows">Number of flows</label>
           <input type="number" id="sweepFlows" value="100" min="1" max="60000">
         </div>
-        <div class="field check">
+        <div class="field check w-sweep">
           <label><input type="checkbox" id="sweepLatency" checked> Measure delay (latency)</label>
         </div>
       </details>
@@ -298,6 +321,7 @@
         <div class="tile"><small>Received</small><b id="swRecv">–</b><em>Gbit/s, total</em></div>
       </div>
       <div class="chart"><canvas id="sweepChart" aria-label="Maximum speed per packet size"></canvas></div>
+      <div id="burstSteps" class="limitsteps" hidden></div>
       <div class="legend" id="sweepLegend"></div>
       <div id="sweepResult" class="result" hidden></div>
     </div>

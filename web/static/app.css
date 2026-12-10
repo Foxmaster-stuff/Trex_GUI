@@ -296,3 +296,4 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 .regress.better > b { color: var(--ok); }
 .badge.worse { background: var(--bad-l); color: var(--bad); text-decoration: none; }
 .badge.better { background: var(--ok-l); color: var(--ok); }
+.warntxt { color: var(--warn); }

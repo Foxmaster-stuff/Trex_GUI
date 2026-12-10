@@ -27,7 +27,7 @@ TREX_DIR = os.environ.get("TREX_DIR", "/opt/trex/v3.08")
 TREX_CFG = os.environ.get("TREX_CFG", "/etc/trex_cfg.yaml")
 sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interactive"))
 
-from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont,  # noqa: E402
+from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXSingleBurst,  # noqa: E402
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
                           Ether, IP, UDP)
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
@@ -40,7 +40,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
@@ -610,6 +610,8 @@ class Engine:
             return self._plan_astf(params)
         if kind == "sweep":
             return self._plan_sweep(params)
+        if kind == "burst":
+            return self._plan_burst(params)
         if kind == "suite":
             return self._plan_suite(params)
         if kind == "soak":
@@ -860,7 +862,7 @@ class Engine:
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "sweep": self._run_sweep, "astf": self._run_astf,
+        return {"stl": self._run_stl, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -1707,3 +1709,162 @@ class Engine:
                                  "alerts work.", "ok", None, wait=True)
         if errs:
             raise ValueError("; ".join(errs))
+
+    # ------------------------------------------------------------------ burst / buffer test (RFC 2544 back-to-back)
+    BURST_GAP = 1.5                                   # seconds between bursts: the device empties its buffers
+
+    def _plan_burst(self, prm):
+        pairs = self._pairs_param(prm)
+        direction, dirs = self._directions(prm.get("direction", "ab"), pairs)
+        try:
+            sizes = sorted(set(int(x) for x in prm.get("sizes", [64])))
+        except Exception:
+            raise ValueError("Packet sizes must be whole numbers")
+        if not 1 <= len(sizes) <= 8:
+            raise ValueError("Pick between 1 and 8 packet sizes")
+        bad = [x for x in sizes if not MIN_FRAME <= x <= MAX_FRAME]
+        if bad:
+            raise ValueError("Packet sizes must be between %d and %d bytes (got %s)" % (MIN_FRAME, MAX_FRAME, bad[0]))
+        try:
+            repeats = int(prm.get("repeats", 3))
+            max_ms = float(prm.get("max_ms", 1000))
+            prec = float(prm.get("precision", 2))
+            flows = int(prm.get("flows", 1))
+        except Exception:
+            raise ValueError("The burst settings must be numbers")
+        if not 1 <= repeats <= 50:
+            raise ValueError("Repeats must be between 1 and 50")
+        if not 1 <= max_ms <= 10000:
+            raise ValueError("The longest burst must be between 1 and 10,000 ms")
+        if not 0.5 <= prec <= 20:
+            raise ValueError("Accuracy must be between 0.5 and 20 %")
+        if not 1 <= flows <= 60000:
+            raise ValueError("Number of flows must be between 1 and 60000")
+        # doubling from 0.1 ms up to max_ms, then halving the gap down to the accuracy, each step `repeats` times
+        steps = math.ceil(math.log2(max(2, max_ms / 0.1))) + math.ceil(math.log2(100.0 / prec)) + 1
+        per_step = repeats * (self.BURST_GAP + 0.6) + max_ms / 1000.0 / 2
+        estimate = int(len(sizes) * (steps * per_step + 4 + max_ms / 1000.0 * 4))
+        return {"dirs": dirs, "pairs": pairs, "sizes": sizes, "repeats": repeats, "max_ms": max_ms, "precision": prec,
+                "flows": flows, "duration": estimate,
+                "summary": {"direction": direction, "pairs": pairs, "sizes": sizes, "repeats": repeats, "max_ms": max_ms,
+                            "precision": prec, "flows": flows, "estimate": estimate}}
+
+    def _burst_once(self, plan, size, n_by_tx, pps_by_tx):
+        """Send one burst of n packets at line rate from every sending port. -> ({tx: (sent, received)}, seconds)"""
+        c = self.client
+        with self.lock:
+            c.reset(ports=self._all_ports())
+            self._apply_ports()
+            for tx, rx in plan["dirs"]:
+                src, dst = self.port_cfg[tx]["ip"], self.port_cfg[rx]["ip"]
+                base = Ether() / IP(src=src, dst=dst) / UDP(sport=1025, dport=5001, chksum=0)
+                pkt = base / ("x" * max(0, size - 4 - len(base)))
+                vm = None
+                if plan["flows"] > 1:
+                    vm = STLScVmRaw([STLVmFlowVar(name="sp", min_value=1025, max_value=1024 + plan["flows"], size=2, op="inc"),
+                                     STLVmWrFlowVar(fv_name="sp", pkt_offset="UDP.sport")])
+                c.add_streams([STLStream(packet=STLPktBuilder(pkt=pkt, vm=vm),
+                                         mode=STLTXSingleBurst(total_pkts=int(n_by_tx[tx]), pps=pps_by_tx[tx]),
+                                         name="burst%d" % tx)], ports=[tx])
+            c.clear_stats()
+            txs = [tx for tx, _ in plan["dirs"]]
+            c.start(ports=txs, force=True)
+        t0 = time.time()
+        longest = max(n_by_tx[tx] / pps_by_tx[tx] for tx in txs)
+        while True:
+            time.sleep(min(0.05, max(0.005, longest / 4)))
+            with self.lock:
+                if not c.is_traffic_active(ports=txs):
+                    break
+            if time.time() - t0 > longest * 3 + 30:
+                with self.lock:
+                    c.stop(ports=txs)
+                raise RuntimeError("A burst did not finish in time")
+        took = time.time() - t0
+        time.sleep(0.5)                                  # packets still in the device
+        with self.lock:
+            st = c.get_stats()
+        return {tx: (st[tx]["opackets"], st[rx]["ipackets"]) for tx, rx in plan["dirs"]}, took
+
+    def _run_burst(self, plan, t):
+        t["phase"] = "running"
+        rows = []
+        t["burst"] = {"rows": rows, "current": None}
+        t0 = time.time()
+        step_no = [0]
+
+        def trial(row, size, n, pps, repeats):
+            """n packets per sending port, `repeats` times; passes only if none is lost in any of them."""
+            for r in range(repeats):
+                if self._stop_req.is_set():
+                    raise _Stopped()
+                step_no[0] += 1
+                t["burst"]["current"] = {"size": size, "frames": n, "ms": round(n / min(pps.values()) * 1000, 3),
+                                         "repeat": r + 1, "repeats": repeats, "step": step_no[0]}
+                self._set("running", "%d B: burst of %s packets (%d of %d)" % (size, format(n, ","), r + 1, repeats))
+                time.sleep(self.BURST_GAP)
+                res, _ = self._burst_once(plan, size, {tx: n for tx in pps}, pps)
+                t["elapsed"] = round(time.time() - t0)
+                sent = sum(a for a, _ in res.values())
+                lost = sum(max(0, a - b) for a, b in res.values())
+                ok = lost == 0 and sent >= n * len(pps)
+                row["trials"].append({"frames": n, "sent": sent, "lost": lost, "passed": ok})
+                if not ok:
+                    return False
+            return True
+
+        try:
+            for size in plan["sizes"]:
+                pps = {tx: self._line_gbps(tx) * 1e9 / (8.0 * (size + 20)) for tx, _ in plan["dirs"]}
+                line_pps = min(pps.values())
+                cap = max(10, int(line_pps * plan["max_ms"] / 1000.0))
+                row = {"size": size, "line_pps": line_pps, "cap": cap, "status": "running", "trials": []}
+                rows.append(row)
+                good, bad = 0, None
+                n = min(cap, max(100, int(line_pps * 1e-4)))           # start at 0.1 ms of line rate
+                while True:                                            # 1. double until a burst fails
+                    if trial(row, size, n, pps, plan["repeats"]):
+                        good = n
+                        if n >= cap:
+                            break
+                        n = min(cap, n * 2)
+                    else:
+                        bad = n
+                        break
+                if bad is not None:                                    # 2. narrow in between good and bad
+                    lo, hi = good, bad
+                    while hi - lo > 1 and (hi - lo) / float(hi) * 100 > plan["precision"]:
+                        mid = (lo + hi) // 2
+                        if trial(row, size, mid, pps, plan["repeats"]):
+                            lo = mid
+                        else:
+                            hi = mid
+                    good, bad = lo, hi
+                row.update(max_frames=good, first_fail=bad, cap_reached=bad is None,
+                           max_ms=round(good / line_pps * 1000, 4) if good else 0)
+                # 3. how fast does the device empty its buffer? One long burst, many times the longest good one.
+                if bad is not None and good > 0:
+                    if self._stop_req.is_set():
+                        raise _Stopped()
+                    f = int(min(max(good * 8, line_pps * 0.3), line_pps * 3))
+                    t["burst"]["current"] = {"size": size, "frames": f, "ms": round(f / line_pps * 1000, 1),
+                                             "repeat": 1, "repeats": 1, "step": step_no[0] + 1, "drain": True}
+                    self._set("running", "%d B: measuring how fast the device forwards" % size)
+                    time.sleep(self.BURST_GAP)
+                    res, took = self._burst_once(plan, size, {tx: f for tx in pps}, pps)
+                    recv = sum(b for _, b in res.values()) / float(len(res))
+                    sent = sum(a for a, _ in res.values()) / float(len(res))
+                    drain = max(0.0, min(1.0, (recv - good) / float(max(1, sent - good))))
+                    tx_pct = min(100.0, 100.0 * (f / max(took - 0.02, 1e-6)) / line_pps) if took > 0.25 else None
+                    buf = good * (1.0 - drain) * size
+                    row.update(drain_pct=round(100 * drain, 2), buffer_bytes=int(buf), tx_pct=tx_pct,
+                               forward_gbps=round(drain * line_pps * 8 * (size + 20) / 1e9, 3))
+                row["nothing_sent"] = all(x["sent"] == 0 for x in row["trials"])
+                row["status"] = "pass" if row["cap_reached"] else ("measured" if good else "loss")
+        except _Stopped:
+            t["stopped_by_user"] = True
+            if rows and rows[-1]["status"] == "running":
+                rows[-1]["status"] = "stopped"
+        t["burst"]["current"] = None
+        t["result"] = {"rows": rows}
+        t["phase"] = "done"

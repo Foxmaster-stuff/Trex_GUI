@@ -19,6 +19,9 @@ These need checking once cables or a device under test are connected.
 - [ ] **Delay percentiles:** check the TRex histogram with real traffic. Confirm that the 99 % and 99.9 % values look right next to the average and the highest delay, and that the spread chart is readable.
 - [ ] **Worse than last time:** run the same test twice on a named device (for example at two speeds, or with a changed device setting) and check the result, the list, the dashboard and the alert.
 
+- [ ] **Burst / buffer test:** run it against a firewall or router that is slower than line rate. Check that the longest burst repeats within a few %, and that TRex really sends at full line rate at 64 B (the result warns if not).
+- [ ] **Burst test against a switch:** it should pass every burst at one port to one port. Measuring a switch's real buffer needs a two-into-one setup with a second port pair; build that if it is wanted.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [ ] **Slack and Teams:** check that the messages look right.

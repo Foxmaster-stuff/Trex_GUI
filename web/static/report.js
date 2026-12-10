@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test'};
+const KIND = {stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -103,6 +103,10 @@ function settings(kind, p) {
     if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
     rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
     rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+  } else if (kind === 'burst') {
+    rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)],
+      ['Bursts', `at full line rate, up to ${p.max_ms} ms long`], ['Each burst length', `sent ${p.repeats} time${p.repeats > 1 ? 's' : ''}; passes only without any loss`],
+      ['Accuracy', `within ${p.precision} %`], ['Flows', int(p.flows)]);
   } else if (kind === 'soak') {
     const L = p.limits || {};
     rows.push(['Planned duration', hm(p.duration)]);
@@ -259,11 +263,27 @@ function soakSection(p, r, sk, started) {
   return o;
 }
 
+function burstSection(p, r) {
+  const rows = (r.rows || []).filter((x) => 'max_frames' in x);
+  const msf = (x) => x >= 1 ? `${num(x, 2)} ms` : `${num(x * 1000, 0)} µs`;
+  const kbf = (b) => b >= 1048576 ? `${num(b / 1048576, 2)} MB` : `${num(b / 1024, 1)} KB`;
+  let o = `<table><thead><tr><th>Packet size</th><th class="n">Longest burst without loss</th><th class="n">Length at line rate</th><th class="n">Forwards at (overloaded)</th><th class="n">Estimated buffer</th></tr></thead><tbody>
+    ${rows.map((x) => `<tr><td>${x.size} B</td><td class="n">${x.cap_reached ? '≥ ' : ''}${int(x.max_frames)} packets</td><td class="n">${x.cap_reached ? '≥ ' : ''}${msf(x.max_ms)}</td>
+      <td class="n">${x.drain_pct != null ? `${num(x.drain_pct, 1)} % (${num(x.forward_gbps, 2)} Gbit/s)` : x.cap_reached ? 'full line rate' : '–'}</td>
+      <td class="n">${x.buffer_bytes != null ? 'about ' + kbf(x.buffer_bytes) : x.cap_reached ? 'not needed / larger' : '–'}</td></tr>`).join('')}</tbody></table>`;
+  if (rows.some((x) => x.tx_pct != null && x.tx_pct < 95)) o += '<p class="note">For some sizes TRex could not send at full line rate, so those bursts were gentler than intended and the real limit may be lower.</p>';
+  o += `<p class="note">Each burst is sent at full line rate and passes only if not one packet is lost in any repeat. "Forwards at" comes from one long burst far beyond the limit. Estimated buffer = longest burst × the share the device could not forward at once × packet size. A device that forwards at full line rate (most switches, one port to one port) needs no buffer and passes every burst.</p>`;
+  const tr = (r.rows || []).flatMap((x) => x.trials.map((y) => ({size: x.size, ...y, msv: y.frames / x.line_pps * 1000})));
+  if (tr.length) o += `<details><summary>All ${tr.length} bursts</summary><table><thead><tr><th>Size</th><th class="n">Packets</th><th class="n">Length</th><th class="n">Lost</th><th>Result</th></tr></thead><tbody>
+    ${tr.map((y) => `<tr><td>${y.size} B</td><td class="n">${int(y.frames)}</td><td class="n">${msf(y.msv)}</td><td class="n">${int(y.lost)}</td><td>${y.passed ? 'no loss' : 'loss'}</td></tr>`).join('')}</tbody></table></details>`;
+  return o;
+}
+
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
   return kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
-    : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '';
+    : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '';
 }
 
 function portsSection(rec) {

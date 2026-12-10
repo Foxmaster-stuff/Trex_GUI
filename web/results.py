@@ -147,6 +147,9 @@ def title_of(kind, p, suite_name=None):
                                                                format(int(p.get("cps", 0)), ","))
     if kind == "suite":
         return "Test suite: %s" % (suite_name or p.get("suite_name") or p.get("suite"))
+    if kind == "burst":
+        sz = p.get("sizes") or []
+        return "Burst / buffer test: %s, %s" % (", ".join("%s B" % x for x in sz), _dir_text(p))
     if kind == "cpsmax":
         return "Connection limit: most new connections per second (%s to %s)" % (
             format(int(p.get("start_cps", 0)), ","), format(int(p.get("max_cps", 0)), ","))
@@ -320,6 +323,30 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h += ", %d failed" % bad
         if ran < len(steps):
             h += ", %d not run" % (len(steps) - ran)
+    elif kind == "burst":
+        rows = [x for x in r.get("rows", []) if "max_frames" in x]
+        for x in rows:
+            m.append(["Longest burst without loss, %d B" % x["size"], x["max_frames"], "packets", "higher"])
+            if x.get("buffer_bytes") is not None:
+                m.append(["Estimated buffer, %d B packets" % x["size"], round(x["buffer_bytes"] / 1024.0, 1), "KB", "higher"])
+        parts = []
+        for x in rows:
+            if x["cap_reached"]:
+                parts.append("%d B: no loss up to %s ms" % (x["size"], _short(x["max_ms"])))
+            elif x["max_frames"]:
+                parts.append("%d B: %s packets (%s ms)" % (x["size"], format(x["max_frames"], ","), _short(x["max_ms"])))
+            else:
+                parts.append("%d B: even short bursts lost packets" % x["size"])
+        if not rows:
+            st, h = "stopped" if stopped else "error", "No packet size finished"
+        elif any(x.get("nothing_sent") for x in rows):
+            st, h = "fail", "Nothing was sent (are the links up?)"
+        elif any(not x["max_frames"] for x in rows):
+            st, h = "fail", "; ".join(parts)
+        elif all(x["cap_reached"] for x in rows):
+            st, h = "pass", "Kept up with every burst at line rate (%s)" % "; ".join(parts)
+        else:
+            st, h = "info", "Longest burst without loss: " + "; ".join(parts)
     elif kind == "soak":
         sm = r.get("soak") or {}
         mins = sm.get("minutes", 0)
