@@ -1,0 +1,21 @@
+# TODO
+
+Everything below v1.4.0 has only been run with the cables unplugged (links faked as up).
+These need checking once cables or a device under test are connected.
+
+## On hold: needs physical access
+- [ ] **Self-test:** cable port 0 directly to port 1 and record a baseline, so later results can show what TRex itself can do.
+
+## Verify with real traffic
+- [ ] **Traffic blast, packet size sweep, realistic traffic:** check the numbers against a known device.
+- [ ] **Test suites:** run Quick health check, Switch and Firewall end to end, including the engine switching between modes.
+- [ ] **Realistic traffic:** find out whether the connections-per-second setting is per pair or the total across pairs.
+- [ ] **Most new connections per second (cpsmax):** check that the search finds a believable limit, and that "TRex limit" is shown when TRex runs out of CPU.
+- [ ] **Most open connections (concmax):** find where TRex itself runs out of memory (4 GB hugepages on this VM). This is probably around 1 million open connections, but it is unconfirmed.
+- [ ] **Long test, packets:** check that packets still on their way are never counted as loss at full speed. If they are, tune the noise floor in `web/soak.py`.
+- [ ] **Long test, packets:** pull a cable during a run and check that the link drop and recovery events and alerts appear.
+- [ ] **Long test, connections:** run overnight against a firewall.
+
+## Alerts
+- [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
+- [ ] **Slack and Teams:** check that the messages look right.
