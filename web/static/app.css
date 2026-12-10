@@ -61,6 +61,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .pairchips .led { width: 9px; height: 9px; border-radius: 50%; background: #c2c8d2; }
 .pairchips .led.up { background: #2fb45a; }
 .pairchips small { color: var(--muted); }
+/* hardware panel */
+.hw { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.hw summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.hw table { width: 100%; font-size: 13px; }
+.hw td code, .hw p code { background: #f1f3f7; padding: 1px 5px; border-radius: 4px; }
+.hw .up { color: var(--ok); font-weight: 600; } .hw .down { color: var(--muted); }
 /* topology */
 .topo { display: grid; grid-template-columns: 1fr 70px auto 70px 1fr; align-items: center; margin-top: 6px; }
 .port { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #fafbfd; min-height: 112px; }

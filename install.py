@@ -291,13 +291,90 @@ def find_trex(args):
     return os.path.dirname(found[-1])
 
 
+def current_ports(nics):
+    """The ports the existing /etc/trex_cfg.yaml uses, if they are all still on this machine."""
+    m = re.search(r"interfaces\s*:\s*\[([^\]]*)\]", read(TREX_CFG))
+    if not m:
+        return None
+    want = [x.strip().strip("'\"") for x in m.group(1).split(",") if x.strip()]
+    by = {}
+    for n in nics:
+        by[n["pci"]] = by[n["short"]] = n
+    got = [by.get(w) for w in want]
+    if len(got) < 2 or len(got) % 2 or not all(got):
+        return None
+    return got
+
+
+def suggest_ports(nics):
+    """
+    Suggest TRex ports, in pair order. Returns (ports, reason) or (None, why not).
+    1. Keep what /etc/trex_cfg.yaml uses now, when all those ports still exist.
+    2. Otherwise use every free port of the fastest kind and pair the two ports of each card
+       (same PCI slot, or MAC addresses that differ only in the last byte, which is how
+       passed-through ports of one card show up in a VM).
+    Ports Linux uses (IP address, default route, bridge) are never suggested.
+    """
+    cur = current_ports(nics)
+    if cur and not any(n["in_use"] for n in cur):
+        return cur, "the same ports as the current TRex setup"
+    free = [n for n in nics if not n["in_use"] and n["driver"] not in ("virtio-pci", "virtio_net")]
+    known = [n["gbps"] for n in free if n["gbps"]]
+    if known:
+        top = max(known)
+        free = [n for n in free if not n["gbps"] or n["gbps"] == top]
+    if len(free) < 2:
+        return None, "fewer than two free fast ports were found"
+
+    slot = lambda n: n["pci"].rsplit(".", 1)[0]                 # domain:bus:device
+    per_slot = {}
+    for n in free:
+        per_slot[slot(n)] = per_slot.get(slot(n), 0) + 1
+
+    def card(n):
+        if per_slot[slot(n)] >= 2 or not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", n["mac"].lower()):
+            return ("slot", slot(n))
+        return ("mac", int(n["mac"].replace(":", ""), 16) >> 1)  # dual-port cards use MAC n and n+1
+
+    groups = {}
+    for n in free:
+        groups.setdefault(card(n), []).append(n)
+    pairs, single = [], []
+    for key in sorted(groups, key=lambda k: min(x["pci"] for x in groups[k])):
+        g = sorted(groups[key], key=lambda x: x["pci"])
+        while len(g) >= 2:
+            pairs.append((g.pop(0), g.pop(0)))
+        single += g
+    single.sort(key=lambda x: (x["model"], x["pci"]))
+    mixed = False
+    while len(single) >= 2:                                     # left-over ports of different cards
+        pairs.append((single.pop(0), single.pop(0)))
+        mixed = True
+    ports = [p for ab in pairs for p in ab]
+    reason = "all free %sports, the two ports of each card as one pair" % (
+        "%gG " % max(known) if known else "")
+    if mixed:
+        reason += " (some pairs use ports of two different cards)"
+    if single:
+        reason += "; %s is left over (no partner)" % single[0]["short"]
+    return ports, reason
+
+
+def print_plan(ports):
+    for i, p in enumerate(ports):
+        if i % 2 == 0:
+            print("    %sPair %d%s" % (B, i // 2 + 1, N))
+        print("      TRex port %d = %-13s %-14s %-6s %s" % (i, p["short"], p["name"] or "(DPDK)",
+                                                         ("%gG" % p["gbps"]) if p["gbps"] else "?", p["model"][:40]))
+
+
 def choose_ports(args, nics):
     by_pci = {}
     for n in nics:
         by_pci[n["pci"]] = by_pci[n["short"]] = n
         if n["name"]:
             by_pci[n["name"]] = n
-    if args.ports:
+    if args.ports and args.ports.strip().lower() != "auto":
         picked = []
         for p in args.ports.split(","):
             p = p.strip()
@@ -305,9 +382,24 @@ def choose_ports(args, nics):
                 die("'%s' is not an Ethernet port on this machine. Run with --list to see them." % p)
             picked.append(by_pci[p])
     else:
-        if args.yes or not sys.stdin.isatty():
-            die("Tell the installer which ports to use: --ports PCI0,PCI1 (see --list).")
-        print_nics(nics)
+        sugg, why = suggest_ports(nics)
+        auto = bool(args.ports) or args.yes or not sys.stdin.isatty()
+        if auto:
+            if not sugg:
+                die("Could not pick ports by myself: %s. Use --ports A,B[,C,D...] (see --list)." % why)
+            info("Ports picked automatically: " + why)
+            print_plan(sugg)
+            picked = sugg
+        else:
+            print_nics(nics)
+            picked = None
+            if sugg:
+                print("\n    %sSuggested%s (%s):" % (B, N, why))
+                print_plan(sugg)
+                a = input("\n    Use these ports? [Y/n] ").strip().lower()
+                if a in ("", "y", "yes"):
+                    picked = sugg
+    if picked is None:
         print("\n    TRex uses ports in pairs: port 0 + 1, port 2 + 3, ... Both ports of a pair are cabled to the")
         print("    device you want to test. The ports are taken away from Linux while TRex runs, so never pick")
         print("    the one you log in through.")
@@ -420,7 +512,8 @@ def main():
     ap = argparse.ArgumentParser(description="Install the TRex Traffic Tester web interface.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--list", action="store_true", help="only list the network ports and exit")
-    ap.add_argument("--ports", help="ports for TRex in pairs, as PCI addresses or interface names: A,B[,C,D...]")
+    ap.add_argument("--ports", help="ports for TRex in pairs, as PCI addresses or interface names: A,B[,C,D...], "
+                                     "or 'auto' to take the suggested ports (also the default with --yes)")
     ap.add_argument("--trex-dir", help="where TRex is unpacked (default: newest /opt/trex/v*)")
     ap.add_argument("--download-trex", metavar="VERSION", help="download TRex VERSION (e.g. v3.08) into /opt/trex")
     ap.add_argument("--cores", type=int, help="traffic CPU threads per port pair (default: automatic, up to 16)")
@@ -448,6 +541,12 @@ def main():
         die("No Ethernet ports found.")
     if args.list:
         print_nics(nics)
+        sugg, why = suggest_ports(nics)
+        if sugg:
+            print("\n    %sSuggested for TRex%s (%s):" % (B, N, why))
+            print_plan(sugg)
+        else:
+            print("\n    No suggestion: %s." % why)
         return
 
     print("%sTRex Traffic Tester installer%s  (%s)" % (B, N, socket.gethostname()))

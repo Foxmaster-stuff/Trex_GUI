@@ -27,7 +27,7 @@ sudo ./install.sh                  # asks how many pairs, which ports, and a pas
 The installer:
 
 1. Finds TRex: the newest `/opt/trex/v*`, `--trex-dir PATH`, or `--download-trex v3.08`.
-2. Lists the Ethernet ports. You choose how many pairs, then the ports in order (port 0, port 1, port 2, ...). Ports with an IP address, the default route or a bridge are refused, unless you add `--force`.
+2. Lists the Ethernet ports and **suggests** which ones to use. If TRex is already set up, it suggests the same ports again. Otherwise it suggests every free port of the fastest kind, with the two ports of each card as one pair. Press Enter to accept, or answer `n` to pick the ports and pairs yourself. Ports with an IP address, the default route or a bridge are refused, unless you add `--force`.
 3. Writes `/etc/trex_cfg.yaml` for those ports (the old file is backed up next to it). It sets:
    - the line speed
    - `port_mtu: 9600`, so frames up to 9216 B work
@@ -41,6 +41,7 @@ The installer:
 Non-interactive example:
 
 ```sh
+sudo ./install.sh --yes                                                             # take the suggested ports
 sudo ./install.sh --ports 0000:3b:00.0,0000:3b:00.1 --yes                            # one pair
 sudo ./install.sh --ports 41:00.0,41:00.1,c1:00.0,c1:00.1 --yes                     # two pairs
 ```
@@ -49,6 +50,7 @@ Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 1
 
 ### Moving to another server, or other ports
 
+- **Which port is which:** on the web page, open *Hardware: which network port is which* under the test setup. It lists every TRex port with its PCI address, Linux name, card, MAC address, firmware and live link state, so you can plug a cable in and see which port lights up. The ports are changed only through the installer, never from the web page: a wrong pick could cut the server off the network.
 - **Other ports on the same server:** run `sudo ./install.sh` again. Saved port settings (L2/L3, IPs) and the password are kept.
 - **New server:** copy the package there and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
 - **Update the web interface:** unpack the new package and run `sudo ./install.sh --keep-trex-cfg`.

@@ -32,6 +32,13 @@
       <button id="btnEditPorts" class="secondary">Change port settings</button>
     </div>
     <div id="links" class="links"></div>
+    <details id="hwPanel" class="hw">
+      <summary>Hardware: which network port is which</summary>
+      <p class="help">These are the network ports this server uses for TRex. To find which cable goes where, plug a cable in
+        and watch the <b>Link</b> column change (it updates every second).</p>
+      <div id="hwTable"></div>
+      <p class="help" id="hwFoot"></p>
+    </details>
 
     <form id="portForm" class="portform" hidden>
       <div id="pfPairs"></div>

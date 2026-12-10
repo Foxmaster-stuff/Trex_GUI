@@ -160,6 +160,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 since = 0
             return self._send(200, self.engine.status(since))
+        if p == "/api/hardware":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.engine.hardware_info())
         self._send(404, {"error": "not found"})
 
     def do_POST(self):

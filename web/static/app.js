@@ -85,6 +85,32 @@ function syncDirLabels() {
   }
 }
 
+// ------------------------------------------------------------------ hardware panel (read-only)
+let HW = null;
+async function loadHardware() {
+  try { const r = await fetch('/api/hardware'); if (r.ok) HW = await r.json(); } catch (x) { /* shown as unknown */ }
+  renderHardware();
+}
+function renderHardware() {
+  if (!HW || !S) return;
+  const hp = HW.ports || [];
+  const rows = S.ports.map((sp, p) => {
+    const h = hp[p] || {}, i = sp.info || {};
+    const link = i.link ? `<span class="up">● up, ${i.speed} Gbit/s</span>` : '<span class="down">○ no link</span>';
+    return `<tr><th>TRex port ${p}</th><td>Link ${Math.floor(p / 2) + 1}</td>
+      <td><code>${esc(h.pci || i.pci || '?')}</code></td><td>${h.linux_name ? `<code>${esc(h.linux_name)}</code>` : esc(h.driver ? `(${h.driver})` : '–')}</td>
+      <td>${esc(h.model || i.hw || '')}</td><td>${esc(h.mac || i.src_mac || '')}</td><td>${h.numa == null ? '–' : h.numa}</td>
+      <td>${esc(h.firmware || '–')}</td><td>${link}</td></tr>`;
+  }).join('');
+  const html = `<table><thead><tr><th></th><th></th><th>PCI address</th><th>Linux name</th><th>Card</th><th>MAC address</th>
+    <th>CPU socket</th><th>Firmware</th><th>Link</th></tr></thead><tbody>${rows}</tbody></table>`;
+  if ($('#hwTable').innerHTML !== html) $('#hwTable').innerHTML = html;
+  const g = HW.generated;
+  $('#hwFoot').innerHTML = `${g ? `Set up by the installer on ${esc(g.date)}. ` : ''}To use other ports or add more pairs, run
+    <code>sudo ./install.sh</code> on the server again; it suggests the free ports and keeps your settings and password.
+    This is not done from the web page because picking the wrong port could cut the server off the network.`;
+}
+
 // ------------------------------------------------------------------ segmented controls
 function segValue(name) { const b = $(`[data-name="${name}"] .on`); return b ? b.dataset.v : null; }
 $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
@@ -367,6 +393,7 @@ function render() {
   if (S.ports[0] && S.ports[0].cfg) renderLinks();
   renderPairChips();
   renderAstfHelp();
+  if (!HW) { HW = {}; loadHardware(); } else renderHardware();
   $('#btnEditPorts').disabled = st !== 'ready';
 
   // mode note
