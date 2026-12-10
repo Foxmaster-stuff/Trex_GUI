@@ -36,6 +36,7 @@ from results import ResultStore, summarize, title_of, downsample, percentiles, c
 from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
+from checks import ChecksMixin  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -43,7 +44,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 CONN_REQ = b"GET /trex-test HTTP/1.1\r\nHost: trex\r\n\r\n"
@@ -283,7 +284,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine:
+class Engine(ChecksMixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -305,6 +306,7 @@ class Engine:
         self.targets = TargetStore(data_dir)
         self.alerter = Alerter(data_dir, self.hostname)
         self._soak = None
+        self.job = None                      # last setup check / packet capture (not a saved test)
         self.samples = []
         self.sample_base = 0                 # index of samples[0] (for incremental polling)
         self._stop_req = threading.Event()
@@ -592,6 +594,7 @@ class Engine:
                            speed=self.port_info[p].get("speed")) for p in range(self.nports)],
             "pairs": self.npairs,
             "test": self.test,
+            "job": self.job,
             "samples": self.samples[start:],
             "next": self.sample_base + len(self.samples),
             "profiles": {k: v["name"] for k, v in ASTF_PROFILES.items()},
@@ -662,6 +665,8 @@ class Engine:
             return self._plan_burst(params)
         if kind == "qos":
             return self._plan_qos(params)
+        if kind == "failover":
+            return self._plan_failover(params)
         if kind == "suite":
             return self._plan_suite(params)
         if kind == "soak":
@@ -916,6 +921,131 @@ class Engine:
         return {"dirs": dirs, "pairs": pairs, "streams": streams, "classes": classes, "class_pps": class_pps,
                 "duration": duration, "flows": flows, "latency": True, "pkt": opts, "mix": [(64, 1)], "summary": summary}
 
+    # ------------------------------------------------------------------ failover / convergence
+    def _plan_failover(self, prm):
+        """Steady traffic at a known packet rate; every lost packet is 1/pps seconds without traffic."""
+        pairs = self._pairs_param(prm)
+        direction, dirs = self._directions(prm.get("direction", "both"), pairs)
+        opts = self._pkt_opts(prm, dirs)
+        try:
+            size = int(prm.get("frame_size", 512))
+            pps = float(prm.get("pps", 100000))
+            duration = int(prm.get("duration", 120))
+            warmup = int(prm.get("warmup", 10))
+            flows = int(prm.get("flows", 100))
+            mx = prm.get("max_outage_ms")
+            mx = float(mx) if mx not in (None, "", 0, "0") else None
+        except Exception:
+            raise ValueError("The failover settings must be numbers")
+        if not MIN_FRAME <= size <= MAX_FRAME:
+            raise ValueError("Packet size must be between %d and %d bytes" % (MIN_FRAME, MAX_FRAME))
+        self._check_sizes([size], dirs, opts)
+        top = min(self._line_gbps(tx) for tx, _ in dirs) * 1e9 / 8 / (size + 20)
+        if not 1000 <= pps <= top:
+            raise ValueError("Packets per second must be between 1,000 and %s (the line at %d B)" % (format(int(top), ","), size))
+        if not 5 <= warmup <= 300:
+            raise ValueError("The quiet time before the failover must be 5 to 300 seconds")
+        if not warmup + 15 <= duration <= 3600:
+            raise ValueError("Duration must be at least %d seconds (quiet time + 15 s) and at most 1 hour" % (warmup + 15))
+        if not 1 <= flows <= 60000:
+            raise ValueError("Number of flows must be between 1 and 60000")
+        summary = dict({"direction": direction, "pairs": pairs, "frame_size": size, "pps": pps, "duration": duration,
+                        "warmup": warmup, "flows": flows, "max_outage_ms": mx,
+                        "gbps": round(pps * (size + 20) * 8 / 1e9, 3)}, **self._pkt_summary(opts, dirs))
+        return {"dirs": dirs, "pairs": pairs, "size": size, "pps": pps, "duration": duration, "warmup": warmup,
+                "flows": flows, "pkt": opts, "summary": summary}
+
+    def _run_failover(self, plan, t):
+        c = self.client
+        dirs, pps, opts = plan["dirs"], plan["pps"], plan["pkt"]
+        t["phase"] = "running"
+        fo = t["failover"] = {"stage": "warmup", "warmup": plan["warmup"], "outage_ms": {}, "warm_lost": {}, "windows": []}
+        with self.lock:
+            c.reset(ports=self._all_ports())
+            self._apply_ports()
+            for tx, rx in dirs:
+                lpkt = self._pkt(tx, rx, 0, opts, 1024, 5002, payload="y" * 82)
+                c.add_streams([STLStream(packet=self._data_pkt(tx, rx, plan["size"], opts, plan["flows"]),
+                                         mode=STLTXCont(pps=pps - 1000), name="fo%d" % tx),
+                               STLStream(packet=STLPktBuilder(pkt=lpkt), mode=STLTXCont(pps=1000), name="lat%d" % tx,
+                                         flow_stats=STLFlowLatencyStats(pg_id=LAT_PG_BASE + tx))], ports=[tx])
+            c.clear_stats()
+            txs = [tx for tx, _ in dirs]
+            c.start(ports=txs, mult="1", duration=plan["duration"], force=True)
+        self._set("running", "Sending traffic: trigger the failover after %d seconds" % plan["warmup"])
+        t0 = time.time()
+        open_w = {}
+        pg_ids = [LAT_PG_BASE + tx for tx in txs]
+
+        def extra(st, prev):
+            el = time.time() - t0
+            out = {}
+            if fo["stage"] == "warmup" and el >= plan["warmup"]:
+                fo["stage"] = "trigger"
+                self._set("running", "Now trigger the failover")
+            for tx, rx in dirs:
+                lost = max(0, st[tx]["opackets"] - st[rx]["ipackets"])
+                out["fl%d" % tx] = lost
+                fo["outage_ms"][str(tx)] = round(lost / pps * 1000.0, 3)
+                if fo["stage"] == "warmup":
+                    fo["warm_lost"][str(tx)] = lost
+                if prev is not None:
+                    dtx = st[tx]["opackets"] - prev[tx]["opackets"]
+                    drx = st[rx]["ipackets"] - prev[rx]["ipackets"]
+                    gap = dtx - drx
+                    bad = dtx > 0 and gap > max(20, 0.002 * dtx)
+                    w = open_w.get(tx)
+                    if bad and w is None:
+                        w = open_w[tx] = {"from": tx, "to": rx, "start": round(el - 1, 1), "end": None, "lost": 0}
+                        fo["windows"].append(w)
+                    if w is not None:
+                        w["lost"] += max(0, gap)
+                        w["ms"] = round(w["lost"] / pps * 1000.0, 3)
+                        if not bad:
+                            w["end"] = round(el, 1)
+                            open_w.pop(tx)
+            with self.lock:
+                lat = c.get_pgid_stats(pg_ids).get("latency", {})
+            for pg in pg_ids:
+                l = lat.get(pg, {}).get("latency", {})
+                if l:
+                    out["lat%d" % (pg - LAT_PG_BASE)] = l.get("average", 0)
+            return out
+
+        def active():
+            return c.is_traffic_active(ports=txs)
+        self._sample_loop(t, active, plan["duration"], extra)
+        t["phase"] = "finishing"
+        with self.lock:
+            if c.is_traffic_active(ports=txs):
+                c.stop(ports=txs)
+        time.sleep(1.5)
+        with self.lock:
+            st = c.get_stats()
+            lat = c.get_pgid_stats(pg_ids)
+        res = {"pps": pps, "directions": [], "windows": fo["windows"]}
+        tail = {}
+        for w in fo["windows"]:
+            if w["end"] is None:
+                tail[w["from"]] = True
+        for tx, rx in dirs:
+            sent, got = st[tx]["opackets"], st[rx]["ipackets"]
+            lost = max(0, sent - got)
+            d = {"from": tx, "to": rx, "sent": sent, "received": got, "lost": lost, "extra": max(0, got - sent),
+                 "loss_pct": 100.0 * lost / sent if sent else 0.0, "outage_ms": round(lost / pps * 1000.0, 3),
+                 "warm_lost": fo["warm_lost"].get(str(tx), 0), "recovered": not tail.get(tx),
+                 "avg_tx_bps": 0, "avg_rx_bps": 0}
+            el = max(1.0, t.get("elapsed") or plan["duration"])
+            d["avg_tx_bps"] = sent * (plan["size"] + 20) * 8 / el
+            d["avg_rx_bps"] = got * (plan["size"] + 20) * 8 / el
+            d["windows"] = [w for w in fo["windows"] if w["from"] == tx]
+            lt = self._lat_of(lat, LAT_PG_BASE + tx)
+            if lt:
+                d["latency"] = lt
+            res["directions"].append(d)
+        t["result"] = res
+        t["phase"] = "done"
+
     def _stream_rates(self, dirs, mix, unit, value):
         """packets/s each sending port must send for the requested speed. Returns ({tx: (rx, pps)}, avg size)."""
         wsum = float(sum(w for _, w in mix))
@@ -1109,7 +1239,7 @@ class Engine:
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):

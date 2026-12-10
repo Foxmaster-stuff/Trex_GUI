@@ -329,7 +329,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 #dlgBackup .row { display: flex; gap: 10px; margin-top: 8px; }
 
 /* read-only sign-in */
-body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #btnAlerts, body.ro .schedbtn,
+body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
 body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }
@@ -342,3 +342,24 @@ body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { 
 #dlgAccess #acCert { margin-top: 10px; }
 #dlgAuto #tokScope { width: auto; }
 .badge.skipped { background: #eef0f4; color: #5b6475; }
+
+/* setup check */
+.headbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+#dlgCheck { width: min(860px, 96vw); }
+#dlgCheck h3 { margin: 20px 0 6px; font-size: 16px; }
+#dlgCheck .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+#dlgCheck .row.cap input { width: 80px; display: inline-block; margin: 0; }
+#dlgCheck label.check { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+#dlgCheck label.check input { width: auto; display: inline; margin: 0; }
+#capPorts button { border: 1px solid var(--line, #d5dbe7); background: #fff; border-radius: 16px; padding: 4px 12px; cursor: pointer; }
+#capPorts button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.cklist { list-style: none; padding: 0; margin: 10px 0; }
+.cklist li { display: flex; gap: 10px; padding: 7px 0; border-bottom: 1px solid #eef1f6; }
+.cklist li > span { flex: 0 0 22px; height: 22px; border-radius: 50%; text-align: center; line-height: 22px; font-weight: 700; color: #fff; background: #8a94a6; font-size: 13px; }
+.cklist li.ok > span { background: var(--ok); }
+.cklist li.warn > span { background: var(--warn); }
+.cklist li.fail > span { background: var(--bad); }
+.cklist small { color: #4a5568; }
+.captable { max-height: 300px; overflow: auto; border: 1px solid #eef1f6; border-radius: 8px; }
+.captable table { font-size: 12.5px; width: 100%; }
+.captable td { font-family: ui-monospace, monospace; padding: 3px 8px; }

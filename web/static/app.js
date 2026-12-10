@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {failover: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -201,7 +201,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>sweep</code>, <code>burst</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -450,6 +450,12 @@ $('#portForm').onsubmit = async (e) => {
 const pktOpts = (f) => ({ip_version: +segValue('ipv_' + f), dscp: +$('#dscp_' + f).value || 0});
 $('#stlForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (segValue('stlmode') === 'failover') {
+    await startTest('failover', {pairs: selectedPairs('stl'), direction: segValue('direction'), frame_size: +$('#foSize').value,
+      pps: +$('#foPps').value, warmup: +$('#foWarm').value, duration: +$('#duration').value, flows: +$('#flows').value,
+      max_outage_ms: $('#foMax').value || null, ...pktOpts('stl')}, $('#stlMsg'));
+    return;
+  }
   if (segValue('stlmode') === 'qos') {
     await startTest('qos', {pairs: selectedPairs('stl'), direction: segValue('direction'), classes: qosClasses.map((c) => ({...c})),
       duration: +$('#duration').value, flows: +$('#flows').value, max_loss_pct: +$('#qosLoss').value || 0,
@@ -641,12 +647,12 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = busy);
     if (!busy && k === 'stl') updateMix();
   }
-  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak();
+  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck();
   for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
   if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
@@ -750,6 +756,7 @@ function describeStl(p) {
 function renderStlResult(T) {
   const el = $('#stlResult');
   if ((T && T.kind === 'qos') || (!T && segValue('stlmode') === 'qos')) return renderQosResult(T, el);
+  if ((T && T.kind === 'failover') || (!T && segValue('stlmode') === 'failover')) return renderFailoverResult(T, el);
   if (!T || (!T.result && !T.error)) { el.hidden = true; return; }
   el.hidden = false;
   if (T.error) {
@@ -1346,7 +1353,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {failover: 'Failover', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1393,6 +1400,9 @@ async function poll() {
     since = st.next;
     const first = !S; S = st;
     if (st.role === 'viewer' && !document.body.classList.contains('ro')) setReadOnly();
+    if (first && st.test && ['qos', 'failover'].includes(st.test.kind)) {
+      $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
+    }
     if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
@@ -1506,10 +1516,13 @@ $('#qosAdd').onclick = () => {
 };
 $('#qosPreset').onchange = () => { const p = QOS_PRESETS[$('#qosPreset').value]; if (p) { qosClasses = p.map((c) => ({...c})); drawQos(); } };
 function syncStlMode() {
-  const q = segValue('stlmode') === 'qos';
-  $$('#stlForm .w-blast').forEach((e) => { e.hidden = q; });
+  const m = segValue('stlmode'), q = m === 'qos';
+  $$('#stlForm .w-blast').forEach((e) => { e.hidden = m !== 'blast'; });
   $$('#stlForm .w-qos').forEach((e) => { e.hidden = !q; });
+  $$('#stlForm .w-fo').forEach((e) => { e.hidden = m !== 'failover'; });
+  $$('#stlForm .w-nqos').forEach((e) => { e.hidden = q; });
   if (q) { drawQos(); if (+$('#duration').value < 30) $('#duration').value = 60; }
+  if (m === 'failover') { if (+$('#duration').value < 60) $('#duration').value = 120; foHelp(); }
   if (S) render();
 }
 function renderQosResult(T, el) {
@@ -1540,3 +1553,88 @@ function renderQosResult(T, el) {
     <div class="explain">Loss and delay per class are measured on its timestamped packets (up to 10,000 per second per class). Total over all traffic: ${int(T.result.directions.reduce((a, d) => a + d.lost, 0))} of ${int(T.result.directions.reduce((a, d) => a + d.sent, 0))} packets lost.</div>`;
 }
 drawQos();
+
+// ------------------------------------------------------------------ failover test
+function foHelp() {
+  const pps = +$('#foPps').value || 0, sz = +$('#foSize').value;
+  $('#foPpsHelp').textContent = pps ? `= ${(pps * (sz + 20) * 8 / 1e9).toFixed(2)} Gbit/s · each lost packet = ${(1000 / pps).toPrecision(2)} ms` : '';
+}
+$('#foPps').oninput = foHelp; $('#foSize').onchange = foHelp;
+const fms = (v) => v == null ? '–' : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v)} ms`;
+function renderFailoverResult(T, el) {
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
+  const dirs = dirsOf(T.params.direction, T.params.pairs || [0]);
+  if (!T.result) {
+    const fo = T.failover || {}, left = Math.max(0, Math.ceil((fo.warmup || 0) - (T.elapsed || 0)));
+    const head = T.phase === 'preparing' ? verdict('warn', '…', 'Getting ready', 'Do not trigger the failover yet.')
+      : fo.stage === 'warmup' ? verdict('warn', left || '…', `Wait: checking that nothing is lost at this speed (${left} s)`, 'Do not trigger the failover yet.')
+      : verdict('ok', '⚡', 'Now trigger the failover', 'Pull the cable, shut the port or reboot the active unit. Keep the test running until traffic is back.');
+    el.innerHTML = head + `<table><thead><tr><th>Direction</th><th>Traffic stopped so far</th><th>Gaps</th></tr></thead><tbody>
+      ${dirs.map(([t, r]) => { const w = (fo.windows || []).filter((x) => x.from === t), open = w.some((x) => x.end == null);
+        return `<tr><th>Port ${t} → ${r}</th><td>${fms((fo.outage_ms || {})[t])}${open ? ' <span class="badge worse">no traffic now</span>' : ''}</td><td>${w.length}</td></tr>`; }).join('')}</tbody></table>
+      ${Object.values(fo.warm_lost || {}).some((x) => x > 0) ? '<div class="explain warntxt">Packets are being lost before the failover. Lower the packets per second, or the result will count overload as failover time.</div>' : ''}`;
+    return;
+  }
+  const sm = T.summary || {}, st = sm.status || 'info';
+  const icon = {pass: '✔', fail: '✖', warn: '!'}[st] || 'i', cl = {pass: 'ok', fail: 'bad', warn: 'warn'}[st] || 'ok';
+  const title = {pass: 'Failover within the limit', fail: 'Failover took too long', warn: 'Finished, with a warning'}[st] || 'Failover measured';
+  const ds = T.result.directions || [];
+  el.innerHTML = verdict(cl, icon, title, esc(sm.headline || '')) + `<table>
+    <thead><tr><th>Direction</th><th>Traffic stopped</th><th>Lost packets</th><th>Gaps (when)</th><th>Delay avg / max</th></tr></thead>
+    <tbody>${ds.map((d) => `<tr class="${d.recovered ? '' : 'worse'}"><th>Port ${d.from} → ${d.to}</th><td><b>${fms(d.outage_ms)}</b></td><td>${int(d.lost)}${d.extra ? ` (+${int(d.extra)} extra)` : ''}</td>
+      <td>${(d.windows || []).map((w) => `${secs(w.start)}${w.end != null ? '' : ' (never came back)'}: ${fms(w.ms)}`).join('<br>') || '–'}</td>
+      <td>${d.latency ? `${usec(d.latency.avg)} / ${usec(d.latency.max)}` : '–'}</td></tr>`).join('')}</tbody></table>
+    <div class="explain">Measured at ${int(T.params.pps)} packets per second per direction: each lost packet is ${(1000 / T.params.pps).toPrecision(2)} ms without traffic. Gap times are accurate to about a second; the gap lengths to the packet.${ds.some((d) => d.extra) ? ' "Extra" packets arrived more often than they were sent (duplicates or flooding while the network converged).' : ''}</div>`;
+}
+
+// ------------------------------------------------------------------ setup check and packet capture
+let ckJob = null;
+const CK_ICON = {ok: '✔', warn: '!', fail: '✖', info: 'i'};
+function drawCheck() {
+  const j = S && S.job;
+  if (!$('#dlgCheck').open) return;
+  const busy = S && ['running', 'switching', 'stopping'].includes(S.state);
+  $('#ckRun').disabled = $('#capRun').disabled = busy;
+  if (!j || j.id !== ckJob) { if (!busy) $('#ckProg').textContent = ''; return; }
+  $('#ckProg').textContent = j.done ? '' : (S.state === 'switching' ? 'Starting the traffic engine… (about 15 seconds)' : j.progress || 'Working…');
+  const out = j.type === 'check' ? $('#ckOut') : $('#capOut');
+  let h = '';
+  if (j.error) h += `<p class="err">${esc(j.error)}</p>`;
+  if (j.type === 'check') {
+    const bad = j.steps.filter((x) => x.status === 'fail').length, warn = j.steps.filter((x) => x.status === 'warn').length;
+    if (j.done && !j.error) h += verdict(bad ? 'bad' : warn ? 'warn' : 'ok', bad ? '✖' : warn ? '!' : '✔',
+      bad ? `${bad} problem${bad > 1 ? 's' : ''} found` : warn ? 'Works, with warnings' : 'Everything looks right', bad ? 'Fix these first; tests will not give useful numbers until then.' : 'You can start a test.');
+    h += `<ul class="cklist">${j.steps.map((x) => `<li class="${x.status}"><span>${CK_ICON[x.status] || 'i'}</span><div><b>${esc(x.title)}</b>${x.text ? `<br><small>${esc(x.text)}</small>` : ''}</div></li>`).join('')}</ul>`;
+    if (j.summary) h += `<p class="help">${esc(j.summary)}</p>`;
+  }
+  const c = j.capture;
+  if (c) {
+    h += `<div class="row"><a class="btnlink" style="margin-left:0" href="/api/capture/${encodeURIComponent(c.file)}">⬇ Download capture (${int(c.count)} packets, for Wireshark)</a></div>`;
+    if (c.down && c.down.length) h += `<p class="help warntxt">Port ${c.down.join(', ')} has no link, so nothing could arrive there.</p>`;
+    if (c.rows.length) h += `<div class="captable"><table><thead><tr><th>Time</th><th>Port</th><th>In / out</th><th>Bytes</th><th>What</th></tr></thead><tbody>
+      ${c.rows.map((r) => `<tr><td>${r.t.toFixed(3)}</td><td>${r.port}</td><td>${r.dir === 'rx' ? 'in' : 'out'}</td><td>${r.len}</td><td>${esc(r.info)}</td></tr>`).join('')}</tbody></table></div>
+      ${c.count > c.rows.length ? `<p class="help">First ${c.rows.length} shown; the download has all ${int(c.count)}.</p>` : ''}`;
+    else if (j.done) h += '<p class="help">No packets were seen.</p>';
+  }
+  out.innerHTML = h;
+}
+function capPortChips() {
+  const n = S ? S.ports.length : 2, prev = new Set($$('#capPorts button.on').map((b) => +b.dataset.p));
+  $('#capPorts').innerHTML = Array.from({length: n}, (_, p) => `<button type="button" data-p="${p}" class="${prev.size ? (prev.has(p) ? 'on' : '') : p < 2 ? 'on' : ''}">Port ${p}</button>`).join('');
+}
+$('#capPorts').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.classList.toggle('on'); });
+$('#btnCheck').onclick = () => { $('#ckMsg').textContent = ''; capPortChips(); $('#dlgCheck').showModal(); drawCheck(); };
+$('#ckRun').onclick = async () => {
+  $('#ckMsg').textContent = ''; $('#ckOut').innerHTML = '';
+  try { ckJob = (await api('/api/check', {})).id; $('#ckProg').textContent = 'Starting…'; } catch (x) { $('#ckMsg').textContent = x.message; }
+};
+$('#capRun').onclick = async () => {
+  $('#ckMsg').textContent = ''; $('#capOut').innerHTML = '';
+  const ports = $$('#capPorts button.on').map((b) => +b.dataset.p);
+  try {
+    ckJob = (await api('/api/capture', {ports, seconds: +$('#capSecs').value, test_packets: $('#capTest').checked})).id;
+    $('#ckProg').textContent = 'Starting…';
+  } catch (x) { $('#ckMsg').textContent = x.message; }
+};

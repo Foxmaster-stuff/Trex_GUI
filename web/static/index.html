@@ -33,7 +33,10 @@
         <h2>Your test setup</h2>
         <p class="sub">TRex sends traffic out of one port, through the device you are testing, and counts what comes back on the other port.</p>
       </div>
-      <button id="btnEditPorts" class="secondary">Change port settings</button>
+      <div class="headbtns">
+        <button id="btnCheck" class="secondary" title="Links, ARP, ping and a few test packets in every direction">🔍 Check setup</button>
+        <button id="btnEditPorts" class="secondary">Change port settings</button>
+      </div>
     </div>
     <div class="dutname">
       <label for="devName">What are you testing?</label>
@@ -101,6 +104,7 @@
         <div class="cards stack" data-name="stlmode">
           <button type="button" data-v="blast" class="on"><b>Steady traffic at one speed</b><small>Packet loss, delay and throughput at the speed you choose</small></button>
           <button type="button" data-v="qos"><b>Does priority traffic survive congestion? (QoS)</b><small>Voice or video traffic, marked with DSCP, next to normal traffic that fills the line</small></button>
+          <button type="button" data-v="failover"><b>How long does traffic stop during a failover?</b><small>Steady traffic while you pull a cable or reboot one unit of a pair; measures the gap in milliseconds</small></button>
         </div>
       </div>
 
@@ -112,6 +116,27 @@
           <button type="button" data-v="both" class="on">Both ways</button>
         </div>
         <p class="help">Which way the traffic flows through the device. "Both ways" sends from both ports at the same time.</p>
+      </div>
+
+      <div class="field w-fo" hidden>
+        <p class="help" style="margin-top:0"><b>How it works:</b> TRex sends a steady stream at a fixed number of packets per second. First it runs quietly for a while, to make sure nothing is lost at this speed. Then the page tells you to trigger the failover: pull a cable, shut a port, reboot the active firewall of a pair, or fail over a link. Every packet lost after that counts as time without traffic: at 100,000 packets per second, each lost packet is 0.01 ms. The result shows the gap in each direction, and how many separate gaps there were.</p>
+      </div>
+      <div class="field w-fo" hidden>
+        <label for="foSize">Packet size</label>
+        <div class="row"><select id="foSize"><option>64</option><option>128</option><option selected>512</option><option>1024</option><option>1518</option></select><span class="unit">bytes</span></div>
+      </div>
+      <div class="field w-fo" hidden>
+        <label for="foPps">Packets per second <span class="muted">(per direction)</span></label>
+        <div class="row"><input type="number" id="foPps" value="100000" min="1000" step="1000"><span class="unit" id="foPpsHelp"></span></div>
+        <p class="help">More packets per second = finer measurement. Stay well below what the device can carry, or loss from overload is counted as a failover.</p>
+      </div>
+      <div class="field w-fo" hidden>
+        <label for="foWarm">Quiet time before the failover</label>
+        <div class="row"><input type="number" id="foWarm" value="10" min="5" max="300"><span class="unit">seconds</span></div>
+      </div>
+      <div class="field w-fo" hidden>
+        <label for="foMax">Pass when traffic stops for at most <span class="muted">(optional)</span></label>
+        <div class="row"><input type="number" id="foMax" min="1" step="any" placeholder="e.g. 1000"><span class="unit">ms</span></div>
       </div>
 
       <div class="field w-qos" hidden>
@@ -211,7 +236,7 @@
           <div class="seg" data-name="ipv_stl"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
           <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
         </div>
-        <div class="field w-blast">
+        <div class="field w-nqos">
           <label for="dscp_stl">DSCP marking <span class="muted">(traffic class)</span></label>
           <input type="number" id="dscp_stl" value="0" min="0" max="63">
           <p class="help">Marks every packet, for example 46 = voice (EF), 34 = video (AF41), 0 = normal. VLAN tags are set per port under <i>Change port settings</i>.</p>
@@ -894,6 +919,26 @@
     </div>
     <p class="help" id="hkNote"></p>
     <p class="formmsg" id="bkMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgCheck">
+  <form method="dialog">
+    <h2>Check the setup</h2>
+    <p class="sub">Before a real test: are the links up, does the gateway answer, and do test packets get through the device to the right port? Takes about 10 seconds and sends only a few hundred packets. Nothing is saved as a test result.</p>
+    <div class="row"><button type="button" class="primary" id="ckRun">▶ Run the check</button><span id="ckProg" class="help"></span></div>
+    <div id="ckOut"></div>
+    <h3>Capture packets</h3>
+    <p class="help">Listen on ports for a few seconds and see every packet that arrives or leaves: what the device sends (spanning tree, LLDP, VLAN tags) and, if you like, a few TRex test packets going through. Download the capture to open it in Wireshark. Not possible while a test runs.</p>
+    <div class="row cap">
+      <span>Ports</span><span id="capPorts" class="chips"></span>
+      <span>for</span><input type="number" id="capSecs" value="5" min="1" max="60"><span>seconds</span>
+    </div>
+    <label class="check"><input type="checkbox" id="capTest" checked> Also send a few test packets from each selected port to its partner port</label>
+    <div class="row"><button type="button" class="secondary" id="capRun">● Capture</button></div>
+    <div id="capOut"></div>
+    <p class="formmsg" id="ckMsg" role="alert"></p>
     <div class="actions"><button class="secondary" value="cancel">Close</button></div>
   </form>
 </dialog>

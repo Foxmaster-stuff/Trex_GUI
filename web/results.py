@@ -153,10 +153,12 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover") else "")
 
 
 def _title(kind, p, suite_name=None):
+    if kind == "failover":
+        return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
     if kind == "qos":
         cl = p.get("classes") or []
         return "Priority (QoS): %s, %s" % (" + ".join("%s (DSCP %s)" % (c["name"], c["dscp"]) for c in cl if c.get("priority")),
@@ -197,6 +199,10 @@ def _title(kind, p, suite_name=None):
 def _hm(sec):
     sec = int(sec)
     return "%d h %02d min" % (sec // 3600, (sec % 3600) // 60) if sec >= 3600 else "%d min" % max(1, sec // 60)
+
+
+def _ms(v):
+    return "%.1f" % v if v < 100 else format(int(round(v)), ",")
 
 
 def summarize(kind, p, r, error=None, stopped=False, crit=None):
@@ -242,6 +248,34 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             st, h = "fail", "%s lost (%.3f %%)" % (_pk(lost), loss)
         if sent:
             h += " · %.2f Gbit/s received" % (sum(d["avg_rx_bps"] for d in ds) / 1e9)
+    elif kind == "failover":
+        ds = r.get("directions", [])
+        sent = sum(d["sent"] for d in ds)
+        for d in ds:
+            m.append(["Traffic stopped, port %d → %d" % (d["from"], d["to"]), round(d["outage_ms"], 1), "ms", "lower"])
+        worst = max((d["outage_ms"] for d in ds), default=0)
+        m.append(["Longest stop", round(worst, 1), "ms", "lower"])
+        m.append(["Packets lost", sum(d["lost"] for d in ds), "", "lower"])
+        lim = p.get("max_outage_ms")
+        warm = sum(d.get("warm_lost", 0) for d in ds)
+        nwin = len(r.get("windows", []))
+        down = [d for d in ds if not d.get("recovered", True)]
+        txt = ", ".join("%s ms (port %d → %d)" % (_ms(d["outage_ms"]), d["from"], d["to"]) for d in ds)
+        if not sent:
+            st, h = "stopped" if stopped else "fail", "No packets were sent (are the links up?)"
+        elif down:
+            st, h = "fail", "Traffic did not come back by the end of the test (port %s)" % ", ".join("%d → %d" % (d["from"], d["to"]) for d in down)
+        elif lim and worst > lim:
+            st, h = "fail", "Traffic stopped for %s ms, more than the allowed %g ms: %s" % (_ms(worst), lim, txt)
+        elif worst == 0:
+            st, h = "pass", "No packet was lost: if a failover happened, it was hitless"
+        else:
+            st = "pass" if lim else "info"
+            h = "Traffic stopped for %s" % txt + (" in %d separate gaps" % nwin if nwin > len(ds) else "")
+        if warm and sent:
+            h += " · note: %s packets were already lost before the failover (lower the speed)" % format(warm, ",")
+            if st == "pass":
+                st = "warn"
     elif kind == "qos":
         ds = r.get("directions", [])
         cls = r.get("classes", [])

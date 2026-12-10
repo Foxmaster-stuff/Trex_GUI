@@ -399,6 +399,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.engine.versions(one("device"), one("a") or "", one("b") or ""))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
+        if p.startswith("/api/capture/"):
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            name = p[len("/api/capture/"):]
+            path = self.engine.capture_path(name)
+            if not path:
+                return self._send(404, {"error": "That capture no longer exists"})
+            with open(path, "rb") as f:
+                data = f.read()
+            return self._send(200, data, ctype="application/vnd.tcpdump.pcap",
+                              headers={"Content-Disposition": 'attachment; filename="trex-%s"' % name})
         if p == "/api/results" or p.startswith("/api/results/"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -596,6 +607,11 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/alerts/test":
                 self.engine.test_alert()
                 return self._send(200, {"ok": True})
+            if p == "/api/check":
+                return self._send(200, {"id": self.engine.start_check(body.get("pairs"))})
+            if p == "/api/capture":
+                return self._send(200, {"id": self.engine.start_capture_job(body.get("ports"), body.get("seconds", 5),
+                                                                            body.get("test_packets"))})
             if p == "/api/stop":
                 self.engine.stop()
                 return self._send(200, {"ok": True})

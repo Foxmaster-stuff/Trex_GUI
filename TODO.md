@@ -32,6 +32,10 @@ These need checking once cables or a device under test are connected.
 - [ ] **IPv6:** run a blast and a sweep with IPv6 through a dual-stack router. Check that the device forwards it, that the latency packets are counted (UDP checksum), and that 78 B works at line rate.
 - [ ] **QoS / priority test:** run against a device with a priority queue on a slower egress (or a shaper). Expect voice and video to have no loss while normal traffic drops; then turn the QoS policy off and check that the test fails. Check that 10,000 timestamped packets/s per class is light enough at 25G and on the ConnectX-7 server.
 
+- [ ] **Check setup:** run it with a working device, then with a pulled cable, swapped cables, a missing VLAN on the trunk and a blocking firewall rule; check that each gives the right sentence. Check that ping through a router answers (TRex service mode on both ports) and that IPv6 test packets get through a dual-stack router.
+- [ ] **Packet capture:** check that received packets show up in service mode on this NIC, and that the pcap opens in Wireshark with the right times.
+- [ ] **Failover test:** pull a cable on a device with a redundant path (or fail over a firewall pair) and compare the gap with the device's own logs. Check that background packets from the device (LLDP, STP) do not hide small losses, and that the gap windows show the right second.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).

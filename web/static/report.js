@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {failover: 'Failover / convergence', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -103,6 +103,11 @@ function settings(kind, p) {
     if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
     rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
     rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+  } else if (kind === 'failover') {
+    rows.push(['Traffic', `${p.frame_size} B packets at ${int(p.pps)} per second per direction (${num(p.gbps, 2)} Gbit/s)`],
+      ['Resolution', `each lost packet = ${num(1000 / p.pps, 3)} ms without traffic`], ['Direction', dirText(p)],
+      ['Quiet time before the failover', secs(p.warmup)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)]);
+    if (p.max_outage_ms) rows.push(['Passes when traffic stops for at most', `${p.max_outage_ms} ms`]);
   } else if (kind === 'qos') {
     (p.classes || []).forEach((c) => rows.push([`Class: ${c.name}`, `DSCP ${c.dscp}, ${c.size === 'imix' ? 'IMIX' : c.size + ' B'} packets, ${c.rate} % of the line${c.priority ? ', priority' : ''}`]));
     rows.push(['Total per sending port', `${p.total_rate} % of the line`], ['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)],
@@ -144,7 +149,7 @@ function settings(kind, p) {
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak'].includes(kind) && p.traffic !== 'connections') {
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover'].includes(kind) && p.traffic !== 'connections') {
     rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
@@ -179,6 +184,24 @@ function stlSection(p, r, samples) {
       o += lineChart(tx.map((q, i) => ({color: ['#e07b00', '#7b4bd6', '#1f8a46', '#c62828'][i % 4], label: `Average delay, port ${q} → ${q ^ 1}`,
         pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
     }
+  }
+  return o;
+}
+
+function failoverSection(p, r, samples) {
+  const ms = (v) => v == null ? '–' : v >= 1000 ? `${num(v / 1000, 2)} s` : `${num(v, v < 10 ? 2 : 1)} ms`;
+  const ds = r.directions || [];
+  let o = `<table><thead><tr><th>Direction</th><th class="n">Traffic stopped</th><th class="n">Sent</th><th class="n">Lost</th><th class="n">Lost before the failover</th><th>Gaps (seconds into the test: length)</th></tr></thead><tbody>
+    ${ds.map((d) => `<tr class="${d.recovered ? '' : 'worse'}"><td>Port ${d.from} → ${d.to}</td><td class="n"><b>${ms(d.outage_ms)}</b></td><td class="n">${int(d.sent)}</td><td class="n">${int(d.lost)}${d.extra ? ` (+${int(d.extra)} extra)` : ''}</td>
+      <td class="n">${int(d.warm_lost || 0)}</td><td>${(d.windows || []).map((w) => `${num(w.start, 0)} s: ${ms(w.ms)}${w.end == null ? ' (never came back)' : ''}`).join(', ') || '–'}</td></tr>`).join('')}</tbody></table>
+    <p class="note">Each lost packet counts as ${num(1000 / p.pps, 3)} ms without traffic (${int(p.pps)} packets per second). The gap times are accurate to about one second; the lengths to one packet.</p>`;
+  if (samples && samples.length) {
+    const tx = txPorts(p);
+    o += '<h3>Packets per second received</h3>' + lineChart(tx.map((q, i) => ({color: ['#2b5fd9', '#e07b00', '#1f8a46', '#7b4bd6'][i % 4], label: `Port ${q} → ${q ^ 1}`,
+      pts: samples.map((s) => [s.t, (s['rxp' + (q ^ 1)] || 0) / 1000])})), 'kpps');
+    if (samples.some((s) => tx.some((q) => s['lat' + q] != null)))
+      o += '<h3>Delay</h3>' + lineChart(tx.map((q, i) => ({color: ['#2b5fd9', '#e07b00', '#1f8a46', '#7b4bd6'][i % 4], label: `Average delay, port ${q} → ${q ^ 1}`,
+        pts: samples.filter((s) => s['lat' + q] != null).map((s) => [s.t, s['lat' + q]])})), 'µs');
   }
   return o;
 }
@@ -311,7 +334,7 @@ function burstSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return kind === 'failover' ? failoverSection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '';
 }
 
