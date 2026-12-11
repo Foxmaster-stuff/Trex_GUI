@@ -10,5 +10,5 @@ fi
 mkdir -p dist
 tar czf "dist/trex-traffic-tester-$V.tar.gz" --transform "s,^,trex-traffic-tester-$V/," \
     --exclude='__pycache__' --exclude='web/data' \
-    README.md LICENSE docs/FEATURES.md VERSION install.sh install.py uninstall.sh make-package.sh web tests
+    README.md CHANGELOG.md LICENSE docs/FEATURES.md VERSION install.sh install.py uninstall.sh make-package.sh web tests
 echo "dist/trex-traffic-tester-$V.tar.gz"

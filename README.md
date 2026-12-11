@@ -7,6 +7,7 @@ and can be checked against targets, so a firmware update that makes things worse
 
 Runs on any Linux server with TRex-capable network cards (tested on NVIDIA/Mellanox ConnectX-5; ConnectX-6/7 and Intel cards use the same paths).
 The web app is pure Python standard library plus plain HTML/JavaScript: no frameworks, nothing downloaded by the browser.
+What changed in each version: [release notes](CHANGELOG.md).
 
 ![The tester page: choose a test, watch the results](docs/screenshots/main.png)
 
@@ -159,6 +160,8 @@ web/engine.py             talks to TRex: mode switching, port setup, tests, stat
 web/static/               the page (HTML, CSS, JavaScript, no external downloads)
 web/static/manual.html    the built-in user manual (/manual)
 docs/                     feature reference and screenshots
+CHANGELOG.md              release notes: what changed in each version
+VERSION                   the current version
 tools/demo_data.py        sample results for trying out reports and the dashboard
 ```
 

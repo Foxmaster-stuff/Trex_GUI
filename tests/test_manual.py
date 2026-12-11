@@ -31,5 +31,26 @@ class Manual(unittest.TestCase):
             self.assertIn('href="/manual"', f.read())
 
 
+
+class ReleaseNotes(unittest.TestCase):
+    """CHANGELOG.md has an entry for the current version, and the versions are newest first."""
+
+    def test_current_version_is_described(self):
+        root = os.path.dirname(harness.WEB)
+        if not os.path.isfile(os.path.join(root, "CHANGELOG.md")):
+            self.skipTest("no CHANGELOG.md next to the web app (an installed copy)")
+        with open(os.path.join(root, "VERSION")) as f:
+            version = f.read().strip()
+        with open(os.path.join(root, "CHANGELOG.md")) as f:
+            notes = f.read()
+        found = re.findall(r"^## (\d+\.\d+\.\d+) \((\d{4}-\d\d-\d\d)\)", notes, re.M)
+        self.assertTrue(found, "no '## x.y.z (date)' headings")
+        self.assertEqual(found[0][0], version, "CHANGELOG.md has no entry for version %s at the top" % version)
+        key = lambda v: tuple(int(x) for x in v.split("."))
+        vs = [v for v, _ in found]
+        self.assertEqual(vs, sorted(vs, key=key, reverse=True), "versions are not newest first")
+        self.assertEqual(len(vs), len(set(vs)), "a version is listed twice")
+
+
 if __name__ == "__main__":
     unittest.main()

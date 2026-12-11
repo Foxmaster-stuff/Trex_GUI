@@ -1,0 +1,222 @@
+# Release notes
+
+What changed in each version of the TRex Traffic Tester, newest first.
+The version running on a tester is in `/opt/trex-web/VERSION`; the newest is in [`VERSION`](VERSION).
+
+Each version says what was **added**, **changed** or **fixed**. Features marked
+*not yet run with real traffic* were tested against simulated devices and TRex's own libraries;
+the checks still to do with cables are in [TODO.md](TODO.md).
+
+---
+
+## 1.23.0 (2026-12-11): why did the test fail?
+
+**Added**
+- **Packet capture after a failed test.** When a traffic blast, priority (QoS), Y.1564, packet size sweep,
+  RFC 2544, burst or long packet test fails, the tester sends about 100 of the test's own packets per
+  direction again, slowly (100 per second), and captures everything on the test's ports. It then says in
+  plain words what it saw:
+  - every packet got through unchanged, so the loss is a speed problem;
+  - none got through even slowly, so the device drops this traffic;
+  - packets arrived at the wrong port, came back, or arrived twice;
+  - packets were changed on the way: VLAN, DSCP re-marking, NAT, size, fragments (MTU);
+  - what else the device sent: ICMP errors (no route, blocked by a firewall rule or ACL, packet too big,
+    routing loop), ARP or IPv6 neighbour requests for addresses no TRex port has, redirects.
+- Shown under the result and in the report, with the capture to download for Wireshark
+  (`GET /api/results/<id>/capture.pcap`). Takes about 5 seconds; `"capture": false` in the API turns it off.
+
+**Fixed**
+- A wide results table (long loss numbers) no longer makes the whole page scroll sideways.
+
+*Not yet run with real traffic.*
+
+## 1.22.0 (2026-12-11): downloads for Excel
+
+**Added**
+- A **Download** menu in every report: the report as PDF, key numbers (CSV), graph data (CSV, one row per
+  second), the minute log of long tests (CSV) and the raw data (JSON).
+- A small **CSV** button on every table in a report.
+- **List as CSV** on *Saved results*: every result in one sheet, each key number in its own column.
+- API: `GET /api/results.csv` and `/api/results/<id>/numbers.csv`, `graph.csv`, `minutes.csv`.
+
+**Changed**
+- *Save as PDF* names the file after the device, test and date.
+- Device names starting with `=`, `+`, `-` or `@` are saved as text, so Excel never runs them as formulas.
+
+**Fixed**
+- The installer now copies every program file of the web app (it used a fixed list, so a new file could be
+  left out without a warning).
+
+## 1.21.0 (2026-12-11): last run in the live graph
+
+**Added**
+- While a test runs, the **last run of the same test** on the same device is drawn as a wide faded line behind
+  the live lines, so a drop shows during the test. For traffic blast, QoS, failover, Y.1564, replay and
+  realistic-traffic tests. Click its legend entry to hide or show it.
+
+## 1.20.0 (2026-12-11): switch MAC address table
+
+**Added**
+- **Switch MAC address table test (RFC 2889)** on the *Packet size sweep* tab: how many addresses the switch
+  learns (table size) or how many new addresses per second it learns (learning rate), with one port pair.
+  Checks first that the switch floods unknown addresses, waits for it to forget between steps, and cleans up
+  at the end. Tip: set the switch's aging time to 10 s to make the test much faster.
+- The project is on GitHub: README with screenshots, the detailed feature list in
+  [docs/FEATURES.md](docs/FEATURES.md), MIT license.
+
+*Not yet run with real traffic.*
+
+## 1.19.1 (2026-12-11)
+
+**Changed**
+- Manual: Y.1564 presets and steps, queue troubleshooting, new glossary terms.
+
+## 1.19.0 (2026-12-10): ITU-T Y.1564
+
+**Added**
+- **Y.1564 service activation test** on the *Traffic blast* tab: up to 8 services, each with DSCP, packet
+  size, CIR and EIR, and limits for loss, delay and delay variation.
+  - Configuration test: each service alone at 25/50/75/100 % of CIR, CIR + EIR, and a policing step.
+  - Performance test: all services together for 15 min, 2 h or 24 h, with availability.
+  - Pass/fail per step and service, report section and manual chapter.
+
+## 1.18.0 (2026-12-10): test queue
+
+**Added**
+- **＋ Add to queue** next to every Start button, also while a test runs. Tests run one after another; the
+  queue can be reordered, paused and cleared, and survives a restart. One alert for the whole batch.
+
+**Fixed**
+- Schedules refused QoS, failover, replay and RFC 2544 tests.
+- A test started from the API without a packet size had "None B" in its title.
+
+## 1.17.0 (2026-12-10): user manual
+
+**Added**
+- A built-in, printable **manual** at `/manual`: getting started, every test type, results, schedules,
+  alerts, API, access, backup, troubleshooting and a glossary.
+
+**Fixed**
+- The strict RFC 2544 fields were unlocked again by the page's refresh.
+
+## 1.16.0 (2026-12-10)
+
+**Added**
+- RFC 2544: every throughput found is checked for a full 60 s and stepped down until a minute passes without
+  loss. *Strict RFC 2544 times* uses the RFC's step lengths throughout.
+
+## 1.15.0 (2026-12-10): replay a capture
+
+**Added**
+- **Replay a capture file** (pcap/pcapng from Wireshark or tcpdump) through the device at the recorded timing,
+  faster, at a fixed rate or a share of the line, with loss counted per direction. "Both ways" sends the
+  replies from the other port.
+
+## 1.14.0 (2026-12-10)
+
+**Added**
+- Automated tests of the tester itself (`tests/run.py`), including a headless browser walking every tab.
+  The package is not built when a test fails.
+
+**Fixed**
+- Failover results were compared as exact packet counts, so every rerun was flagged as worse.
+
+## 1.13.0 (2026-12-10): RFC 2544
+
+**Added**
+- **RFC 2544 in one run**: throughput, delay, frame loss and back-to-back per packet size, in one report.
+- Every packet test checks whether TRex itself kept up (sending rate, CPU, receive drops, CRC errors) and says
+  so in the verdict.
+
+## 1.12.0 (2026-12-10)
+
+**Added**
+- **Check setup**: links, ARP, ping and test packets per direction, with a plain-language diagnosis.
+- **Capture packets** on chosen ports for 1 to 60 seconds, download as pcap.
+- **Failover test**: how many milliseconds traffic stops while a link or unit fails over.
+
+## 1.11.0 (2026-12-10)
+
+**Added**
+- **Priority (QoS) test**: 2 to 4 DSCP classes next to normal traffic, loss and delay per class.
+- VLAN, QinQ and IPv6 addresses on the ports; IPv4/IPv6 and DSCP options for packet tests.
+
+## 1.10.0 (2026-12-10)
+
+**Added**
+- **Read-only password** for colleagues, **HTTPS** (self-signed or your own certificate) and read-only API
+  tokens.
+
+## 1.9.0 (2026-12-10)
+
+**Added**
+- **Backup and restore** of results and settings, and automatic cleanup of old results.
+
+## 1.8.0 (2026-12-10)
+
+**Added**
+- **Targets** per device ("throughput at least 10 Gbit/s"), checked on every result.
+- **Compare versions**: every test two firmware versions both ran, side by side.
+
+**Changed**
+- Teams alerts are sent as Adaptive Cards (they work with Teams Workflows webhooks).
+- Dashboard trends: one line per device and test.
+
+## 1.7.0 (2026-12-10)
+
+**Added**
+- **Schedules** (once, daily, on weekdays, every few hours) and the **automation API** with tokens
+  (`POST /api/run`).
+
+**Changed**
+- The highest delay and the 99.9 % delay no longer decide "worse than last time" (they jump between identical
+  runs).
+
+## 1.6.0 (2026-12-10)
+
+**Added**
+- **Burst / buffer test**: the longest burst at line rate without loss, and an estimate of the buffer size.
+
+## 1.5.0 (2026-12-10)
+
+**Added**
+- **Worse than last time**: every result is compared with the previous run of the same test on the same
+  device, with an optional alert. New *Version* field.
+- Delay for 99 % and 99.9 % of packets.
+
+## 1.4.1 (2026-12-10)
+
+**Added**
+- Packets per second next to Gbit/s, with a Gbit/s | Packets/s switch on every chart.
+
+## 1.4.0 (2026-12-10)
+
+**Added**
+- **Long tests** (overnight, up to 7 days) checked minute by minute, with **alerts** by e-mail, Slack, Teams
+  or webhook.
+
+## 1.3.0 (2026-12-10)
+
+**Added**
+- **Connection limit tests**: the most new connections per second, and the most open connections at once.
+
+## 1.2.0 (2026-12-10)
+
+**Added**
+- **Dashboard** with the running test and trends over time, and a wall-screen mode.
+
+## 1.1.0 (2026-12-10)
+
+**Added**
+- **Test suites** (quick health check, switch line-rate, firewall/router acceptance).
+- **Saved results** and printable **reports**, with notes and a side-by-side comparison of two runs.
+
+**Fixed**
+- The packet size sweep's Stop button did nothing.
+
+## 1.0.0 (2026-12-10): first version
+
+**Added**
+- Web page for TRex: traffic blast, packet size sweep and realistic (TCP) traffic, on any number of port pairs.
+- Installer that suggests the TRex ports and pairs the two ports of each card.
+- Hardware panel: which network port is which.
