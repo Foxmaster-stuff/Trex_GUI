@@ -1,43 +1,71 @@
 # TRex Traffic Tester
 
-A simple web page for running network tests with [Cisco TRex](https://trex-tgn.cisco.com). The full user manual is built in: **📖 Manual** at the top of the page, or `/manual` (printable; source `web/static/manual.html`, checked by `tests/test_manual.py`).
+A web page for testing switches, routers and firewalls with [Cisco TRex](https://trex-tgn.cisco.com), made for people who are not traffic-generator experts.
+Pick a question ("Does it forward at line rate?", "How long does a failover take?", "Does the carrier deliver what the contract says?"),
+press Start, and get a plain-language verdict and a printable report. Every result is saved per device, compared with the previous run,
+and can be checked against targets, so a firmware update that makes things worse is noticed.
 
-- **Traffic blast**: send packets of any size (64 B to 9216 B jumbo) or a packet mix (IMIX) at a chosen speed. Shows throughput, packet loss and delay.
-- **Packet size sweep**: finds the highest speed without packet loss for each packet size (RFC 2544 throughput).
-- **Realistic traffic**: real TCP connections (web browsing or an enterprise mix) between simulated clients and servers.
-- **Connection limits** (on the Realistic traffic tab): *most new connections per second* doubles the rate until connections fail, then narrows in on the limit (within 5 % by default). *Most open connections at once* opens connections at a steady rate, keeps every one open, and reports how many the device held. If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.
-- **Gbit/s or packets/s**: every throughput chart (tester, dashboard) has a Gbit/s | Packets/s switch; the choice is remembered. Reports show both, and "Packets per second received" is saved as a key number for trends and compare.
-- **Worse than last time**: give the device a name (and optionally a version, e.g. firmware). Each result is compared with the previous run of the same test (same settings and port pairs) on the same device. Results that got worse are marked in the result, the saved results list and the dashboard; the report has a "Compared with the previous test" table, and an alert can be sent. Worse means: throughput or rates down 10 % or more; average delay up 20 % and at least 2 µs (99 % delay: 30 % and 3 µs; the 99.9 % and highest delay are shown but never decide); any new packet loss; or more problem minutes or link drops.
-- **Delay percentiles**: traffic blast results show the delay that 99 % and 99.9 % of packets stayed within (from TRex's delay histogram, accurate to about one histogram bucket), and the report shows how the delay was spread.
-- **Burst / buffer test** (Packet size sweep tab → "Longest burst without loss", RFC 2544 back-to-back): sends bursts at full line rate, doubles the burst until packets are lost, then narrows in (each length repeated, default 3×). A final long burst shows how fast the overloaded device forwards, which gives an estimated buffer size. A device that forwards at full line rate (a switch, one port to one port) needs no buffer and passes every burst; the result says so instead of inventing a buffer size.
-- **Priority under load (QoS)** (Traffic blast tab → "Does priority traffic survive congestion?"): 2 to 4 traffic classes, each with a DSCP value, packet size and share of the line (default: Voice EF 46 at 2 %, Video AF41 34 at 18 %, normal IMIX at 80 %). Each class carries up to 10,000 timestamped packets/s per sending port, so loss and delay are measured per class. Passes when the priority classes lose at most the allowed % (default 0) and, optionally, 99 % of their packets arrive within a delay limit, while normal traffic was dropped. If nothing was lost at all, the result says the device was not congested, so priority was not really tested. Use it where the device is slower than the line (firewall, router, shaper, a slower egress port).
-- **VLAN, QinQ, IPv6, DSCP** (packet tests: blast, sweep, burst, long test with packets): set a VLAN, and optionally an outer VLAN for QinQ (0x88a8), per port under *Change port settings*; TRex's own ARP and neighbour packets are tagged too. Each port also has an IPv6 address (default `2001:db8:<10·(port+1)>::2`); choose IPv4/IPv6 and a DSCP value under *More options*. IPv6 packets must be at least 66 B (78 B is the usual minimum), and in packet mixes the 64 B packets become 78 B. In L3 mode, IPv6 is sent to the MAC address of the IPv4 gateway, so the device interface needs both. Realistic-traffic (connection) tests stay untagged IPv4. IPv6, DSCP and VLAN appear in the test title, so results are only compared with the same kind of test.
-- **Failover / convergence** (Traffic blast tab → "How long does traffic stop during a failover?"): steady traffic at a fixed packet rate (default 512 B at 100,000 packets/s per direction). After a quiet time (default 10 s, any loss there is reported as overload), the page says *Now trigger the failover*: pull a cable, shut a port, reboot the active unit of a pair. Every lost packet is 1/rate seconds without traffic, so the result is the gap in ms per direction (to the packet), the separate gaps with their time (to about a second), duplicates/flooding, and "never came back" if traffic was still gone at the end. Optional limit in ms for pass/fail.
-- **Check setup** (🔍 next to *Change port settings*, about 10 s, nothing saved): links and speeds, gateway ARP and ping, ping through the device (L3), then 50 marked test packets per direction (IPv4, and IPv6 when both ports have an address) captured on every port. Reports in plain words: got through, partly lost, arrived at the wrong port (swapped cables) or back at the sender, nothing arrived (with the likely cause: VLAN not allowed, routing, firewall rule, IPv6 forwarding), wrong VLAN tag on arrival, and what else the device sends (STP, LLDP, CDP). The capture can be downloaded as pcap.
-- **Capture packets** (same dialog): listen on chosen ports for 1–60 s, optionally sending a few test packets to the partner port; shows the first 300 packets and downloads all (up to 5,000) as pcap for Wireshark. The last 20 captures are kept in `data/captures`. Not while a test runs (it uses TRex service mode).
-- **RFC 2544 report** (Packet size sweep tab → "Full RFC 2544 report"): the four standard tests in one run and one printable report, per packet size (default 64–1518 B, 7 sizes): 1. throughput (binary search, no loss), 2. delay at loads relative to each size's throughput (default 10/50/90/100 %, with 99 % values), 3. frame loss from 100 % down in 10 % steps until two loss-free steps (table + curve), 4. back-to-back bursts. Step lengths (RFC 2544 section 24 asks for 60 s steps): by default the throughput search uses 10 s steps and each throughput it finds is then sent for 60 s (`confirm`, 0 = off); if anything is lost, the speed steps down by 1, 2, 4, 8 × the accuracy until a full minute passes cleanly, so every reported throughput held for 60 s (a size where nothing held is a warning). **Strict RFC 2544 times** (`strict: true`) use 60 s for every throughput and frame-loss step, 120 s per delay step, 50 repeats of every burst length and bursts up to at least 2 s: about 7 hours for 7 sizes with all four parts (untick back-to-back to save 4–5 hours). The report states which step lengths were used. API kind `rfc2544`.
-- **Replay a capture file** (Traffic blast tab → "Replay a capture file"): upload a pcap or pcapng from Wireshark or tcpdump (up to 1 GB per file, 4 GB together; Ethernet, Linux cooked and raw-IP captures; PPPoE is unwrapped). The page shows what is in it: packets, recorded time, average rate, IPv4/IPv6, TCP/UDP, sizes, busiest conversations. TRex replays its IP packets at the recorded timing (optionally faster), at a fixed packet rate, or at a share of the line, once or repeated, with an optional time limit, and counts the loss per direction. "Both ways" puts each conversation's first sender on port 0 and the replies on port 1, keeping their order in time; the other directions send everything from one port. Each port's own MAC address and VLAN setting are used; on routed (L3) ports the IP addresses become the tester's port addresses with corrected checksums (automatic, or chosen). Pauses over 1 s are shortened by default. Packets cut short when captured are filled up to their real length; ARP, STP, LLDP and other non-IP packets are left out. Delay is not measured. Captures from the setup check can be replayed too. Files are kept in `data/pcaps`; the API has `GET /api/pcaps`, `POST /api/pcaps/upload?name=…` (raw file, `Content-Type: application/octet-stream`) and `POST /api/pcaps/<id>/delete`.
-- **Is the tester the bottleneck?** Every packet test (blast, QoS, failover, sweep steps, bursts, RFC 2544) checks TRex itself: sent vs. requested packets, how busy its sending and receive cores were, the network card's own receive drops (`rx_out_of_buffer`, `rx_missed_errors`, …) and CRC/symbol errors (cable or optic). If TRex could not keep up, the verdict becomes a warning starting with "Tester limit: …", and the result and report explain which numbers describe the tester instead of the device.
-- **Targets per device**: in any report, press *Set target* next to a key number (e.g. "Throughput received at least 10 Gbit/s"), for that test only or for every test of the device with that number. Every result of the device is then checked: reports show met / missed (and by how much), the results list and dashboard show *meets targets* / *misses N targets*, trend charts draw the target as a dotted line, alerts and schedules treat a missed target like "worse than last time", and `POST /api/run` returns `targets` and `meets_targets` (`ok` is false when a target is missed). Stored in `data/targets.json`.
-- **Compare versions** (Saved results → *Compare versions…*, or `/versions`): pick a device and two versions; one printable page lines up every test both versions ran (latest run of each), marks better / worse per key number with the same rules as "worse than last time", shows targets, and lists tests that only ran on one version.
-- **Backup and cleanup** (💾 Backup at the top): download everything as one `.tar.gz` (results, targets, schedules, alert settings, API tokens, port settings; never the login password). Restore on this or another tester: results already there are kept and new ones added; you tick which settings to replace (port settings are unticked when the backup comes from another tester); the tester restarts afterwards. Scripts can fetch a backup with `GET /api/backup` and an API token (`?results=0` for settings only). Cleanup: keep results forever or for N months, and at most N results (default 5,000, was a fixed 1,000); checked once an hour.
-- **Access** (🔒 Access at the top):
-  - *Read-only password* for colleagues: they can watch tests and open results, reports, the dashboard and version comparisons, but cannot start/stop tests or change anything (enforced by the server). Turning it off or changing it signs those users out.
-  - *HTTPS*: on with a self-signed certificate made on the tester (10 years, for its name and addresses) or your own PEM certificate + key; optionally *https only* (http page visits redirect, http API calls are refused). If https cannot start, the page stays on plain http, so you cannot lock yourself out. Scripts: `curl -k` for the self-signed certificate.
-  - *API tokens* can be *read-only* (status, results, reports; no starting tests, no backups).
-- **Y.1564 service test** (Traffic blast tab, kind `y1564`): up to 8 services (DSCP, size, CIR/EIR in Mbit/s, limits for loss %, delay µs, delay variation µs). Service configuration test: each service alone at 25/50/75/100 % of CIR (60 s steps), CIR+EIR, policing at CIR+125 % EIR (or 125 % CIR); then the performance test: all at CIR for 15 min / 2 h / 24 h with availability (Y.1563: 10 s of >50 % loss starts unavailable time). Config-step loss from port counters (one service on the wire), performance-test loss/delay from each service's timestamped sample stream; FDV = 99.9 % delay − min (Y.1541). Rates count layer 2 (default) or layer 1.
-- **Queue** (＋ Add to queue next to every Start button, also while a test runs): tests run one after another; the Queue card shows done / running / waiting with estimated start times, reorder, remove, pause. A due schedule goes first. Queued tests send no alert of their own; one message lists the whole batch when the queue runs empty (always / only on failure or worse / never). Stored in `data/queue.json`, kept over restarts. API: `POST /api/queue`, `GET /api/queue`, `POST /api/queue/settings|clear|dismiss`, `POST /api/queue/<id>/delete|move`, `POST /api/stop {"pause_queue": true}`.
-- **Schedules** (🕑 Schedule… next to every Start button; manage under 🕑 Automation): run a test once, every day, on chosen weekdays or every few hours, using the settings on the page. Times are the tester's local clock. A due test waits up to an hour if another test is running, then it is skipped (recorded). Per schedule: alert on failure or worse-than-last-time (default), after every run, or never. Missed runs while the service was down are not caught up.
-- **Automation API**: create tokens under 🕑 Automation (shown once, stored hashed, can be revoked). Send `Authorization: Bearer <token>`. `POST /api/run` with `{"kind":…,"params":…,"device":…,"wait":true}` or `{"from_result":"<id>","wait":true}` returns `ok`, `status`, `headline`, `metrics`, `worse_than_last_time` and `report_url` when the test ends. Tokens can use every API call except changing the password and managing tokens. Examples are in the Automation dialog.
-- **Long test** (hours to 7 days): steady packets or real connections. Every minute is checked for packet loss (allowing for packets still in flight), delay above a limit, link drops and failing connections. Problems and recoveries are listed with the time, and the report shows one bar per minute with problem minutes in red.
-- **Alerts** (Long test tab → Alert settings): e-mail over SMTP and/or a Slack, Teams or plain JSON webhook. Sent when a long-test problem starts, when it is back to normal (at most one message every 5 minutes), and when a test ends. Settings are stored in `<data>/alerts.json`, readable only by the web service.
-- **Test suites**: several tests in a row with one pass/fail verdict. *Quick health check* (about 2 min), *Switch line-rate test*, and *Firewall / router acceptance*, which can check against the throughput and connections per second from the device's datasheet.
-- **Dashboard** (`/dashboard`, link in the page header): a dark live view for a wall screen showing what is running, live speeds, loss, delay and every port, plus trends from saved results: any key number over time, per device, with failed runs marked. *Wall screen mode* hides the trends and makes everything bigger. To open a screen straight in that mode, use `http://<server>/dashboard?tv=1`. Nothing extra to install; Grafana is not needed.
-- **Saved results**: every test is saved with the device name you enter on the page. Open a printable report (print it or save it as PDF), add notes, download the raw data, or compare two runs side by side (for example before and after a firmware update). Results are kept in `/opt/trex-web/data/results/` (the newest 1000).
+Runs on any Linux server with TRex-capable network cards (tested on NVIDIA/Mellanox ConnectX-5; ConnectX-6/7 and Intel cards use the same paths).
+The web app is pure Python standard library plus plain HTML/JavaScript: no frameworks, nothing downloaded by the browser.
 
-TRex uses network ports in **pairs**: port 0 + 1, port 2 + 3, and so on. Each pair is one link: both ports are cabled to a device under test. With several pairs you pick on the page which pairs take part in a test; they send at the same time and the results are shown per direction plus a total. The page has a shared password.
+![The tester page: choose a test, watch the results](docs/screenshots/main.png)
 
-## Install on a server
+## What it tests
+
+| Question | Test |
+|---|---|
+| Does the device forward at this speed without loss? What is the delay? | **Traffic blast**: any packet size (64 B to 9216 B jumbo) or IMIX, delay percentiles, jitter |
+| What is the highest speed without loss for each packet size? | **Packet size sweep** (RFC 2544 throughput) |
+| I need the standard acceptance report. | **RFC 2544 report**: throughput, delay, frame loss and back-to-back, with optional strict 60 s steps |
+| How big a burst does it take? How big is its buffer? | **Burst / buffer test** (RFC 2544 back-to-back) |
+| Does voice and video survive a full link? | **Priority traffic (QoS)**: 2–4 DSCP classes, loss and delay per class |
+| How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
+| Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |
+| Does it pass this particular traffic I recorded? | **Replay a capture file** (pcap / pcapng) |
+| How does a firewall handle real users? | **Realistic traffic**: stateful TCP (web, enterprise mix) |
+| How many connections per second, or open at once? | **Connection limits** |
+| Is it stable overnight or over a weekend? | **Long test**: up to 7 days, minute by minute, with alerts |
+| Quick check after cabling or a change? | **Test suites**: several tests, one verdict |
+
+Around the tests:
+
+- **Results and reports**: every run saved with device name and version; printable reports (or PDF), notes, raw data download, side-by-side compare, *Compare versions* for firmware upgrades.
+- **Worse than last time** and **targets** per device, shown in reports, the results list, the dashboard and alerts.
+- **Is the tester the limit?** Every packet test checks TRex itself (CPU, NIC drops, CRC errors) and says so instead of blaming the device.
+- **Check setup** and **packet capture** in the browser: swapped cables, wrong VLAN, missing routes explained in plain words.
+- **Queue and schedules**: line tests up to run one after another, or on a timetable, with one summary message at the end.
+- **Alerts** by e-mail, Slack/Mattermost, Teams or JSON webhook.
+- **API** with tokens: `POST /api/run` with `"wait": true` returns the verdict, for CI pipelines.
+- **Dashboard** for a wall screen: live traffic, ports and trends from saved results (no Grafana needed).
+- **Access control**: admin and read-only passwords, HTTPS (self-signed or your own certificate), read-only API tokens.
+- **Backup / restore** and automatic cleanup of old results.
+- **VLAN, QinQ, IPv6 and DSCP** on all packet tests; L2 (switch) or L3 (router/firewall) port modes; several port pairs at once.
+- **Built-in manual** (📖 Manual, printable) and help next to every setting.
+
+The full list with all the details is in [docs/FEATURES.md](docs/FEATURES.md).
+
+| Report | Dashboard |
+|---|---|
+| ![A packet size sweep report](docs/screenshots/report.png) | ![The dashboard with trends](docs/screenshots/dashboard.png) |
+
+<sub>Screenshots use the sample data from `tools/demo_data.py` (devices named DEMO …), not real measurements.</sub>
+
+## How it works
+
+TRex uses network ports in **pairs**: port 0 + 1, port 2 + 3, and so on. Both ports of a pair are cabled to the device under test;
+TRex sends out of one and counts what comes back on the other. With several pairs you pick on the page which pairs take part,
+and the results are shown per direction plus a total.
+
+```
+ TRex port 0 ──cable──▶ ┌────────────────────┐ ──cable──▶ TRex port 1
+                        │ device under test  │
+ TRex port 0 ◀──cable── └────────────────────┘ ◀──cable── TRex port 1
+```
+
+The installer sets up TRex (`/etc/trex_cfg.yaml`, hugepages, CPU cores), and runs three systemd services: `trex-web` (this page)
+and `trex-stl` / `trex-astf` (TRex in packet or connection mode; the page switches between them as needed).
+
+## Install
 
 You need:
 - Linux with systemd, Ubuntu 22.04/24.04 or similar
@@ -47,8 +75,8 @@ You need:
 - Two free network ports per pair for TRex. Never use the port you log in through.
 
 ```sh
-tar xzf trex-traffic-tester-1.0.0.tar.gz
-cd trex-traffic-tester-1.0.0
+git clone https://github.com/Foxmaster-stuff/Trex_GUI.git
+cd Trex_GUI
 sudo ./install.sh --list           # see the network ports
 sudo ./install.sh                  # asks how many pairs, which ports, and a password
 ```
@@ -81,8 +109,8 @@ Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 1
 
 - **Which port is which:** on the web page, open *Hardware: which network port is which* under the test setup. It lists every TRex port with its PCI address, Linux name, card, MAC address, firmware and live link state, so you can plug a cable in and see which port lights up. The ports are changed only through the installer, never from the web page: a wrong pick could cut the server off the network.
 - **Other ports on the same server:** run `sudo ./install.sh` again. Saved port settings (L2/L3, IPs) and the password are kept.
-- **New server:** copy the package there and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
-- **Update the web interface:** unpack the new package and run `sudo ./install.sh --keep-trex-cfg`.
+- **New server:** clone the repo (or copy a package, see below) and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
+- **Update the web interface:** `git pull` (or unpack a new package) and run `sudo ./install.sh --keep-trex-cfg`.
 
 ### Uninstall
 
@@ -116,21 +144,25 @@ sudo ./uninstall.sh --purge    # removes everything except TRex and /etc/trex_cf
 | L3: "Gateway did not answer" | Check the device's IP on that cable, and the TRex port IP / gateway in *Change port settings* |
 | Forgot the password | `sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password`, then `sudo systemctl restart trex-web` |
 
-## Files
+## Repository layout
 
 ```
 install.sh / install.py   installer
 uninstall.sh              remove
 make-package.sh           run the tests, then build dist/trex-traffic-tester-<version>.tar.gz
+                          (a tarball to copy to a tester without git or internet)
 tests/                    automated tests of the tester itself (python3 tests/run.py)
 web/server.py             web server: login, API, static files (Python standard library only)
 web/engine.py             talks to TRex: mode switching, port setup, tests, statistics
 web/static/               the page (HTML, CSS, JavaScript, no external downloads)
+web/static/manual.html    the built-in user manual (/manual)
+docs/                     feature reference and screenshots
+tools/demo_data.py        sample results for trying out reports and the dashboard
 ```
 
 ## Tests of the tester itself
 
-`python3 tests/run.py` checks the tester without TRex, cables or a device, in about 45 seconds (`--quick`: a few seconds, no browser):
+`python3 tests/run.py` checks the tester without TRex, cables or a device, in about a minute (`--quick`: a few seconds, no browser):
 
 - planning every test type, with good and bad settings, and the port settings
 - the pass / fail / warning verdicts and titles for every test type, comparisons with earlier runs, targets, the tester-limit check
