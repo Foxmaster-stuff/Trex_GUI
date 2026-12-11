@@ -623,8 +623,9 @@ def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     for f in glob.glob(os.path.join(APP_SRC, "*.py")):          # every module of the web app
         shutil.copy2(f, os.path.join(APP_DIR, os.path.basename(f)))
-    if os.path.isfile(os.path.join(APP_SRC, "..", "VERSION")):
-        shutil.copy2(os.path.join(APP_SRC, "..", "VERSION"), os.path.join(APP_DIR, "VERSION"))
+    for f in ("VERSION", "CHANGELOG.md"):                          # the version and its release notes (/whatsnew)
+        if os.path.isfile(os.path.join(APP_SRC, "..", f)):
+            shutil.copy2(os.path.join(APP_SRC, "..", f), os.path.join(APP_DIR, f))
     for f in glob.glob(os.path.join(APP_SRC, "static", "*")):
         shutil.copy2(f, os.path.join(APP_DIR, "static"))
     shutil.rmtree(os.path.join(APP_DIR, "__pycache__"), ignore_errors=True)

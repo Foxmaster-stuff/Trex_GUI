@@ -9,6 +9,15 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.24.0 (2026-12-11): what's new
+
+**Added**
+- **What's new** page (`/whatsnew`) with these release notes. The running version is shown next to the tester's
+  name at the top of the page and links to it; a red dot means this browser has not seen the notes of the
+  running version yet. The page marks the running version and the versions added since you last looked.
+- Release notes (`CHANGELOG.md`) in the repository and the package, installed with the web app.
+- `/api/changelog`; `/api/me` also returns the running version.
+
 ## 1.23.0 (2026-12-11): why did the test fail?
 
 **Added**

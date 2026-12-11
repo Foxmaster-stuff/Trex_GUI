@@ -32,11 +32,14 @@ STATIC = os.path.join(HERE, "static")
 DATA = os.environ.get("TREX_WEB_DATA", os.path.join(HERE, "data"))
 CONF_FILE = os.path.join(DATA, "config.json")
 UPLOAD = os.path.join(DATA, ".restore-upload.tar.gz")
-try:
-    with open(os.path.join(HERE, "VERSION")) as _f:
-        APP_VERSION = _f.read().strip()
-except OSError:
-    APP_VERSION = ""
+APP_VERSION = ""
+for _p in (os.path.join(HERE, "VERSION"), os.path.join(HERE, "..", "VERSION")):    # installed, or run from the repository
+    try:
+        with open(_p) as _f:
+            APP_VERSION = _f.read().strip()
+        break
+    except OSError:
+        pass
 COOKIE = "trexweb"
 SESSION_DAYS = 30
 
@@ -356,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             r = self._role()
             if not r:
                 return self._send(401, {"error": "login required"})
-            return self._send(200, {"role": r, "https": self._tls()})
+            return self._send(200, {"role": r, "https": self._tls(), "version": APP_VERSION})
         if p == "/api/access":
             if not self._cookie_authed():
                 return self._send(401, {"error": "sign in on the page for this"})
@@ -384,6 +387,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("report.html" if self._authed() else "login.html")
         if p == "/manual":
             return self._static("manual.html" if self._authed() else "login.html")
+        if p == "/whatsnew":
+            return self._static("whatsnew.html" if self._authed() else "login.html")
+        if p == "/api/changelog":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            text = ""
+            for path in (os.path.join(HERE, "CHANGELOG.md"), os.path.join(HERE, "..", "CHANGELOG.md")):
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        text = f.read()
+                    break
+                except OSError:
+                    pass
+            return self._send(200, {"version": APP_VERSION, "text": text})
         if p == "/versions":
             return self._static("versions.html" if self._authed() else "login.html")
         if p == "/api/backup":

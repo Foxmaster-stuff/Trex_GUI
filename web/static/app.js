@@ -2186,3 +2186,20 @@ function testerNote(r) {
   if (!th || !(th.notes || []).length) return '';
   return `<div class="explain testernote ${th.limited ? 'limit' : ''}"><b>${th.limited ? '⚠ The tester reached its own limit' : 'About the tester'}:</b> ${th.notes.map((n) => esc(n.text)).join(' ')}</div>`;
 }
+
+// ------------------------------------------------------------------ "What's new": a dot until this browser has seen the running version's notes
+async function markWhatsNew() {
+  try {
+    const me = await api('/api/me');
+    const a = $('#lnkNew');
+    const unread = me.version && localStorage.getItem('seenVersion') !== me.version;
+    a.classList.toggle('unread', !!unread);
+    $('#verText').textContent = me.version ? `v${me.version}` : '';
+    $('#lnkNew .wn').textContent = me.version ? ' · What\'s new' : 'What\'s new';
+    a.title = unread ? `Version ${me.version}: see what changed` : `What changed in each version (this tester runs ${me.version || 'an unknown version'})`;
+  } catch (x) { /* signed out or offline: leave the link as it is */ }
+}
+markWhatsNew();
+$('#lnkNew').addEventListener('click', () => setTimeout(markWhatsNew, 1500));
+window.addEventListener('focus', markWhatsNew);
+

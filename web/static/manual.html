@@ -526,7 +526,9 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   <code>trex-web</code> (the page), <code>trex-stl</code> and <code>trex-astf</code> (TRex in each mode; the page switches between them). See <code>./install.sh --help</code> and the README for all options.</p>
 <h3>Update, move, uninstall</h3>
 <ul>
-  <li><b>Update the web page</b>: unpack the new package and run <code>sudo ./install.sh --keep-trex-cfg</code>. Results and settings are kept.</li>
+  <li><b>Update the web page</b>: unpack the new package and run <code>sudo ./install.sh --keep-trex-cfg</code>. Results and settings are kept.
+    The version the tester runs is shown next to its name at the top of the page; click it for <b>What's new</b>, the release notes of every version.
+    A red dot on it means this browser has not opened the notes of the running version yet.</li>
   <li><b>Other ports</b>: run <code>sudo ./install.sh</code> again. Ports are only ever changed by the installer, never from the page: a wrong pick could cut the server off the network.</li>
   <li><b>New server</b>: make a backup, install the package there, restore the backup.</li>
   <li><b>Uninstall</b>: <code>sudo ./uninstall.sh</code> keeps the data; <code>--purge</code> removes it too.</li>

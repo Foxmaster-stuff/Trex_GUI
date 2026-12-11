@@ -1,4 +1,5 @@
 """The web server end to end on a local port: login, rights, starting a test, results, reports, backup."""
+import os
 import unittest
 
 import harness
@@ -27,11 +28,20 @@ class Api(unittest.TestCase):
         c = Client(self.url)
         code, body = c.get("/", raw=True)
         self.assertIn(b"password", body.lower())                       # the login page
-        for path in ("/", "/report", "/dashboard", "/versions", "/manual", "/static/app.js"):
+        for path in ("/", "/report", "/dashboard", "/versions", "/manual", "/whatsnew", "/static/app.js"):
             with self.subTest(path=path):
                 code, body = self.admin.get(path, raw=True)
                 self.assertEqual(code, 200)
                 self.assertGreater(len(body), 500)
+
+    def test_release_notes(self):
+        self.assertEqual(Client(self.url).get("/api/changelog")[0], 401)
+        with open(os.path.join(os.path.dirname(harness.WEB), "VERSION")) as f:
+            version = f.read().strip()
+        code, j = self.admin.get("/api/changelog")
+        self.assertEqual((code, j["version"]), (200, version))
+        self.assertIn("## %s (" % version, j["text"])
+        self.assertEqual(self.admin.get("/api/me")[1]["version"], version)
 
     def test_post_needs_json_and_same_origin(self):
         self.assertEqual(self.admin.req("POST", "/api/stop", b"x", ctype="text/plain")[0], 415)

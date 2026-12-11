@@ -318,6 +318,21 @@ class Pages(unittest.TestCase):
                 self.open(path)
                 self.assertNoErrors(path)
 
+    def test_6_whats_new(self):
+        self.open("/")
+        self.dt.js("localStorage.removeItem('seenVersion')")
+        self.open("/")
+        self.assertTrue(self.dt.js("document.querySelector('#lnkNew').classList.contains('unread')"))      # dot: not read yet
+        self.open("/whatsnew")
+        self.assertNoErrors("/whatsnew")
+        v = self.dt.js("document.querySelector('h2 .here') && document.querySelector('h2 .here').parentElement.id")
+        self.assertTrue(v and v.startswith("v1."), v)                                     # the running version is marked
+        self.assertGreater(self.dt.js("document.querySelectorAll('main h2').length"), 10)
+        self.assertGreater(self.dt.js("document.querySelectorAll('main .kind').length"), 10)
+        self.assertFalse(self.dt.js("document.querySelector('main').innerHTML.includes('**')"))   # no Markdown left over
+        self.open("/")
+        self.assertFalse(self.dt.js("document.querySelector('#lnkNew').classList.contains('unread')"))     # seen now
+
 
 if __name__ == "__main__":
     unittest.main()
