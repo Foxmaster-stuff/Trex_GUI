@@ -177,3 +177,7 @@ Tests run in a temporary folder: real results and settings are never touched, no
 ## Sample data
 
 `tools/demo_data.py` fills the results list with clearly labelled sample results (devices named `DEMO …`, note "Sample data, not a real measurement") so the reports, trends and comparisons can be seen without a device. On the tester: `sudo systemctl stop trex-web; sudo python3 demo_data.py add` (or `remove`), then `sudo systemctl start trex-web`.
+
+## License
+
+[MIT](LICENSE). Cisco TRex itself is a separate project ([trex-core](https://github.com/cisco-system-traffic-generator/trex-core), Apache 2.0 license): it is not included here; the installer uses an existing TRex or downloads the official release.
