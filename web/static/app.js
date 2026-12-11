@@ -680,22 +680,52 @@ function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
   for (let v = 0; v <= xmax + 1e-9; v += xs) g.fillText(v >= 120 && xs % 60 === 0 ? `${v / 60} min` : `${v} s`, X(v), T + h + 8);
   series.forEach((s) => {
     if (!s.pts.length) return;
-    g.strokeStyle = s.color; g.lineWidth = s.dash ? 2 : 2.4; g.setLineDash(s.dash ? [6, 4] : []);
+    g.strokeStyle = s.color; g.lineWidth = s.ghost ? 5 : s.dash ? 2 : 2.4; g.setLineDash(s.dash ? [6, 4] : []);
+    g.globalAlpha = s.ghost ? 0.22 : 1; g.lineJoin = 'round';
     g.beginPath(); s.pts.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
   });
-  g.setLineDash([]);
-  if (!series.some((s) => s.pts.length)) {
+  g.setLineDash([]); g.globalAlpha = 1;
+  if (!series.some((s) => s.pts.length && !s.ghost)) {
     g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
     g.fillText('The graph fills in when a test is running', L + w / 2, T + h / 2);
   }
 }
+// ------------------------------------------------------------------ last run of the same test, faded behind the live lines
+let GHOST = {id: null, samples: null};
+let ghostOn = localStorage.getItem('ghost') !== 'off';
+function ghostSamples(T) {                        // the saved samples of T.ghost, loaded once; null until there
+  const g = T && T.ghost;
+  if (!g) return null;
+  if (GHOST.id !== g.id) {
+    GHOST = {id: g.id, samples: null};
+    api(`/api/results/${encodeURIComponent(g.id)}`)
+      .then((r) => { if (GHOST.id === g.id) { GHOST.samples = r.samples || []; if (S) render(); } })
+      .catch(() => { if (GHOST.id === g.id) GHOST.samples = []; });
+  }
+  return GHOST.samples && GHOST.samples.length ? GHOST.samples : null;
+}
+// adds a faded copy of each live line (key function f) drawn from the last run, plus one legend item
+function addGhost(T, ser, leg, lines) {
+  const gs = ghostSamples(T);
+  if (!gs) return;
+  if (ghostOn) ser.unshift(...lines.map(([color, f]) => ({color, ghost: true, pts: gs.map((s) => [s.t, f(s)])})));
+  const g = T.ghost;
+  leg.push({color: lines[0][0], ghost: true, off: !ghostOn,
+    label: `Last run, ${dt(g.started)}${g.version ? ' · ' + esc(g.version) : ''}${g.status === 'fail' ? ' (failed)' : ''}`});
+}
+document.addEventListener('click', (e) => {
+  const it = e.target.closest('.legend [data-ghost]'); if (!it) return;
+  ghostOn = !ghostOn; localStorage.setItem('ghost', ghostOn ? 'on' : 'off'); if (S) render();
+});
 function niceStep(x) {
   const p = Math.pow(10, Math.floor(Math.log10(x || 1))), f = x / p;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
 }
 const fmtAxis = (v) => v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(2).replace(/0$/, '');
 function legend(el, items) {
-  el.innerHTML = items.map((i) => `<span style="color:${i.color}"><i class="${i.dash ? 'dash' : ''}" style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}</span></span>`).join('');
+  el.innerHTML = items.map((i) => i.ghost
+    ? `<span data-ghost class="ghostkey${i.off ? ' off' : ''}" title="${i.off ? 'Click to show the last run of this same test' : 'The last run of this same test, for comparison. Click to hide it'}"><i style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}${i.off ? ' (hidden)' : ''}</span></span>`
+    : `<span style="color:${i.color}"><i class="${i.dash ? 'dash' : ''}" style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}</span></span>`).join('');
 }
 
 // ------------------------------------------------------------------ render
@@ -798,6 +828,10 @@ function renderLive(kind) {
       ser.push({color: '#2b5fd9', dash: true, pts: sm.map((s) => [s.t, pairs.reduce((a, [, r]) => a + (s[rk('rx') + r] || 0), 0)])});
       leg.push({color: '#2b5fd9', label: `Sent, all ${pairs.length} directions`}, {color: '#2b5fd9', dash: true, label: 'Received, all directions'});
     }
+    addGhost(T, ser, leg, pairs.length <= 2
+      ? pairs.map(([, r], i) => [i === 0 ? '#2b5fd9' : '#e07b00', (s) => s[rk('rx') + r] || 0])
+      : [['#2b5fd9', (s) => pairs.reduce((a, [, r]) => a + (s[rk('rx') + r] || 0), 0)]]);
+    if (leg.length && leg[leg.length - 1].ghost) leg[leg.length - 1].label = leg[leg.length - 1].label.replace('Last run', 'Received in the last run');
     drawChart($('#stlChart'), ser, T ? T.duration : 30, rateAxis(ser));
     legend($('#stlLegend'), leg);
     renderStlResult(T);
@@ -814,20 +848,26 @@ function renderLive(kind) {
     $('#aDrops').parentElement.className = 'tile ' + (drops == null ? '' : drops ? 'bad' : 'good');
     $('#astfChart').parentElement.previousElementSibling.hidden = !!(T && ['cpsmax', 'concmax'].includes(T.kind));
     if (T && T.kind === 'cpsmax') {
-      drawChart($('#astfChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], 30, 'conn/s');
-      legend($('#astfLegend'), [{color: 'var(--c0)', label: 'New connections per second (each step)'}]);
+      const cs = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], cl2 = [{color: 'var(--c0)', label: 'New connections per second (each step)'}];
+      addGhost(T, cs, cl2, [['#2b5fd9', (s) => s.cps || 0]]);
+      drawChart($('#astfChart'), cs, 30, 'conn/s');
+      legend($('#astfLegend'), cl2);
       renderLimitSteps(T); renderCpsResult(T); return;
     }
     if (T && T.kind === 'concmax') {
-      drawChart($('#astfChart'), [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.est || 0])}], T.duration, 'open');
-      legend($('#astfLegend'), [{color: 'var(--c0)', label: 'Open connections (fully set up)'}]);
+      const cs = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.est || 0])}], cl2 = [{color: 'var(--c0)', label: 'Open connections (fully set up)'}];
+      addGhost(T, cs, cl2, [['#2b5fd9', (s) => s.est || 0]]);
+      drawChart($('#astfChart'), cs, T.duration, 'open');
+      legend($('#astfLegend'), cl2);
       $('#limitSteps').hidden = true; renderConcResult(T); return;
     }
     $('#limitSteps').hidden = true;
     const aser = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, sumk(s, cl, rk('tx'))])},
       {color: '#e07b00', pts: sm.map((s) => [s.t, sumk(s, sv, rk('tx'))])}];
+    const aleg = [{color: 'var(--c0)', label: `Clients → servers (port ${cl.join(', ')} → ${sv.join(', ')})`}, {color: 'var(--c1)', label: 'Servers → clients'}];
+    addGhost(T, aser, aleg, [['#2b5fd9', (s) => sumk(s, cl, rk('tx'))], ['#e07b00', (s) => sumk(s, sv, rk('tx'))]]);
     drawChart($('#astfChart'), aser, T ? T.duration : 60, rateAxis(aser));
-    legend($('#astfLegend'), [{color: 'var(--c0)', label: `Clients → servers (port ${cl.join(', ')} → ${sv.join(', ')})`}, {color: 'var(--c1)', label: 'Servers → clients'}]);
+    legend($('#astfLegend'), aleg);
     renderAstfResult(T);
   }
 }

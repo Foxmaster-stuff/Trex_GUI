@@ -791,6 +791,17 @@ class ResultStore:
                 "status": p.get("status"), "changes": ch,
                 "worse": [c for c in ch if c["verdict"] == "worse"], "better": [c for c in ch if c["verdict"] == "better"]}
 
+    def last_like(self, kind, title, pairs, device, before_id):
+        """The newest earlier result of the same test (kind, settings, port pairs) on the same device name,
+        blank matching blank: its samples are drawn behind the live chart as 'last run'."""
+        pairs = tuple(pairs or [0])
+        for x in reversed(self.index):
+            if (x["id"] < before_id and x.get("kind") == kind and x.get("title") == title
+                    and tuple(x.get("pairs") or [0]) == pairs and same_device(x.get("device"), device)
+                    and x.get("status") not in ("error",)):
+                return x
+        return None
+
     def get(self, rid):
         try:
             with open(self._path(rid)) as f:

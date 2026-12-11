@@ -1,5 +1,6 @@
 """Planning every test type: good settings are accepted, bad ones get a clear message. Port settings. Packets."""
 import json
+import time
 import os
 import unittest
 
@@ -206,3 +207,35 @@ class SetupCheckWording(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LastRun(unittest.TestCase):
+    """The live chart draws the last run of the same test behind the live lines: which run is that?"""
+    STL = {"frame_size": 512, "rate_value": 10, "rate_unit": "percent", "duration": 10}
+
+    def setUp(self):
+        self.e = harness.make_engine(os.path.join(harness.TMP, "lastrun-%s" % self._testMethodName))
+
+    def run_one(self, params=None, device="FW-01", kind="stl"):
+        self.e.start(kind, dict(params or self.STL), device)
+        t = harness.wait_saved(self.e)
+        time.sleep(0.01)
+        return t
+
+    def test_same_test_same_device(self):
+        first = self.run_one()
+        self.assertIsNone(first["ghost"])                       # nothing before it
+        second = self.run_one()
+        self.assertEqual(second["ghost"]["id"], first["id"])
+        third = self.run_one(device="  fw-01 ")                 # the device name as typed differently
+        self.assertEqual(third["ghost"]["id"], second["id"])
+        rec = self.e.get_result(first["id"])
+        self.assertIn("samples", rec)                           # what the page loads for the faded line
+
+    def test_other_settings_device_or_kind_do_not_count(self):
+        self.run_one()
+        self.assertIsNone(self.run_one(dict(self.STL, frame_size=1518))["ghost"])
+        self.assertIsNone(self.run_one(device="FW-02")["ghost"])
+        self.assertIsNone(self.run_one(device="")["ghost"])
+        self.assertIsNotNone(self.run_one(device="")["ghost"])  # no name matches no name
+        self.assertIsNone(self.run_one({"suite": "quick"}, kind="suite")["ghost"])

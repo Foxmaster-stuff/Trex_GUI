@@ -113,8 +113,14 @@
 <p class="tip">Realistic-traffic tests (TCP connections) always run untagged and over IPv4.</p>
 
 <h3>Device name and version</h3>
-<p>The name and version you type are stored with each result. They make three things work: the <b>worse than last time</b> check, <b>targets</b> per device, and
-  <b>comparing versions</b>, for example the firmware before and after an upgrade (see <a href="#results">Results</a>). Use the same name every time for the same device.</p>
+<p>The name and version you type are stored with each result. They make four things work: the <b>worse than last time</b> check, <b>targets</b> per device,
+  <b>comparing versions</b>, for example the firmware before and after an upgrade (see <a href="#results">Results</a>), and the <b>last run</b> line in the live graph. Use the same name every time for the same device.</p>
+<h3 id="lastrun">The last run in the live graph</h3>
+<p>While a test runs, its graph also shows the <b>last run of the same test</b> as a wide, faded line behind the live lines: the same test type, the same settings, the same port pairs and the same device name
+  (or both without a name). Where the live line falls below the faded one, the device does worse than last time, while the test is still running.
+  For a traffic blast it shows what was received; for realistic traffic the throughput, or the connections per second and open connections for the limit tests.
+  The legend says when the last run was and with which version. Click that legend item to hide the line, and again to bring it back; the choice is remembered.
+  Sweeps, burst, RFC 2544, MAC table, long tests and suites have no such line: their results are compared in the report instead.</p>
 
 <h3 id="check">Check setup</h3>
 <p><i>Check setup</i> (top right) takes about 10 seconds, sends only a few hundred packets and saves nothing as a result. It checks, for every pair:</p>

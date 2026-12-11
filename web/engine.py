@@ -776,6 +776,7 @@ class Engine(ChecksMixin):
                      "device": str(device or "")[:200], "version": str(version or "")[:100], "epoch": 0, "saved": False,
                      "request": request, "schedule": schedule, "queue": queue}
         self.test["title"] = title_of(kind, plan["summary"])
+        self.test["ghost"] = self._ghost(self.test)
         if kind == "suite":
             self.test["suite"] = {"current": None, "steps": [
                 {"name": st["name"], "kind": st["kind"], "params": st["plan"]["summary"], "status": "waiting",
@@ -784,6 +785,17 @@ class Engine(ChecksMixin):
         self._set("running", "Preparing the test...")
         threading.Thread(target=self._run, args=(kind, plan), daemon=True).start()
         return self.test["id"]
+
+    def _ghost(self, t):
+        """The last run of this same test, for the faded line in the live chart (the page loads its samples)."""
+        if t["kind"] in ("suite", "soak"):
+            return None
+        try:
+            x = self.results.last_like(t["kind"], t["title"], t["params"].get("pairs"), t["device"], t["id"])
+        except Exception:
+            traceback.print_exc()
+            return None
+        return x and {"id": x["id"], "started": x.get("started"), "version": x.get("version") or "", "status": x.get("status")}
 
     def _new_samples(self, t):
         """Start a fresh live sample series (new test or new suite step)."""
