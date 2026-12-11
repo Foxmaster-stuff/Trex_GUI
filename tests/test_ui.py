@@ -157,6 +157,9 @@ START = r"""
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector(`[data-tab="${tab}"]`).click(); await sleep(150);
   if (group) { document.querySelector(`[data-name="${group}"] [data-v="${mode}"]`).click(); await sleep(150); }
+  if (mode === 'vlan') {                           // the VLAN lists start empty
+    for (const [id, v] of [['vlAllow', '10, 20'], ['vlBlock', '30']]) { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input')); }
+  }
   if (mode === 'replay') {                         // wait for the list of capture files
     for (let i = 0; i < 40 && !document.getElementById('rpFile').value; i++) await sleep(100);
     if (!document.getElementById('rpInfo').textContent.includes('IP packets')) throw new Error('no file details shown');
@@ -234,7 +237,8 @@ class Pages(unittest.TestCase):
         ids = []
         for tab, group, mode, btn in (("stl", "stlmode", "blast", "stlStart"), ("stl", "stlmode", "qos", "stlStart"),
                                       ("stl", "stlmode", "failover", "stlStart"), ("stl", "stlmode", "replay", "stlStart"), ("stl", "stlmode", "y1564", "stlStart"), ("sweep", "sweepmode", "sweep", "sweepStart"),
-                                      ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart"), ("sweep", "sweepmode", "mac", "sweepStart")):
+                                      ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart"), ("sweep", "sweepmode", "mac", "sweepStart"),
+                                      ("sweep", "sweepmode", "vlan", "sweepStart")):
             with self.subTest(mode=mode):
                 text = self.dt.js("%s(%s)" % (START, ", ".join(json.dumps(x) for x in (tab, group, mode, btn))))
                 self.assertTrue(text)
@@ -242,6 +246,8 @@ class Pages(unittest.TestCase):
                     self.assertIn("Every service was delivered as agreed", text)
                 if mode == "mac":
                     self.assertIn("Table size about", text)
+                if mode == "vlan":
+                    self.assertIn("The VLANs are kept apart", text)
                 ids.append(self.engine.test["id"])
                 self.assertNoErrors("the result of " + mode)
         for rid in ids:

@@ -75,6 +75,9 @@ def parse(b):
     i = b.find(MARK)
     if i >= 0 and len(b) >= i + len(MARK) + 2:
         d["mark"] = (b[i + len(MARK)], b[i + len(MARK) + 1])  # (sending port, variant)
+    i = b.find(b"TREXVLN")                                  # a frame of the VLAN separation test
+    if i >= 0 and len(b) >= i + 11:
+        d["vmark"] = (b[i + 7], b[i + 10])                   # (sending port, kind)
     return d
 
 
@@ -166,6 +169,9 @@ def describe(d, my_ips=()):
             if d.get("frag"):
                 extra.append("fragment")
         return vl + "Test packet from port %d%s" % (tx, (", " + ", ".join(extra)) if extra else "")
+    if "vmark" in d:
+        tx, kind = d["vmark"]
+        return vl + "VLAN test frame from port %d (%s)" % (tx, {0: "broadcast", 1: "to the other port", 2: "double-tagged"}.get(kind, "?"))
     return vl + category(d, my_ips)[0]
 
 

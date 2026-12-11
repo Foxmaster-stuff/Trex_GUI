@@ -152,6 +152,32 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
 FAKE_SWITCH = {"capacity": 30000, "rate": 200000, "floods": True, "forgets": True}
 
 
+# a simulated switch for the VLAN separation test: two trunk ports carrying `carry`, untagged frames go to VLAN
+# `native`, which leaves the other port untagged; `leak` moves frames from one VLAN to another; `drop` loses frames.
+FAKE_VLAN_SWITCH = {"carry": {10, 20, 1}, "native": 1, "leak": {}, "drop": 0}
+
+
+def fake_vlan_capture(self, plan, fr):
+    import vlantest
+    sw, pkts = FAKE_VLAN_SWITCH, []
+    if self._stop_req.is_set():
+        raise E._Stopped()
+    for f in fr:
+        tags = list(f["tags"])
+        vlan = tags.pop(0) if tags else sw["native"]          # the outer tag decides the VLAN
+        if vlan not in sw["carry"]:
+            continue
+        vlan = sw["leak"].get(vlan, vlan)
+        out = tags if vlan == sw["native"] else [vlan] + tags  # the native VLAN leaves untagged
+        b = f["bytes"]
+        src = ":".join("%02x" % x for x in b[6:12])
+        dst = ":".join("%02x" % x for x in b[0:6])
+        m = vlantest.mark_of(b)
+        nb = vlantest.frame(src, dst, out, m[0], m[1], m[2], "198.18.%d.1" % f["tx"], "198.18.%d.1" % f["rx"])
+        pkts += [{"binary": nb, "port": f["rx"], "origin": "RX", "ts": 1.0}] * (E.VLAN_COPIES - sw["drop"])
+    return pkts, time.time()
+
+
 def fake_mac_learn(self, plan, tag, n, pps):
     """A switch with FAKE_SWITCH["capacity"] table entries that learns at most FAKE_SWITCH["rate"] addresses/s."""
     got = n if pps <= FAKE_SWITCH["rate"] else int(n * FAKE_SWITCH["rate"] / float(pps))
@@ -178,9 +204,9 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac"):            # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan"):    # the real runners, over a simulated device
             try:
-                (self._run_y1564 if kind == "y1564" else self._run_mac)(plan, t)
+                {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -222,6 +248,7 @@ def make_engine(data=DATA):
     e._mac_learn = fake_mac_learn.__get__(e)
     e._mac_probe = fake_mac_probe.__get__(e)
     e._mac_pause = fake_mac_pause.__get__(e)
+    e._vlan_capture = fake_vlan_capture.__get__(e)
     return e
 
 

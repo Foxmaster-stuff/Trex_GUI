@@ -15,7 +15,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -143,6 +143,13 @@ function settings(kind, p) {
     rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)],
       ['Bursts', `at full line rate, up to ${p.max_ms} ms long`], ['Each burst length', `sent ${p.repeats} time${p.repeats > 1 ? 's' : ''}; passes only without any loss`],
       ['Accuracy', `within ${p.precision} %`], ['Flows', int(p.flows)]);
+  } else if (kind === 'vlan') {
+    const vl = (xs) => (xs || []).length ? xs.join(', ') : 'none';
+    rows.push(['VLANs that should get through', vl(p.allowed)], ['VLANs that must not get through', vl(p.blocked)],
+      ['Untagged frames', {pass: 'should get through', block: 'must not get through', skip: 'not checked'}[p.untagged] || 'not checked'],
+      ['Direction', dirText(p)],
+      ['Frames', `${int(p.copies)} broadcasts and ${int(p.copies)} frames to the other TRex port per VLAN and direction, ${p.frame_size} B, sent slowly and captured on both ports`]);
+    if (p.hop) rows.push(['VLAN hopping check', `double-tagged frames: native VLAN ${p.native} outside, VLAN ${p.hop_into} inside`]);
   } else if (kind === 'mac') {
     rows.push(['Measures', p.what === 'rate' ? 'how fast the switch learns new MAC addresses (RFC 2889 address learning rate)' : 'how many MAC addresses the switch learns (RFC 2889 address caching capacity)'],
       ['Addresses learned on', `port ${p.learn_port}; flooded frames counted on port ${p.flood_port}`]);
@@ -443,6 +450,28 @@ function burstSection(p, r) {
   return o;
 }
 
+function vlanSection(p, r) {
+  if (!r || !r.rows) return '<p class="note">Stopped before a result.</p>';
+  const B = {pass: ['pass', '✓'], warn: ['warn', '!'], fail: ['fail', '✖']};
+  const where = (x) => [...(x.elsewhere || []), ...(x.back || [])].map((e) => `${int(e.count)} at port ${e.port} (${esc(e.as)})`).join(', ');
+  let o = `<table><thead><tr><th>VLAN</th><th>Direction</th><th>Should</th><th>Sent</th><th>Arrived as expected</th><th>Arrived elsewhere</th><th>Result</th></tr></thead><tbody>
+    ${r.rows.map((x) => `<tr><td>${x.vlan || 'untagged'}</td><td>port ${x.tx} → ${x.rx}</td><td>${x.expect === 'pass' ? 'get through' : 'be blocked'}</td><td>${int(x.sent)}</td>
+      <td>${x.expect === 'pass' ? int(x.arrived) + (x.untagged ? ` + ${int(x.untagged)} untagged` : '') : '–'}</td>
+      <td>${where(x) || (x.expect === 'block' && (x.arrived || x.untagged) ? `${int(x.arrived + x.untagged)} at port ${x.rx}` : '–')}</td>
+      <td><span class="badge ${B[x.status][0]}">${B[x.status][1]}</span> ${esc(x.text)}</td></tr>`).join('')}
+    ${(r.hop || []).map((h) => `<tr><td>${h.native} / ${h.target}</td><td>port ${h.tx} → ${h.rx}</td><td>be blocked (double tag)</td><td>${int(h.sent)}</td><td>–</td>
+      <td>${h.hopped ? `${int(h.hopped)} in VLAN ${h.target}` : '–'}</td><td><span class="badge ${B[h.status][0]}">${B[h.status][1]}</span> ${esc(h.text)}</td></tr>`).join('')}</tbody></table>
+    <p class="note">Every frame carries a mark with its sending port and VLAN, so a frame that comes out with another VLAN tag than it went in is counted as a leak.
+      Frames are sent slowly (a few dozen per second), so this checks the switch's configuration, not its speed.</p>`;
+  const hopFix = (r.problems || []).find((x) => x.title.startsWith('VLAN hopping'));
+  if (hopFix) o += `<p class="note"><b>VLAN hopping:</b> ${esc(hopFix.text)}</p>`;
+  if ((r.other || []).length) {
+    o += `<h3>Other frames the switch sent</h3><table><thead><tr><th>What</th><th>Frames</th><th>At port</th></tr></thead><tbody>
+      ${r.other.map((x) => `<tr><td>${esc(x.text)}</td><td>${int(x.count)}</td><td>${(x.ports || []).join(', ')}</td></tr>`).join('')}</tbody></table>`;
+  }
+  if (r.capture) o += `<p class="noprint"><a href="/api/results/${encodeURIComponent(window.REC_ID || '')}/capture.pcap">Download the capture</a> (${int(r.capture.count)} frames, pcap for Wireshark).</p>`;
+  return o;
+}
 function macSection(p, r) {
   const tr = r.trials || [], rate = p.what === 'rate';
   let o = '';
@@ -467,7 +496,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 
@@ -562,6 +591,7 @@ function verdictBox(s) {
 
 async function showOne(id) {
   const rec = await get('/api/results/' + encodeURIComponent(id));
+  window.REC_ID = rec.id;
   document.title = `${rec.device ? rec.device + ' – ' : ''}${KIND[rec.kind] || rec.kind} – ${when(rec.started)}`;
   const base = `/api/results/${encodeURIComponent(id)}`;
   $('#dlMenu').hidden = false;

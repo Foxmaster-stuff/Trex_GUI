@@ -9,6 +9,21 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.25.0 (2026-12-11): are the VLANs kept apart?
+
+**Added**
+- **VLAN separation test** (Packet size sweep tab → *VLAN separation*, API kind `vlan`). List the VLANs that should get
+  through a switch and those that must not; each TRex port sends 20 broadcasts and 20 frames to the other port in every
+  VLAN, slowly, and both ports capture what arrives. Allowed VLANs must arrive in the same VLAN, blocked VLANs nowhere,
+  and a frame that comes out in another VLAN is a **leak**. Optional checks: untagged frames (native VLAN) and
+  **VLAN hopping** with double-tagged frames. About 15 seconds; a row per VLAN and direction, the capture as a pcap,
+  key numbers you can set targets on, and a manual chapter. *Not yet run with real traffic.*
+
+**Changed**
+- Capture finding descriptions name VLAN test frames.
+
+---
+
 ## 1.24.0 (2026-12-11): what's new
 
 **Added**

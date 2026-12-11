@@ -41,6 +41,7 @@ from checks import ChecksMixin  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
 import diagcap  # noqa: E402
+import vlantest  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -48,7 +49,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -77,6 +78,9 @@ DIAG_BUDGET = 2000                   # packets sent in all
 DIAG_LIMIT = 6000                    # packets kept in the capture (sent + received + the device's own)
 DIAG_LISTEN = 1.0                    # seconds of listening before sending: STP, LLDP, ARP from the device
 DIAG_TAIL = 1.5                      # seconds of listening after the last packet: late answers, ICMP errors
+VLAN_COPIES = 20
+VLAN_DST_MAC_PKT = 1             # STLStreamDstMAC_PKT: send the destination MAC written in the frame                     # VLAN separation test: copies of each frame (per VLAN, kind and direction)
+VLAN_TOTAL_PPS = 4000                # all its frames together (service mode: the frames are captured in software)
 QOS_SAMPLE_PPS = 10000              # timestamped packets per class and port (the rest of the class is plain)
 QOS_PRESETS = {
     "voice_video": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 2, "priority": True},
@@ -744,6 +748,8 @@ class Engine(ChecksMixin):
             return self._plan_y1564(params)
         if kind == "mac":
             return self._plan_mac(params)
+        if kind == "vlan":
+            return self._plan_vlan(params)
         if kind == "failover":
             return self._plan_failover(params)
         if kind == "rfc2544":
@@ -1973,7 +1979,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -3462,3 +3468,120 @@ class Engine(ChecksMixin):
         if not rec.get("request"):
             raise ValueError("This result was saved by an older version and cannot be repeated. Run the test once from the page.")
         return rec["kind"], rec["request"], rec.get("device") or "", rec.get("version") or ""
+
+    # ------------------------------------------------------------------ VLAN separation (switches)
+    def _plan_vlan(self, prm):
+        pairs = self._pairs_param(prm)
+        if len(pairs) != 1:
+            raise ValueError("The VLAN separation test uses one port pair: pick just one")
+        k = pairs[0]
+        direction = prm.get("direction", "both")
+        if direction not in ("ab", "ba", "both"):
+            raise ValueError("Pick a direction")
+        a, b = 2 * k, 2 * k + 1
+        dirs = {"ab": [(a, b)], "ba": [(b, a)], "both": [(a, b), (b, a)]}[direction]
+        for p in (a, b):
+            if self.port_cfg[p]["mode"] != "L2":
+                raise ValueError("The VLAN separation test is for switches: set port %d to Switch / bridge (L2) under Change port settings" % p)
+        allowed = vlantest.parse_vlans(prm.get("allowed", ""), "VLANs that should get through")
+        blocked = vlantest.parse_vlans(prm.get("blocked", ""), "VLANs that must not get through")
+        both = sorted(set(allowed) & set(blocked))
+        if both:
+            raise ValueError("VLAN %s is listed both as getting through and as blocked" % ", ".join(str(v) for v in both))
+        if not allowed and not blocked:
+            raise ValueError("List the VLANs that should get through, the ones that must not, or both")
+        if len(allowed) + len(blocked) > vlantest.MAX_VLANS:
+            raise ValueError("At most %d VLANs in one test" % vlantest.MAX_VLANS)
+        untagged = prm.get("untagged", "skip")
+        if untagged not in ("skip", "pass", "block"):
+            raise ValueError("Untagged frames: choose don't check, should get through, or must not")
+        hop = None
+        if prm.get("hop"):
+            try:
+                native = int(prm.get("native", 1))
+                target = int(prm.get("hop_into") or (blocked or allowed)[0])
+            except (TypeError, ValueError):
+                raise ValueError("The native VLAN and the VLAN to hop into must be numbers")
+            if not (1 <= native <= 4094 and 1 <= target <= 4094) or native == target:
+                raise ValueError("The native VLAN and the VLAN to hop into must be two different VLANs (1 to 4094)")
+            hop = (native, target)
+        items = vlantest.items_of(allowed, blocked, untagged)
+        nframes = len(dirs) * (2 * len(items) + (1 if hop else 0))
+        pps = max(5, min(50, VLAN_TOTAL_PPS // nframes))
+        secs = VLAN_COPIES / float(pps)
+        estimate = int(DIAG_LISTEN + secs + 2 + 8)
+        summary = {"pairs": pairs, "direction": direction, "allowed": allowed, "blocked": blocked, "untagged": untagged,
+                   "hop": bool(hop), "native": hop[0] if hop else None, "hop_into": hop[1] if hop else None,
+                   "copies": VLAN_COPIES, "frame_size": vlantest.FRAME, "estimate": estimate}
+        return {"pairs": pairs, "dirs": dirs, "items": items, "hop": hop, "pps": pps, "secs": secs, "duration": estimate, "summary": summary}
+
+    @staticmethod
+    def _vlan_streams(plan, fr):
+        """One slow burst per frame, grouped by sending port. Raw bytes count as "default MACs" to TRex, which would put the
+        port's own addresses in: the flags keep the frame's MACs (broadcast, or the other port's address)."""
+        by_tx = {}
+        for i, f in enumerate(fr):
+            by_tx.setdefault(f["tx"], []).append(STLStream(packet=STLPktBuilder(pkt_buffer=f["bytes"]), name="vlan%d" % i,
+                                                           mode=STLTXSingleBurst(total_pkts=VLAN_COPIES, pps=plan["pps"]),
+                                                           mac_src_override_by_pkt=True, mac_dst_override_mode=VLAN_DST_MAC_PKT))
+        return by_tx
+
+    def _vlan_capture(self, plan, fr):
+        """Send every frame VLAN_COPIES times, slowly, in service mode, and capture what both ports receive."""
+        c = self.client
+        used = sorted({p for d in plan["dirs"] for p in d})
+        pkts = []
+        try:
+            with self.lock:
+                c.reset(ports=used)
+                self._apply_ports()
+                c.set_service_mode(ports=used, enabled=True)
+                by_tx = self._vlan_streams(plan, fr)
+                for tx, ss in by_tx.items():
+                    c.add_streams(ss, ports=[tx])
+                limit = len(fr) * VLAN_COPIES * 3 + 2000
+                cap = c.start_capture(rx_ports=used, limit=limit)
+                started = time.time()
+            ok = self._diag_wait(DIAG_LISTEN)
+            if ok:
+                with self.lock:
+                    c.start(ports=list(by_tx), force=True)
+                ok = self._diag_wait(plan["secs"] + DIAG_TAIL)
+            with self.lock:
+                try:
+                    c.stop(ports=list(by_tx))
+                except Exception:
+                    pass
+                c.stop_capture(cap["id"], output=pkts)
+        finally:
+            with self.lock:
+                try:
+                    c.set_service_mode(ports=used, enabled=False)
+                    c.remove_all_streams(ports=used)
+                except Exception:
+                    traceback.print_exc()
+        if not ok:
+            raise _Stopped()
+        return pkts, started
+
+    def _run_vlan(self, plan, t):
+        t["phase"] = "running"
+        t["vlan"] = {"stage": "sending"}
+        self._set("running", "Sending frames in every VLAN and capturing where they arrive")
+        macs = {p: self._mac_of(p) for d in plan["dirs"] for p in d}
+        fr = vlantest.frames(plan["items"], plan["dirs"], macs, plan["hop"])
+        try:
+            pkts, started = self._vlan_capture(plan, fr)
+        except _Stopped:
+            t["stopped_by_user"] = True
+            t["result"] = {"stopped": True}
+            t["phase"] = "done"
+            return
+        mine = {self.port_cfg[p].get(k) for p in range(self.nports) for k in ("ip", "ipv6") if self.port_cfg[p].get(k)}
+        r = vlantest.analyze(plan["items"], plan["dirs"], VLAN_COPIES, pkts, plan["hop"], mine)
+        r["capture"] = {"file": self.results.save_capture(t["id"], pkts, started), "count": len(pkts),
+                        "rows": diagcap.rows(pkts, mine, 200)}
+        t["result"] = r
+        t["vlan"] = {"stage": "done"}
+        t["phase"] = "done"
+

@@ -153,7 +153,7 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan") else "")
 
 
 def _title(kind, p, suite_name=None):
@@ -173,6 +173,20 @@ def _title(kind, p, suite_name=None):
         return "Replay: %s, %s%s, %s" % (p.get("file_name", "?"), sp, rep, _dir_text(p))
     if kind == "failover":
         return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
+    if kind == "vlan":
+        def vl(xs):
+            xs = list(xs or [])
+            return ", ".join(str(v) for v in xs[:8]) + (" and %d more" % (len(xs) - 8) if len(xs) > 8 else "")
+        parts = []
+        if p.get("allowed"):
+            parts.append("through: %s" % vl(p["allowed"]))
+        if p.get("blocked"):
+            parts.append("blocked: %s" % vl(p["blocked"]))
+        if p.get("untagged") in ("pass", "block"):
+            parts.append("untagged %s" % ("through" if p["untagged"] == "pass" else "blocked"))
+        if p.get("hop"):
+            parts.append("hopping from native VLAN %s" % p.get("native"))
+        return "VLAN separation: %s, %s" % ("; ".join(parts), _dir_text(p))
     if kind == "mac":
         where = "learned on port %s" % p.get("learn_port", 0)
         if p.get("what") == "rate":
@@ -361,6 +375,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _y1564_summary(p, r, m, stopped)
     elif kind == "mac":
         st, h = _mac_summary(p, r, m, stopped)
+    elif kind == "vlan":
+        st, h = _vlan_summary(p, r, m, stopped)
     elif kind == "qos":
         ds = r.get("directions", [])
         cls = r.get("classes", [])
@@ -634,6 +650,42 @@ def _y1564_summary(p, r, m, stopped):
         return "pass", "All %d service%s passed every step and the %s performance test" % (
             planned, "" if planned == 1 else "s", ("%d-minute" % mins) if mins < 120 else "%d-hour" % (mins // 60))
     return "pass", "All %d service%s passed every step (no performance test)" % (planned, "" if planned == 1 else "s")
+
+
+def _vlan_summary(p, r, m, stopped):
+    if r.get("stopped") or "rows" not in r:
+        return "stopped", "Stopped before a result"
+    m.append(["VLANs leaking into another VLAN", r["leaks"], "", "lower"])
+    m.append(["Blocked VLANs getting through", r["blocked_through"], "", "lower"])
+    if r["allowed"]:
+        m.append(["Allowed VLANs getting through", r["allowed_ok"], "", "higher"])
+    hopped = [h for h in r.get("hop") or [] if h["status"] == "fail"]
+    if hopped:
+        m.append(["VLAN hopping works", 1, "", "lower"])
+    fails = [x for x in r["problems"] if x["status"] == "fail"]
+    if fails:
+        bits = []
+        if r["leaks"]:
+            bits.append("%d VLAN%s leaked into another VLAN" % (r["leaks"], "s" if r["leaks"] > 1 else ""))
+        if r["blocked_through"]:
+            bits.append("%d blocked VLAN%s got through" % (r["blocked_through"], "s" if r["blocked_through"] > 1 else ""))
+        missing = len({x["vlan"] for x in r["rows"] if x["expect"] == "pass" and x["status"] == "fail" and not x["text"].startswith("Leaked")})
+        if missing > 0:
+            bits.append("%d allowed VLAN%s did not get through" % (missing, "s" if missing > 1 else ""))
+        if hopped:
+            bits.append("double-tagged frames hopped into VLAN %s" % hopped[0]["target"])
+        return "fail", "VLANs are not kept apart: " + "; ".join(bits)
+    n, k = r["allowed"], r["blocked"]
+    parts = []
+    if n:
+        parts.append("%d VLAN%s got through in the same VLAN" % (n, "s" if n > 1 else ""))
+    if k:
+        parts.append("%d blocked VLAN%s stayed out" % (k, "s" if k > 1 else ""))
+    if r.get("hop"):
+        parts.append("VLAN hopping did not work")
+    if r["problems"]:
+        return "warn", "No leaks, but check: " + "; ".join("%s: %s" % (x["title"], x["text"].split(":")[0]) for x in r["problems"][:3])
+    return "pass", "VLANs are kept apart: " + ", ".join(parts) + ", and nothing leaked into another VLAN"
 
 
 def _mac_summary(p, r, m, stopped):

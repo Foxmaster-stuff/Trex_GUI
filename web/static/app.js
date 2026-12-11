@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -765,7 +765,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -1190,8 +1190,9 @@ const RFC_STRICT = {'#sweepTrial': 60, '#rfcLatTrial': 120, '#bRepeats': 50, '#b
 let rfcSaved = null;
 function syncSweepMode() {
   const m = segValue('sweepmode');
-  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
-  $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac'; });
+  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac, #sweepForm .w-vlan').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac' || m === 'vlan'; });
+  $$('#sweepForm .vl-hop').forEach((e) => { e.hidden = m !== 'vlan' || !$('#vlHop').checked; });
   if (m === 'mac') { const r = segValue('macwhat') === 'rate'; $$('#sweepForm .mac-cap').forEach((e) => { e.hidden = r; }); $$('#sweepForm .mac-rate').forEach((e) => { e.hidden = !r; }); }
   if (m === 'sweep') syncMethod();
   syncRfcTiming();
@@ -1222,7 +1223,25 @@ function macEstimate() {
   return {steps: steps + narrow, total: t + narrow * per(p.max_addrs, p.learn_pps) + (Math.floor(narrow / 2) + 2) * wait, waits: Math.floor(narrow / 2) + 2};
 }
 ['#macMax', '#macPps', '#macAddrs', '#macMin', '#macMaxRate', '#macAging', '#macPrec'].forEach((q) => $(q).addEventListener('input', updateEstimate));
+// VLAN separation test
+function vlanParams() {
+  return {pairs: selectedPairs('sweep'), direction: segValue('vldir'), allowed: $('#vlAllow').value, blocked: $('#vlBlock').value,
+    untagged: segValue('vluntag'), hop: $('#vlHop').checked, native: +$('#vlNative').value || 1, hop_into: +$('#vlHopInto').value || null};
+}
+['#vlAllow', '#vlBlock'].forEach((q) => { $(q).value = localStorage.getItem('vl' + q) || ''; $(q).addEventListener('input', () => { localStorage.setItem('vl' + q, $(q).value); updateEstimate(); }); });
+$('#vlHop').addEventListener('change', syncSweepMode);
+function vlanCount(txt) {
+  let n = 0;
+  for (const part of String(txt).split(/[,; ]+/).filter(Boolean)) { const m = part.match(/^(\d+)-(\d+)$/); n += m ? Math.max(0, +m[2] - +m[1] + 1) : 1; }
+  return n;
+}
 function updateEstimate() {
+  if (segValue('sweepmode') === 'vlan') {
+    const n = vlanCount($('#vlAllow').value) + vlanCount($('#vlBlock').value);
+    $('#sweepEstimate').innerHTML = !n ? 'List at least one VLAN.' : n > 64 ? '<span style="color:var(--bad)">At most 64 VLANs in one test.</span>'
+      : `${n} VLAN${n > 1 ? 's' : ''}, 20 frames of each kind per VLAN and direction · <b>about 15 seconds</b>`;
+    return;
+  }
   if (segValue('sweepmode') === 'mac') {
     const e = macEstimate(), p = macParams();
     $('#sweepEstimate').innerHTML = !e ? '<span style="color:var(--bad)">Fill in every number.</span>'
@@ -1282,6 +1301,7 @@ $$('[data-name="rfctiming"] button').forEach((b) => b.addEventListener('click', 
 $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
   if (segValue('sweepmode') === 'mac') { await startTest('mac', macParams(), $('#sweepMsg')); return; }
+  if (segValue('sweepmode') === 'vlan') { await startTest('vlan', vlanParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
       trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value, loads: rfcLoads(),
@@ -1401,14 +1421,16 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544', mac: 'mac'}[segValue('sweepmode')] || 'sweep';
-  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan'}[segValue('sweepmode')] || 'sweep';
+  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac' || shown === 'vlan';
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {      // each mode relabels the tiles
+    tl.className = 'tile';
     tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
     tl.querySelector('em').textContent = ['packet size', '% of the line', 'Gbit/s, total', 'Gbit/s, total'][i];
   });
   if (shown === 'mac') { renderMac(S.test && S.test.kind === 'mac' ? S.test : null); return; }
+  if (shown === 'vlan') { renderVlan(S.test && S.test.kind === 'vlan' ? S.test : null); return; }
   if (shown === 'burst') { renderBurst(S.test && S.test.kind === 'burst' ? S.test : null); return; }
   if (shown === 'rfc2544') { renderRfc(S.test && S.test.kind === 'rfc2544' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
@@ -1502,6 +1524,46 @@ function renderMac(T) {
   el.innerHTML = verdict(sm.status === 'fail' ? 'bad' : sm.status === 'stopped' ? 'warn' : 'ok', sm.status === 'fail' ? '✖' : sm.status === 'stopped' ? '!' : '✔', esc(title), esc(sm.headline || ''))
     + `<div class="explain"><b>How it works:</b> port ${T.params.learn_port} teaches the switch the addresses, then sends one frame to each. The switch drops frames for addresses it learned on that port and floods the rest,
       so whatever arrives at port ${T.params.flood_port} is an address it did not learn. A step passes only if every address was learned.${r.cleanup_s ? ` At the end the test waited ${secs(r.cleanup_s)}, so the switch's table is empty again.` : ''}</div>`;
+}
+
+// the VLAN separation test: tiles, a row per VLAN and direction, the verdict
+const VL_BADGE = {pass: ['pass', '✓'], warn: ['warn', '!'], fail: ['fail', '✖']};
+function vlanTable(r) {
+  const rows = r.rows || [];
+  const where = (x) => [...(x.elsewhere || []), ...(x.back || [])].map((e) => `${int(e.count)} at port ${e.port} (${esc(e.as)})`).join(', ');
+  let o = `<table><thead><tr><th>VLAN</th><th>Direction</th><th>Should</th><th>Sent</th><th>Arrived as expected</th><th>Arrived elsewhere</th><th class="l">Result</th></tr></thead><tbody>
+    ${rows.map((x) => `<tr><td>${x.vlan ? x.vlan : 'untagged'}</td><td>${x.tx} → ${x.rx}</td><td>${x.expect === 'pass' ? 'get through' : 'be blocked'}</td><td>${int(x.sent)}</td>
+      <td>${x.expect === 'pass' ? int(x.arrived) + (x.untagged ? ` + ${int(x.untagged)} untagged` : '') : '–'}</td><td>${where(x) || (x.expect === 'block' && (x.arrived || x.untagged) ? `${int(x.arrived + x.untagged)} at port ${x.rx}` : '–')}</td>
+      <td class="l"><span class="badge ${VL_BADGE[x.status][0]}">${VL_BADGE[x.status][1]}</span> ${esc(x.text)}</td></tr>`).join('')}`;
+  for (const h of r.hop || []) {
+    o += `<tr><td>${h.native}/${h.target}</td><td>${h.tx} → ${h.rx}</td><td>be blocked (double tag)</td><td>${int(h.sent)}</td><td>–</td><td>${h.hopped ? `${int(h.hopped)} in VLAN ${h.target}` : '–'}</td>
+      <td class="l"><span class="badge ${VL_BADGE[h.status][0]}">${VL_BADGE[h.status][1]}</span> ${esc(h.text)}</td></tr>`;
+  }
+  const hopFix = (r.problems || []).find((x) => x.title.startsWith('VLAN hopping'));
+  return o + '</tbody></table>' + (hopFix ? `<p class="help"><b>VLAN hopping:</b> ${esc(hopFix.text)}</p>` : '');
+}
+function renderVlan(T) {
+  progress($('#sweepProg'), T);
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const set = (i, label, val, sub, cls) => { tiles[i].querySelector('small').textContent = label; tiles[i].querySelector('b').textContent = val; tiles[i].querySelector('em').textContent = sub; tiles[i].className = 'tile ' + (cls || ''); };
+  const r = (T && T.result && T.result.rows) ? T.result : null, p = T ? T.params : null;
+  const nA = p ? p.allowed.length : vlanCount($('#vlAllow').value), nB = p ? p.blocked.length : vlanCount($('#vlBlock').value);
+  set(0, 'VLANs', int(nA + nB), `${nA} should get through, ${nB} blocked`);
+  set(1, 'Getting through', r ? `${int(r.allowed_ok)} of ${int(r.allowed)}` : '–', 'allowed VLANs, in the same VLAN', r ? (r.allowed_ok === r.allowed ? 'good' : 'bad') : '');
+  set(2, 'Leaks', r ? int(r.leaks) : '–', 'VLANs leaking into another', r ? (r.leaks ? 'bad' : 'good') : '');
+  set(3, 'Blocked VLANs through', r ? `${int(r.blocked_through)} of ${int(r.blocked)}` : '–', (r && r.hop.length) ? (r.hop.some((h) => h.status === 'fail') ? 'and VLAN hopping works' : 'VLAN hopping blocked') : 'should be 0', r ? (r.blocked_through || r.hop.some((h) => h.status === 'fail') ? 'bad' : 'good') : '');
+  const st = $('#burstSteps');
+  st.hidden = !r;
+  st.innerHTML = r ? vlanTable(r) : '';
+  const el = $('#sweepResult');
+  if (!T || (T.phase !== 'done' && T.phase !== 'failed')) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The VLAN separation test could not run', esc(T.error)); return; }
+  const sm = T.summary || {};
+  const title = {pass: 'The VLANs are kept apart', fail: 'The VLANs are not kept apart', warn: 'No leaks, but check the notes', stopped: 'Stopped early'}[sm.status] || 'Done';
+  el.innerHTML = verdict(sm.status === 'fail' ? 'bad' : sm.status === 'pass' ? 'ok' : 'warn', sm.status === 'fail' ? '✖' : sm.status === 'pass' ? '✔' : '!', esc(title), esc(sm.headline || ''))
+    + `<div class="explain"><b>How it works:</b> each port sent 20 broadcasts and 20 frames to the other port in every VLAN, slowly, and both ports captured what arrived.
+      Every frame carries a mark saying who sent it and in which VLAN, so a frame that comes out in another VLAN is caught. ${T.result && T.result.capture ? `<a href="/api/results/${encodeURIComponent(T.id)}/capture.pcap">Download the capture</a> (${int(T.result.capture.count)} frames, opens in Wireshark).` : ''}</div>`;
 }
 
 // ------------------------------------------------------------------ device name
@@ -1623,7 +1685,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1673,8 +1735,8 @@ async function poll() {
     if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
-    if (first && st.test && ['burst', 'rfc2544', 'mac'].includes(st.test.kind)) {
-      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac'}[st.test.kind];
+    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan'].includes(st.test.kind)) {
+      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }

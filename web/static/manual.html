@@ -32,6 +32,7 @@
     <li><a href="#burst">Burst / buffer test</a></li>
     <li><a href="#rfc2544">RFC 2544 report</a></li>
     <li><a href="#mac">Switch MAC address table</a></li>
+    <li><a href="#vlan">VLAN separation</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -164,6 +165,7 @@
     <tr><td>I need the standard acceptance report.</td><td><a href="#rfc2544">RFC 2544 report</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How big a burst does the device take before it drops packets? How big is its buffer?</td><td><a href="#burst">Burst / buffer test</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How many MAC addresses does a switch learn, and how fast?</td><td><a href="#mac">Switch MAC address table</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Are the VLANs on a switch kept apart? Do the right ones get through?</td><td><a href="#vlan">VLAN separation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
     <tr><td>Does a carrier or WAN service deliver what the contract says, per service?</td><td><a href="#y1564">Service test (Y.1564)</a></td><td>Traffic blast tab</td></tr>
@@ -339,7 +341,27 @@
   Both ports must be set to <i>Switch / bridge (L2)</i>.</p>
 
 <!-- ===================================================================== -->
-<h2 id="astf">14. Realistic traffic</h2>
+<h2 id="vlan">14. VLAN separation</h2>
+<p><b>Answers:</b> does traffic stay in its VLAN? Do the VLANs that should get through a switch get through, are the others blocked, and does nothing leak into another VLAN?
+  A quick yes or no after a change to a switch's configuration, in about 15 seconds.</p>
+<p><b>How it works,</b> with one port pair cabled to two switch ports that carry the VLANs (trunks): each TRex port sends 20 broadcasts and 20 frames to the other TRex port
+  in every VLAN you list, slowly, and both ports capture what arrives. Every frame carries a mark saying which port sent it and in which VLAN, so the test knows exactly where each one ended up:</p>
+<table class="kv">
+  <tr><th>VLANs that should get through</th><td>Must arrive at the other port with the same VLAN tag. Arriving <i>untagged</i> is a warning: that VLAN is the native VLAN of the other switch port, or that port is an access port.
+    Not arriving at all fails: the VLAN is probably not on the trunk's allowed list.</td></tr>
+  <tr><th>VLANs that must not get through</th><td>Nothing sent in them may arrive anywhere.</td></tr>
+  <tr><th>Leaks</th><td>A frame that comes out with another VLAN tag than it went in has leaked into another VLAN: a serious fault (a wrong VLAN mapping, a bridged loop, a misconfigured translation).</td></tr>
+  <tr><th>Untagged frames</th><td>Optional: whether untagged frames (which go into the switch port's native VLAN) should get through or not.</td></tr>
+  <tr><th>VLAN hopping</th><td>Optional: frames with two tags, the native VLAN outside and another VLAN inside. A switch that removes the native tag and then forwards by the inner tag lets an attacker reach a VLAN they are not in.
+    If any arrive tagged with only the inner VLAN, the test fails. The fix: do not use the native VLAN for users, or tag the native VLAN on trunks.</td></tr>
+</table>
+<p><b>Reading the result:</b> a row per VLAN and direction with how many frames were sent, how many arrived as expected and where the others went, plus the hopping check and any other frames
+  the switch sent (spanning tree, LLDP …). The capture can be downloaded for Wireshark.</p>
+<p class="tip">Set both TRex ports to <i>Switch / bridge (L2)</i> <b>without</b> a VLAN of their own: the test tags its frames itself. Because the frames are sent slowly,
+  this checks the configuration, not the speed; use a traffic blast for that.</p>
+
+<!-- ===================================================================== -->
+<h2 id="astf">15. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. Every connection is a real TCP handshake, a data transfer and a close,
   so the device has to track each one, just like with real users.</p>
@@ -353,7 +375,7 @@
   and failed or dropped connections.</p>
 
 <!-- ===================================================================== -->
-<h2 id="limits">15. Connection limits</h2>
+<h2 id="limits">16. Connection limits</h2>
 <p>Also on the <i>Realistic traffic</i> tab, two tests find a firewall's limits:</p>
 <table class="kv">
   <tr><th>Most new connections per second</th><td>Doubles the rate each step until connections fail, then narrows in on the limit (within 5&nbsp;% by default).
@@ -365,7 +387,7 @@
 <p>If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.</p>
 
 <!-- ===================================================================== -->
-<h2 id="soak">16. Long test</h2>
+<h2 id="soak">17. Long test</h2>
 <p><b>Answers:</b> does the device stay stable for hours or days?</p>
 <p><b>How it works:</b> steady traffic for 1 hour up to 7 days. Every minute is checked for packet loss, delay above a limit, link drops and failing connections.
   Problems and recoveries are listed with the time they happened.</p>
@@ -380,7 +402,7 @@
 <p><b>Reading the result:</b> one bar per minute, red for minutes with a problem, the list of what happened, and the number of problem minutes and link drops.</p>
 
 <!-- ===================================================================== -->
-<h2 id="suites">17. Test suites</h2>
+<h2 id="suites">18. Test suites</h2>
 <p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
 <table class="kv">
   <tr><th>Quick health check</th><td>About 2–3 minutes: 64&nbsp;B at 10&nbsp;%, 1518&nbsp;B at 50&nbsp;%, IMIX at 50&nbsp;% of the line, and web connections at 100 per second.
@@ -391,7 +413,7 @@
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="results">18. Results and reports</h2>
+<h2 id="results">19. Results and reports</h2>
 <p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
 <h3>The report</h3>
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
@@ -433,7 +455,7 @@
   with failed runs and targets marked. <i>Wall screen mode</i> hides the trends and makes everything bigger; open <code>/dashboard?tv=1</code> to start in that mode.</p>
 
 <!-- ===================================================================== -->
-<h2 id="tester">19. Is the tester the limit?</h2>
+<h2 id="tester">20. Is the tester the limit?</h2>
 <p>A traffic generator has limits too. Every packet test checks TRex itself while it runs:</p>
 <ul>
   <li>did TRex send all the packets it was asked to (or did its sending cores run out)?</li>
@@ -445,7 +467,7 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">20. Queue, schedules, alerts and the API</h2>
+<h2 id="auto">21. Queue, schedules, alerts and the API</h2>
 <h3 id="queue">The queue</h3>
 <p>To run several tests one after another, set up each one on its tab and press <i>＋ Add to queue</i> next to the Start button, for example a strict RFC&nbsp;2544 run,
   then a failover test, then a long test overnight. You can also add tests while another test is running: the settings on every tab stay editable.</p>
@@ -487,12 +509,12 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page, run it once, and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->
-<h2 id="access">21. Access and security</h2>
+<h2 id="access">22. Access and security</h2>
 <table class="kv">
   <tr><th>Full-access password</th><td>Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out.</td></tr>
   <tr><th>Read-only password</th><td>For colleagues: they can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start, stop or change anything.
@@ -504,7 +526,7 @@
 <p>After 10 wrong passwords from one address, signing in is blocked for 5 minutes.</p>
 
 <!-- ===================================================================== -->
-<h2 id="backup">22. Backup and cleanup</h2>
+<h2 id="backup">23. Backup and cleanup</h2>
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
   <li><b>Download a backup</b>: one file with all results, targets, schedules, alert settings, API tokens and port settings (never the login password). Keep it private: it contains the alert e-mail password.
@@ -514,7 +536,7 @@
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="admin">23. For administrators</h2>
+<h2 id="admin">24. For administrators</h2>
 <h3>Install</h3>
 <p>The tester needs Linux with systemd (Ubuntu 22.04/24.04 or similar), Python 3.8+, at least 6&nbsp;GB of RAM and 3 free CPU cores, and two free network ports per pair.
   Never use the port you log in through.</p>
@@ -538,7 +560,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   and (with Chrome or Chromium installed) every page and dialog in a headless browser. <code>make-package.sh</code> runs it before building a package.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">24. Troubleshooting</h2>
+<h2 id="trouble">25. Troubleshooting</h2>
 <table>
   <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
   <tbody>
@@ -559,6 +581,9 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
       Check that the sum of the CIRs (shown under the services) fits the link, and that each DSCP value lands in the right queue.</td></tr>
     <tr><td>MAC table test: "the switch does not flood"</td><td>Frames to unknown addresses must reach the other port. Put both ports in the same VLAN and turn off unknown-unicast
       blocking, storm control and port security on them for the test.</td></tr>
+    <tr><td>VLAN separation: an allowed VLAN "does not get through"</td><td>Add it to the allowed VLANs of both switch ports (for example <code>switchport trunk allowed vlan add 20</code>),
+      and check that the VLAN exists on the switch.</td></tr>
+    <tr><td>VLAN separation: frames arrive untagged</td><td>That VLAN is the native VLAN of the other switch port, or the port is an access port. Fine if intended; otherwise make the port a trunk or change its native VLAN.</td></tr>
     <tr><td>MAC table test: "the switch still knew … addresses"</td><td>The aging time entered is shorter than the switch's. Enter the switch's real aging time, or clear its MAC table and start again.</td></tr>
     <tr><td>"Tester limit: …"</td><td>TRex itself could not keep up; see <a href="#tester">Is the tester the limit?</a></td></tr>
     <tr><td>The page says "Engine problem"</td><td>TRex did not start. An administrator can look at <code>journalctl -u trex-stl -n 50</code> (or <code>trex-astf</code>).</td></tr>
@@ -569,7 +594,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="glossary">25. Words used</h2>
+<h2 id="glossary">26. Words used</h2>
 <table class="kv">
   <tr><th>Device under test (DUT)</th><td>The switch, router or firewall being tested.</td></tr>
   <tr><th>Line rate</th><td>The most a link carries. On the cable, every packet also takes 20 bytes of preamble and gap, so small packets give fewer Gbit/s of real data.</td></tr>
@@ -588,6 +613,9 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   <tr><th>Connections per second (CPS)</th><td>New TCP connections a firewall sets up per second.</td></tr>
   <tr><th>MAC address table</th><td>The list of addresses a switch has learned, with the port each one is on. Frames for addresses not in it are flooded.</td></tr>
   <tr><th>Flooding</th><td>A switch sending a frame out of every port in the VLAN, because it does not know where the destination is.</td></tr>
+  <tr><th>Trunk</th><td>A switch port that carries several VLANs, each frame tagged with its VLAN.</td></tr>
+  <tr><th>Native VLAN</th><td>The VLAN a trunk port carries untagged. Untagged frames arriving on the port go into it.</td></tr>
+  <tr><th>VLAN hopping</th><td>Reaching a VLAN you are not in, for example with a double-tagged frame whose outer tag a switch removes.</td></tr>
   <tr><th>Aging time</th><td>How long a switch keeps an address it has not seen, often 300&nbsp;s.</td></tr>
   <tr><th>Delay variation</th><td>In the Y.1564 test: the delay 99.9&nbsp;% of packets stayed within, minus the lowest delay (ITU-T Y.1541). Contracts often call it jitter or FDV.</td></tr>
   <tr><th>CIR, EIR</th><td>Committed information rate: the rate a service is guaranteed. Excess information rate: extra the network may carry, without guarantee.</td></tr>

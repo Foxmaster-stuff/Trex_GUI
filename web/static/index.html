@@ -395,6 +395,7 @@
           <button type="button" data-v="burst"><b>Longest burst without loss (buffer test)</b><small>Sends bursts at full line rate and finds the longest one the device takes without dropping packets (RFC 2544 "back-to-back")</small></button>
           <button type="button" data-v="rfc"><b>Full RFC 2544 report</b><small>All four standard tests in one run and one printable report: throughput, delay, frame loss and back-to-back bursts</small></button>
           <button type="button" data-v="mac"><b>Switch MAC address table</b><small>How many MAC addresses a switch learns, or how fast it learns new ones (RFC 2889)</small></button>
+          <button type="button" data-v="vlan"><b>VLAN separation</b><small>Does traffic stay in its VLAN? The right VLANs get through, the others are blocked, nothing leaks into another VLAN</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -451,6 +452,46 @@
       <div class="field w-mac" hidden>
         <label for="macPrec">Accuracy</label>
         <div class="row"><input type="number" id="macPrec" value="1" min="0.1" max="20" step="any"><span class="unit">%</span></div>
+      </div>
+
+      <p class="help w-vlan" hidden>Each port sends a few frames in every VLAN you list (broadcasts, and frames to the other TRex port), slowly, and both ports capture what arrives.
+          VLANs that should get through must arrive at the other port in the same VLAN; blocked VLANs must not arrive anywhere; and a frame that comes out in another VLAN than it went in
+          has <b>leaked</b>. Takes about 15 seconds. Cable both TRex ports to switch ports that carry the VLANs (trunks) and set both TRex ports to <i>Switch / bridge (L2)</i>
+          without a VLAN of their own: the test tags its frames itself.</p>
+      <div class="field w-vlan" hidden>
+        <label for="vlAllow">VLANs that should get through</label>
+        <input type="text" id="vlAllow" placeholder="e.g. 10, 20, 100-110" style="width:100%">
+        <p class="help">Allowed on both switch ports. They must arrive at the other port with the same VLAN tag.</p>
+      </div>
+      <div class="field w-vlan" hidden>
+        <label for="vlBlock">VLANs that must not get through</label>
+        <input type="text" id="vlBlock" placeholder="e.g. 30, 99" style="width:100%">
+        <p class="help">VLANs that exist on the switch but are not allowed on these ports, or a VLAN that should be cut off. Nothing sent in them may arrive anywhere.
+          Up to 64 VLANs in all.</p>
+      </div>
+      <div class="field w-vlan" hidden>
+        <label>Untagged frames</label>
+        <div class="seg" data-name="vluntag">
+          <button type="button" data-v="skip" class="on">Don't check</button>
+          <button type="button" data-v="pass">Should get through</button>
+          <button type="button" data-v="block">Must not get through</button>
+        </div>
+        <p class="help">Untagged frames go into the switch port's native (or access) VLAN.</p>
+      </div>
+      <div class="field w-vlan" hidden>
+        <label>Direction</label>
+        <div class="seg" data-name="vldir">
+          <button type="button" data-v="ab" class="dir-ab">Port 0 → Port 1</button>
+          <button type="button" data-v="ba" class="dir-ba">Port 1 → Port 0</button>
+          <button type="button" data-v="both" class="on">Both ways</button>
+        </div>
+      </div>
+      <div class="field w-vlan" hidden>
+        <label class="check"><input type="checkbox" id="vlHop"> Also check for VLAN hopping (double tagging)</label>
+        <div class="row vl-hop" hidden><span class="unit">Frames tagged with the native VLAN</span><input type="number" id="vlNative" value="1" min="1" max="4094" style="width:90px">
+          <span class="unit">outside and VLAN</span><input type="number" id="vlHopInto" min="1" max="4094" placeholder="first blocked" style="width:120px"><span class="unit">inside</span></div>
+        <p class="help vl-hop" hidden>A switch that removes the outer tag of the native VLAN and forwards the frame by its inner tag lets an attacker reach a VLAN they are not in.
+          If any of these frames arrive tagged with only the inner VLAN, the test fails.</p>
       </div>
 
       <div class="field pairfield" hidden>
