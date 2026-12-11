@@ -30,7 +30,7 @@ The web app is pure Python standard library plus plain HTML/JavaScript: no frame
 
 Around the tests:
 
-- **Results and reports**: every run saved with device name and version; printable reports (or PDF), notes, raw data download, side-by-side compare, *Compare versions* for firmware upgrades.
+- **Results and reports**: every run saved with device name and version; printable reports (or PDF), notes, CSV downloads for Excel (key numbers, graph data, every table, the whole results list) and raw JSON, side-by-side compare, *Compare versions* for firmware upgrades.
 - **Worse than last time** and **targets** per device, shown in reports, the results list, the dashboard and alerts. While a test runs, the last run of the same test is drawn faded behind the live graph.
 - **Is the tester the limit?** Every packet test checks TRex itself (CPU, NIC drops, CRC errors) and says so instead of blaming the device.
 - **Check setup** and **packet capture** in the browser: swapped cables, wrong VLAN, missing routes explained in plain words.

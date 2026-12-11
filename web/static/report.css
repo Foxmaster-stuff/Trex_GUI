@@ -5,6 +5,19 @@ body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, s
 .toolbar { position: sticky; top: 0; z-index: 2; display: flex; gap: 14px; align-items: center; padding: 10px 24px; background: #fff; border-bottom: 1px solid var(--line); }
 .toolbar a { color: var(--accent); text-decoration: none; font-weight: 600; }
 .toolbar .grow { flex: 1; }
+.dl { position: relative; }
+.dl summary { list-style: none; cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 4px; user-select: none; }
+.dl summary::-webkit-details-marker { display: none; }
+.dlpop { position: absolute; right: 0; top: 100%; margin-top: 6px; background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(20, 30, 50, .14); min-width: 300px; padding: 6px; z-index: 5; }
+.dlpop a { display: block; padding: 8px 10px; border-radius: 6px; font-weight: 400 !important; }
+.dlpop a[hidden] { display: none; }
+.dlpop a:hover { background: #f1f4fa; }
+.dlpop b { display: block; color: var(--text); font-weight: 600; }
+.dlpop small { color: var(--muted); font-size: 12px; }
+.tcsv { float: right; margin: -2px 0 0 8px; font: 600 12px system-ui, sans-serif; color: var(--accent); background: none; border: 1px solid #c9d3e6;
+  border-radius: 5px; padding: 1px 7px; cursor: pointer; opacity: .55; }
+.tcsv:hover, .tblock:hover .tcsv { opacity: 1; }
 button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
 main { max-width: 1000px; margin: 24px auto; background: #fff; padding: 40px 48px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
 .loading, .err { color: var(--muted); text-align: center; padding: 60px 0; }

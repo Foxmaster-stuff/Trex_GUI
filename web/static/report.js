@@ -1,6 +1,7 @@
 'use strict';
 // Printable report for one saved result (?id=...) or a comparison of two (?ids=a,b).
 const $ = (q, el = document) => el.querySelector(q);
+const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const int = (n) => Math.round(n || 0).toLocaleString('en-US');
 const num = (n, d = 2) => (n == null || isNaN(n) ? '–' : (+n).toLocaleString('en-US', {maximumFractionDigits: d, minimumFractionDigits: 0}));
@@ -562,7 +563,15 @@ function verdictBox(s) {
 async function showOne(id) {
   const rec = await get('/api/results/' + encodeURIComponent(id));
   document.title = `${rec.device ? rec.device + ' – ' : ''}${KIND[rec.kind] || rec.kind} – ${when(rec.started)}`;
-  $('#dlJson').hidden = false; $('#dlJson').href = `/api/results/${encodeURIComponent(id)}?download=1`;
+  const base = `/api/results/${encodeURIComponent(id)}`;
+  $('#dlMenu').hidden = false;
+  $('#dlJson').href = `${base}?download=1`;
+  $('#dlNumbers').href = `${base}/numbers.csv`;
+  const hasGraph = (rec.samples || []).length || (rec.kind === 'suite' && ((rec.result || {}).steps || []).some((s) => (s.samples || []).length));
+  $('#dlGraph').hidden = !hasGraph; $('#dlGraph').href = `${base}/graph.csv`;
+  $('#dlMinutes').hidden = !((rec.soak || {}).minutes || []).length; $('#dlMinutes').href = `${base}/minutes.csv`;
+  pdfName = [rec.device, KIND[rec.kind] || rec.kind, localStamp(rec.started)]
+    .filter(Boolean).join(' – ').replace(/[\\/:*?"<>|]+/g, '_');
   const p = rec.params || {}, r = rec.result || {};
   let o = header(KIND[rec.kind] || rec.kind, rec,
     `<div class="dev">Device tested: <input id="dev" value="${esc(rec.device || '')}" placeholder="(click to add the device name)" maxlength="200"></div>
@@ -591,6 +600,7 @@ async function showOne(id) {
     <div class="notesprint" id="notesPrint">${esc(rec.notes || '–')}</div>`;
   o += `<footer><span>TRex Traffic Tester on ${esc(rec.host || '')}</span><span>${esc(rec.id)}</span></footer>`;
   $('#page').innerHTML = o;
+  tableCsv();
   if (await readOnly()) {
     document.body.classList.add('ro');
     ['#dev', '#ver', '#notes'].forEach((q) => { const el = $(q); if (el) el.readOnly = true; });
@@ -672,9 +682,52 @@ async function showCompare(ids) {
   }
   o += `<footer><span>TRex Traffic Tester</span><span>${esc(A.id)} vs ${esc(B.id)}</span></footer>`;
   $('#page').innerHTML = o;
+  pdfName = `Compare ${A.id} and ${B.id}`;
+  tableCsv();
 }
 
-$('#btnPrint').onclick = () => window.print();
+// ------------------------------------------------------------------ downloads
+let pdfName = null;
+const localStamp = (t) => { const d = new Date(t * 1000), z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}.${z(d.getMinutes())}`; };                               // the browser names the PDF after the page title
+function printPdf() {
+  const old = document.title;
+  if (pdfName) document.title = pdfName;
+  window.print();
+  setTimeout(() => { document.title = old; }, 500);
+}
+$('#btnPrint').onclick = printPdf;
+$('#dlPdf').onclick = (e) => { e.preventDefault(); $('#dlMenu').open = false; printPdf(); };
+document.addEventListener('click', (e) => { if (!e.target.closest('#dlMenu')) $('#dlMenu').open = false; });
+$('#dlMenu').addEventListener('click', (e) => { if (e.target.closest('.dlpop a')) setTimeout(() => { $('#dlMenu').open = false; }, 0); });
+
+// every table of the report gets a small CSV button: the table as shown, numbers without thousands separators
+const csvCell = (t) => {
+  t = t.replace(/\s+/g, ' ').trim();
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/,/g, '');
+  if (/^[=+\-@]/.test(t) && !/^-?[\d.]+$/.test(t)) t = "'" + t;
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+function tableCsv() {
+  $$('#page table').forEach((tb, i) => {
+    if (!tb.rows.length) return;
+    let h = tb.previousElementSibling;
+    while (h && !/^H[1-4]$/.test(h.tagName)) h = h.previousElementSibling;
+    if (!h) { const up = tb.closest('section, .step, div'); h = up && up.querySelector('h2, h3'); }
+    const name = (h ? h.textContent : `table ${i + 1}`).replace(/\s+/g, ' ').trim();
+    const b = document.createElement('button');
+    b.className = 'tcsv noprint'; b.type = 'button'; b.textContent = 'CSV'; b.title = `Download this table (${name}) as CSV`;
+    b.onclick = () => {
+      const rows = [...tb.rows].filter((r) => !r.closest('.noprint')).map((r) => [...r.cells].filter((c) => !c.classList.contains('noprint'))
+        .map((c) => csvCell(c.textContent)).join(','));
+      const blob = new Blob(['\ufeff' + rows.join('\r\n') + '\r\n'], {type: 'text/csv;charset=utf-8'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(pdfName || 'trex-report')} – ${name}.csv`.replace(/[\\/:*?"<>|]+/g, '_');
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    tb.parentNode.insertBefore(b, tb);
+  });
+}
 (async () => {
   const q = new URLSearchParams(location.search);
   try {

@@ -24,6 +24,7 @@ from urllib.parse import urlparse, parse_qs
 
 import backup  # noqa: E402  (same folder, no TRex needed)
 import replay  # noqa: E402
+import export  # noqa: E402
 from access import Tls  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -421,6 +422,22 @@ class Handler(BaseHTTPRequestHandler):
                 data = f.read()
             return self._send(200, data, ctype="application/vnd.tcpdump.pcap",
                               headers={"Content-Disposition": 'attachment; filename="trex-%s"' % name})
+        if p == "/api/results.csv" or (p.startswith("/api/results/") and p.endswith(".csv")):
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            try:
+                if p == "/api/results.csv":
+                    body, name = export.list_csv(self.engine.list_results()), "trex-results-%s.csv" % time.strftime("%Y%m%d-%H%M")
+                else:
+                    rid, _, part = p[len("/api/results/"):-len(".csv")].rpartition("/")
+                    if part not in export.PARTS:
+                        return self._send(404, {"error": "Unknown download: use numbers, graph or minutes"})
+                    rec = self.engine.get_result(rid)
+                    body, name = export.PARTS[part](rec), export.filename(rec, part)
+                return self._send(200, body, "text/csv; charset=utf-8",
+                                  headers={"Content-Disposition": 'attachment; filename="%s"' % name})
+            except ValueError as e:
+                return self._send(404, {"error": str(e)})
         if p == "/api/results" or p.startswith("/api/results/"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})

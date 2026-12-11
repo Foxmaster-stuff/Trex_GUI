@@ -963,13 +963,14 @@
       <div class="card-head">
         <div>
           <h2>Saved results</h2>
-          <p class="sub">Every test is saved here when it ends. Open a report to print it or save it as PDF, or tick two results and compare them.</p>
+          <p class="sub">Every test is saved here when it ends. Open a report to print it, save it as PDF or download its numbers as CSV, or tick two results and compare them.</p>
         </div>
       </div>
       <div class="restools">
         <input type="search" id="resSearch" placeholder="Search by device, test or date…">
         <button class="secondary" id="btnCompare" disabled>Compare selected</button>
         <button class="secondary" id="btnVersions" title="Every test two versions of a device both ran, side by side">Compare versions…</button>
+        <a class="secondary btnlike" id="btnResCsv" href="/api/results.csv" download title="Every saved result in one spreadsheet: device, version, test, verdict and every key number in its own column">⬇ List as CSV</a>
         <span class="muted" id="resCount"></span>
       </div>
       <div id="resList"></div>

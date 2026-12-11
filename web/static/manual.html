@@ -87,7 +87,7 @@
     and each result is compared with the previous run of the same test on the same device.</li>
   <li><b>Run <i>Check setup</i></b>. In about 10 seconds it checks the links, the gateway, and that test packets really get through the device to the right port. Fix anything it reports first.</li>
   <li><b>Pick a test</b> from the tabs, press <i>Start</i>, watch the graph. When the test ends a clear verdict appears: ✔ passed, ! warning, ✖ failed.</li>
-  <li><b>Open the report</b> to print it, save it as PDF or add notes. Every result is kept under <i>Saved results</i>.</li>
+  <li><b>Open the report</b> to print it, save it as PDF, download the numbers for Excel or add notes. Every result is kept under <i>Saved results</i>.</li>
 </ol>
 <p class="tip">Not sure where to start? Run the <b>Quick health check</b> on the <i>Test suites</i> tab: in 2–3 minutes it shows whether the device forwards small, large and mixed packets and real connections.</p>
 
@@ -378,7 +378,22 @@
 <p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
 <h3>The report</h3>
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
-  <i>Print / Save as PDF</i> gives a clean printout. <i>Download raw data</i> gives every number as JSON. You can also change the device name, the version and the notes afterwards.</p>
+  <i>Print / Save as PDF</i> gives a clean printout; in the print window choose <i>Save as PDF</i> as the printer, and the file is named after the device, the test and the date.
+  You can also change the device name, the version and the notes afterwards.</p>
+<h3 id="downloads">Downloads for Excel</h3>
+<p>The <i>Download</i> menu at the top of a report offers:</p>
+<table class="kv">
+  <tr><th>Report as PDF</th><td>The same as <i>Print / Save as PDF</i>.</td></tr>
+  <tr><th>Key numbers (CSV)</th><td>One key number per row with its unit, and the result, device, version and test on every row, so files of several results can simply be pasted together.</td></tr>
+  <tr><th>Graph data (CSV)</th><td>One row per second (at most 600 rows per test or suite step): sent and received per port in Gbit/s and packets/s, delay, and for realistic traffic connections per second and open connections.
+    For a suite, each row says which step it belongs to.</td></tr>
+  <tr><th>Minute log (CSV)</th><td>Long tests only: one row per minute with speeds, lost packets, delay or connection success, and whether that minute had a problem.</td></tr>
+  <tr><th>Raw data (JSON)</th><td>Everything the report is made from, for your own scripts.</td></tr>
+</table>
+<p>Every table in a report also has a small <b>CSV</b> button at its top right that downloads just that table as shown. On <i>Saved results</i>, <b>List as CSV</b> downloads every saved result
+  in one sheet: date, device, version, test, verdict, worse or better than last time, and every key number in its own column, ready for a pivot table or a chart over months.</p>
+<p class="tip">The files are standard CSV: commas between values and a point as the decimal sign. If your Excel uses a decimal comma (for example Swedish or German settings) and puts everything in one column,
+  open the file with <i>Data → From Text/CSV</i> and pick comma as the delimiter and point as the decimal separator.</p>
 <h3>Worse than last time</h3>
 <p>Each result is compared with the previous run of the same test (same settings and port pairs) on the same device. A result that got worse is marked in the result, the results list and the dashboard,
   and an alert can be sent. Worse means:</p>
@@ -450,6 +465,7 @@
       Also <code>POST /api/queue/settings</code> with <code>{"paused": true}</code> or <code>{"alert": "fail"}</code>, <code>/api/queue/clear</code>, <code>/api/queue/&lt;id&gt;/delete</code>.</td></tr>
     <tr><td><code>GET /api/status</code></td><td>What is running, live numbers, port links.</td></tr>
     <tr><td><code>GET /api/results</code>, <code>GET /api/results/&lt;id&gt;</code></td><td>The list of saved results; one result with every number.</td></tr>
+    <tr><td><code>GET /api/results.csv</code>, <code>GET /api/results/&lt;id&gt;/numbers.csv</code>, <code>…/graph.csv</code>, <code>…/minutes.csv</code></td><td>The same as CSV files: the results list, a result's key numbers, its graph data (one row per second) and a long test's minute log.</td></tr>
     <tr><td><code>GET /api/backup</code></td><td>Download a backup (full-access token).</td></tr>
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>

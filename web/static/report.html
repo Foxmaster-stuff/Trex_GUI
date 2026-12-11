@@ -11,7 +11,16 @@
 <div class="toolbar noprint">
   <a href="/">← Back to the tester</a>
   <span class="grow"></span>
-  <a id="dlJson" href="#" hidden>Download raw data</a>
+  <details class="dl" id="dlMenu" hidden>
+    <summary>Download ▾</summary>
+    <div class="dlpop">
+      <a id="dlPdf" href="#"><b>Report as PDF</b><small>Opens the print window: choose "Save as PDF" as the printer</small></a>
+      <a id="dlNumbers" href="#"><b>Key numbers</b><small>CSV, one number per row, for Excel</small></a>
+      <a id="dlGraph" href="#"><b>Graph data</b><small>CSV, one row per second: speeds, packets, delay</small></a>
+      <a id="dlMinutes" href="#" hidden><b>Minute log</b><small>CSV, one row per minute of the long test</small></a>
+      <a id="dlJson" href="#"><b>Raw data</b><small>JSON, everything this report is made from</small></a>
+    </div>
+  </details>
   <button id="btnPrint" class="primary">Print / Save as PDF</button>
 </div>
 <main id="page"><p class="loading">Loading the report…</p></main>
