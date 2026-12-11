@@ -280,6 +280,7 @@ def start_server():
     H.tokens = automation.TokenStore(DATA)
     H.queue = automation.Queue(H.engine, DATA)
     H.sched = automation.Scheduler(H.engine, DATA, H.queue)
+    H.templates = automation.TemplateStore(H.engine, DATA)
     H.house = backup.Housekeeping(DATA, H.engine.results)
     H.tls = access.Tls(DATA)
     srv = server.QuietServer(("127.0.0.1", 0), H)

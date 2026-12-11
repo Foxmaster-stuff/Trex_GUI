@@ -501,3 +501,117 @@ class Queue:
                 lines.append("   Report: " + a.link(b["result"]))
             lines.append("")
         a.send("Queue done: %s" % ", ".join(parts[:3]), "\n".join(lines).rstrip(), status)
+
+
+# ----------------------------------------------------------------------------- templates
+TEMPLATES_MAX = 200
+
+
+class TemplateStore:
+    """Named test setups: kind + params (checked like a start) and, for the page, a snapshot of the form to fill it in again."""
+
+    def __init__(self, engine, data_dir):
+        self.engine = engine
+        self.file = os.path.join(data_dir, "templates.json")
+        self.lock = threading.RLock()
+        self.items = _load(self.file, [])
+
+    def _save(self):
+        with self.lock:
+            _save(self.file, self.items)
+
+    def list(self):
+        with self.lock:
+            return sorted((dict(t) for t in self.items), key=lambda t: t["name"].lower())
+
+    def get(self, key):
+        """By id, or by name (case ignored), so scripts can say {"template": "Nightly firewall check"}."""
+        with self.lock:
+            for t in self.items:
+                if t["id"] == key:
+                    return dict(t)
+            k = " ".join(str(key or "").lower().split())
+            for t in self.items:
+                if " ".join(t["name"].lower().split()) == k:
+                    return dict(t)
+        raise ValueError("There is no template called %s" % key)
+
+    def save(self, body):
+        kind = body.get("kind")
+        if kind not in KINDS:
+            raise ValueError("Unknown test type")
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        plan = self.engine._plan(kind, json.loads(json.dumps(params)))     # refuse settings that would not run
+        name = " ".join(str(body.get("name") or "").split())[:80]
+        if not name:
+            raise ValueError("Give the template a name")
+        form = body.get("form")
+        if form is not None and (not isinstance(form, dict) or len(json.dumps(form)) > 200000):
+            raise ValueError("The form snapshot is not valid")
+        from results import title_of
+        with self.lock:
+            same = [t for t in self.items if " ".join(t["name"].lower().split()) == name.lower() and t["id"] != body.get("id")]
+            if body.get("id"):
+                t = next((x for x in self.items if x["id"] == body["id"]), None)
+                if not t:
+                    raise ValueError("This template no longer exists")
+                if same:
+                    raise ValueError("Another template is already called %s" % name)
+            elif same:
+                if not body.get("replace"):
+                    raise ValueError("A template called %s already exists" % name)
+                t = same[0]
+            else:
+                if len(self.items) >= TEMPLATES_MAX:
+                    raise ValueError("At most %d templates" % TEMPLATES_MAX)
+                t = {"id": secrets.token_hex(5), "created": time.time(), "used": None, "runs": 0}
+                self.items.append(t)
+            t.update(name=name, kind=kind, params=params, form=form, updated=time.time(),
+                     device=str(body.get("device") or "").strip()[:200],
+                     note=str(body.get("note") or "")[:500], title=title_of(kind, plan["summary"]),
+                     duration=plan.get("duration") or 0)
+            self._save()
+            return dict(t)
+
+    def rename(self, tid, name, note=None):
+        name = " ".join(str(name or "").split())[:80]
+        if not name:
+            raise ValueError("Give the template a name")
+        with self.lock:
+            t = next((x for x in self.items if x["id"] == tid), None)
+            if not t:
+                raise ValueError("This template no longer exists")
+            if any(x is not t and x["name"].lower() == name.lower() for x in self.items):
+                raise ValueError("Another template is already called %s" % name)
+            t["name"] = name
+            if note is not None:
+                t["note"] = str(note)[:500]
+            self._save()
+            return dict(t)
+
+    def delete(self, tid):
+        with self.lock:
+            n = len(self.items)
+            self.items = [x for x in self.items if x["id"] != tid]
+            if len(self.items) == n:
+                raise ValueError("This template no longer exists")
+            self._save()
+
+    def request(self, key, device=None, version=None):
+        """What to start for template key: (kind, params, device, version). The template's device is used
+        unless another one is given; a template without a device takes the one given (the page's)."""
+        t = self.get(key)
+        with self.lock:
+            for x in self.items:
+                if x["id"] == t["id"]:
+                    x["used"], x["runs"] = time.time(), x.get("runs", 0) + 1
+            self._save()
+        dev = t.get("device") or (device or "")
+        ver = (version or "") if same_dev(dev, device) else ""          # the page's version only belongs to the page's device
+        return t["kind"], json.loads(json.dumps(t["params"])), dev, ver
+
+
+def same_dev(a, b):
+    return " ".join(str(a or "").lower().split()) == " ".join(str(b or "").lower().split())

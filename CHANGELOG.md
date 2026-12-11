@@ -9,6 +9,21 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.27.0 (2026-12-11): test templates
+
+**Added**
+- **Test templates.** *📋 Save as template…* next to every Start button keeps the test's settings under a name, with an
+  optional note and, if ticked, the device it is always for. *📋 Templates* at the top lists them: **fill in the form**
+  again (every choice, including packet sizes, QoS classes, Y.1564 services and port pairs) to check or change it,
+  **run** it now, add it to the **queue**, **schedule** it, rename or delete it. Templates are checked when saved and are
+  part of backups.
+- Scripts: `POST /api/run` with `{"template": "<name or id>"}`, and `/api/templates` to list, save, run, queue, rename and delete.
+
+**Changed**
+- The header menu stays on one line on narrower screens (1280–1500 px).
+
+---
+
 ## 1.26.0 (2026-12-11): compare many runs
 
 **Added**

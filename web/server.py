@@ -223,7 +223,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _run_api(self, body):
         """Start a test (or repeat a saved one); with wait=true, answer only when it has finished."""
-        if body.get("from_result"):
+        if body.get("template"):
+            kind, params, device, version = self.templates.request(str(body["template"]), body.get("device"), body.get("version"))
+            params = dict(params, **(body.get("params") or {}))
+            body = {k: v for k, v in body.items() if k not in ("device", "version")}
+        elif body.get("from_result"):
             kind, params, device, version = self.engine.repeat_request(str(body["from_result"]))
             params = dict(params, **(body.get("params") or {}))
         else:
@@ -515,6 +519,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.sched.list())
+        if p == "/api/templates":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.templates.list())
         if p == "/api/tokens":
             if not self._cookie_authed():
                 return self._send(401, {"error": "sign in on the page to manage tokens"})
@@ -699,6 +707,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "not found"})
             if p == "/api/schedules":
                 return self._send(200, self.sched.save(body))
+            if p == "/api/templates":
+                return self._send(200, self.templates.save(body))
+            if p.startswith("/api/templates/"):
+                tid, _, act = p[len("/api/templates/"):].partition("/")
+                if act == "delete":
+                    self.templates.delete(tid)
+                    return self._send(200, {"ok": True})
+                if act == "rename":
+                    return self._send(200, self.templates.rename(tid, body.get("name"), body.get("note")))
+                if act in ("run", "queue"):
+                    kind, params, device, version = self.templates.request(tid, body.get("device"), body.get("version"))
+                    if act == "queue":
+                        return self._send(200, self.queue.add({"kind": kind, "params": params, "device": device, "version": version}))
+                    return self._send(200, {"id": self.engine.start(kind, params, device, version), "device": device})
+                return self._send(404, {"error": "not found"})
             if p.startswith("/api/schedules/"):
                 sid, _, act = p[len("/api/schedules/"):].partition("/")
                 if act == "delete":
@@ -770,10 +793,11 @@ def main():
     from engine import Engine
     Handler.conf = conf
     Handler.engine = Engine(DATA)
-    from automation import TokenStore, Scheduler, Queue
+    from automation import TokenStore, Scheduler, Queue, TemplateStore
     Handler.tokens = TokenStore(DATA)
     Handler.queue = Queue(Handler.engine, DATA)
     Handler.sched = Scheduler(Handler.engine, DATA, Handler.queue)
+    Handler.templates = TemplateStore(Handler.engine, DATA)
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])

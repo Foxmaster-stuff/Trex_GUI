@@ -116,6 +116,14 @@ function renderHardware() {
 // ------------------------------------------------------------------ schedules and API tokens
 $$('.schedbtn:not(.queuebtn)').forEach((b) => b.onclick = () => { pendingSched = true; $('#' + b.dataset.form).requestSubmit(); pendingSched = false; });
 $$('.queuebtn').forEach((b) => b.onclick = () => { pendingQueue = true; $('#' + b.dataset.form).requestSubmit(); pendingQueue = false; });
+// the settings a form would start, without starting anything (null if the form refuses them)
+function grabSettings(formId) {
+  let got = null;
+  pendingGrab = (x) => { got = x; };
+  $('#' + formId).requestSubmit();
+  pendingGrab = null;
+  return got;
+}
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const dt = (t) => t ? new Date(t * 1000).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '–';
 const toLocalInput = (t) => { const d = new Date(t * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
@@ -504,9 +512,10 @@ function syncAstfMode() {
 }
 ['#cpsStart', '#cpsTop', '#cpsTrial', '#cpsPrec', '#concTarget', '#concRamp', '#concHold'].forEach((q) => $(q).addEventListener('input', syncAstfMode));
 $$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
-let pendingSched = false, pendingQueue = false;
+let pendingSched = false, pendingQueue = false, pendingGrab = null;
 async function startTest(kind, params, msg) {
   msg.textContent = ''; msg.classList.remove('ok');
+  if (pendingGrab) { const f = pendingGrab; pendingGrab = null; f({kind, params}); return; }    // only the settings are wanted
   if (pendingSched) { pendingSched = false; openSched({kind, params, device: $('#devName').value.trim(), version: $('#devVersion').value.trim()}); return; }
   if (pendingQueue) {
     pendingQueue = false;
@@ -1565,6 +1574,136 @@ function renderVlan(T) {
     + `<div class="explain"><b>How it works:</b> each port sent 20 broadcasts and 20 frames to the other port in every VLAN, slowly, and both ports captured what arrived.
       Every frame carries a mark saying who sent it and in which VLAN, so a frame that comes out in another VLAN is caught. ${T.result && T.result.capture ? `<a href="/api/results/${encodeURIComponent(T.id)}/capture.pcap">Download the capture</a> (${int(T.result.capture.count)} frames, opens in Wireshark).` : ''}</div>`;
 }
+
+// ------------------------------------------------------------------ templates
+// A template keeps kind + params (what runs) and a snapshot of the form (to fill it in again): every field with an id,
+// every button group, and the lists kept in variables (packet sizes, mix, QoS classes, Y.1564 services, port pairs).
+const TPL_TAB = {stlForm: 'stl', sweepForm: 'sweep', astfForm: 'astf', suiteForm: 'suite', soakForm: 'soak'};
+let TPLS = [];
+function formSnap(formId) {
+  const f = $('#' + formId), t = TPL_TAB[formId], fields = {}, segs = {};
+  $$('input[id], select[id], textarea[id]', f).forEach((e) => { if (e.type !== 'file') fields[e.id] = e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value; });
+  $$('.seg[data-name], .cards[data-name]', f).forEach((g) => { const b = $('.on', g); if (b) segs[g.dataset.name] = b.dataset.v; });
+  const state = {pairs: pairSel[t] || null};
+  if (t === 'stl') Object.assign(state, {mix: mixRows(), qos: qosClasses.map((c) => ({...c})), y: yServices.map((c) => ({...c}))});
+  if (t === 'sweep') state.sizes = sweepSizes.map((x) => ({...x}));
+  return {tab: t, form: formId, fields, segs, state};
+}
+const tplSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function formLoad(snap) {
+  const f = $('#' + snap.form);
+  setTab(snap.tab);
+  const groups = Object.entries(snap.segs || {}).sort(([a], [b]) => ($(`[data-name="${b}"]`, f)?.classList.contains('cards') ? 1 : 0) - ($(`[data-name="${a}"]`, f)?.classList.contains('cards') ? 1 : 0));
+  for (const [name, v] of groups) {                     // the mode cards first: they show and hide the other fields
+    const b = $(`[data-name="${name}"] [data-v="${CSS.escape(v)}"]`, f);
+    if (b && !b.classList.contains('on')) b.click();
+  }
+  const st = snap.state || {};
+  if (st.mix && st.mix.length) setMixRows(st.mix);
+  if (st.qos) { qosClasses = st.qos.map((c) => ({...c})); drawQos(); }
+  if (st.y) { yServices = st.y.map((c) => ({...c})); drawY(); }
+  if (st.sizes) { sweepSizes = st.sizes.map((x) => ({...x})); drawSizeChips(); }
+  pairSel[snap.tab] = st.pairs ? st.pairs.filter((k) => k < npairs()) : null;
+  if (pairSel[snap.tab] && (!pairSel[snap.tab].length || pairSel[snap.tab].length === npairs())) pairSel[snap.tab] = null;
+  pairSig = ''; renderPairChips();
+  const missing = [], until = Date.now() + 3000;
+  for (const [id, v] of Object.entries(snap.fields || {})) {
+    const e = document.getElementById(id);
+    if (!e || !f.contains(e)) continue;
+    if (e.tagName === 'SELECT' && ![...e.options].some((o) => o.value === v)) {
+      // a list that fills in later (capture files): wait for it, if it is shown, sharing 3 s in all
+      while (e.offsetParent && Date.now() < until && ![...e.options].some((o) => o.value === v)) await tplSleep(100);
+      if (![...e.options].some((o) => o.value === v)) { if (e.offsetParent) missing.push(id); continue; }
+    }
+    if (e.type === 'checkbox' || e.type === 'radio') { if (e.checked !== v) { e.checked = v; e.dispatchEvent(new Event('change', {bubbles: true})); } }
+    else if (e.value !== v) { e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); }
+  }
+  updateEstimate(); updateRateHelp(); updateSuitePlan(); render();
+  return missing;
+}
+async function loadTemplates() {
+  try { TPLS = await api('/api/templates'); } catch (x) { $('#tplList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
+  renderTemplates();
+}
+function renderTemplates() {
+  const q = $('#tplSearch').value.trim().toLowerCase();
+  const rows = TPLS.filter((t) => !q || [t.name, t.note, t.title, t.device, KIND_NAME[t.kind]].join(' ').toLowerCase().includes(q));
+  const used = (t) => t.used ? `used ${dt(t.used)}${t.runs > 1 ? `, ${t.runs} times` : ''}` : 'not used yet';
+  if (!TPLS.length) { $('#tplList').innerHTML = '<p class="empty">No templates yet. Set up a test, then press <b>📋 Save as template…</b> next to its Start button.</p>'; return; }
+  $('#tplList').innerHTML = `<table class="res tpl"><thead><tr><th>Name</th><th>Test</th><th>Device</th><th></th></tr></thead><tbody>
+    ${rows.map((t) => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.name)}</b>${t.note ? `<small>${esc(t.note)}</small>` : ''}<small class="muted">${used(t)}</small></td>
+      <td>${esc(KIND_NAME[t.kind] || t.kind)}<small>${esc((t.title || '').replace(/^[^:]*: /, ''))}${t.duration ? ` · about ${secs(t.duration)}` : ''}</small></td>
+      <td>${t.device ? esc(t.device) : `<span class="muted" title="Runs on the device named at the top of the page">the page's device</span>`}</td>
+      <td class="act tplact">${t.form ? '<button type="button" class="linkbtn" data-a="load" title="Fill in the form with these settings, to check or change them before starting">Fill in form</button>' : ''}
+        <button type="button" class="linkbtn" data-a="run" title="Start this test now">▶ Run</button>
+        <button type="button" class="linkbtn" data-a="queue" title="Run it after the tests that are running or waiting">＋ Queue</button>
+        <button type="button" class="linkbtn" data-a="sched" title="Run it later or regularly">🕑 Schedule</button>
+        <button type="button" class="linkbtn" data-a="rename">Rename</button>
+        <button type="button" class="linkbtn del" data-a="del">Delete</button></td></tr>`).join('')}</tbody></table>`;
+}
+$('#btnTpl').onclick = () => { $('#tplMsg').textContent = ''; $('#dlgTpl').showModal(); loadTemplates(); };
+$('#tplSearch').addEventListener('input', renderTemplates);
+$('#tplList').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-a]'); if (!b) return;
+  const t = TPLS.find((x) => x.id === b.closest('tr').dataset.id); if (!t) return;
+  const msg = $('#tplMsg'); msg.textContent = ''; msg.classList.remove('ok');
+  const dev = {device: $('#devName').value.trim(), version: $('#devVersion').value.trim()};
+  try {
+    if (b.dataset.a === 'load') {
+      if (S && S.test && ['running', 'switching', 'stopping'].includes(S.state)) throw new Error('A test is running: wait until it ends, then fill in the form.');
+      $('#dlgTpl').close();
+      if (t.device && t.device !== dev.device) { $('#devName').value = t.device; $('#devName').dispatchEvent(new Event('input', {bubbles: true})); }
+      const missing = await formLoad(t.form);
+      const m = $('#' + TPL_TAB[t.form.form].replace(/^/, '') + 'Msg');
+      if (m) { m.textContent = `Filled in from the template "${t.name}"${missing.length ? ' (some choices no longer exist, such as a deleted capture file: check them)' : ''}. Check the settings, then start.`; m.classList.toggle('ok', !missing.length); }
+      $('#' + t.form.form).scrollIntoView({behavior: 'smooth', block: 'start'});
+    } else if (b.dataset.a === 'run') {
+      if (!confirm(`Start "${t.name}" now${t.device || dev.device ? ` on ${t.device || dev.device}` : ''}?`)) return;
+      await api(`/api/templates/${encodeURIComponent(t.id)}/run`, dev);
+      $('#dlgTpl').close(); samples = []; testId = null; setTab(TPL_TAB[(t.form || {}).form] || PANEL_OF[t.kind] || tab); poll();
+    } else if (b.dataset.a === 'queue') {
+      const it = await api(`/api/templates/${encodeURIComponent(t.id)}/queue`, dev);
+      msg.textContent = `"${t.name}" added to the queue as number ${it.position} in line.`; msg.classList.add('ok'); poll(); loadTemplates();
+    } else if (b.dataset.a === 'sched') {
+      $('#dlgTpl').close();
+      openSched({kind: t.kind, params: t.params, device: t.device || dev.device, version: t.device && t.device !== dev.device ? '' : dev.version, title: t.title});
+      $('#sName').value = t.name;
+    } else if (b.dataset.a === 'rename') {
+      const name = prompt('New name for the template', t.name); if (name == null) return;
+      const note = prompt('Note (optional)', t.note || ''); if (note == null) return;
+      await api(`/api/templates/${encodeURIComponent(t.id)}/rename`, {name, note}); loadTemplates();
+    } else if (b.dataset.a === 'del') {
+      if (!confirm(`Delete the template "${t.name}"? Results and schedules made from it stay.`)) return;
+      await api(`/api/templates/${encodeURIComponent(t.id)}/delete`, {}); loadTemplates();
+    }
+  } catch (x) { msg.textContent = x.message; }
+});
+let tplJob = null;
+$$('.tplbtn').forEach((b) => b.onclick = () => {
+  const form = b.dataset.form, got = grabSettings(form);
+  if (!got) return;                                   // the form showed what is wrong
+  tplJob = {...got, form: formSnap(form)};
+  const dev = $('#devName').value.trim();
+  $('#tsWhat').textContent = `${KIND_NAME[got.kind] || got.kind}: every setting of this form.`;
+  $('#tsName').value = ''; $('#tsNote').value = ''; $('#tsMsg').textContent = '';
+  $('#tsDevRow').hidden = !dev; $('#tsDevName').textContent = dev; $('#tsDev').checked = false;
+  $('#dlgTplSave').showModal(); $('#tsName').focus();
+});
+$('#tplSaveForm').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  const body = {...tplJob, name: $('#tsName').value.trim(), note: $('#tsNote').value.trim(), device: $('#tsDev').checked ? $('#devName').value.trim() : ''};
+  try {
+    try { await api('/api/templates', body); }
+    catch (x) {
+      if (!/already exists/.test(x.message) || !confirm(`${x.message}. Replace it with these settings?`)) throw x;
+      await api('/api/templates', {...body, replace: true});
+    }
+    $('#dlgTplSave').close();
+    const m = $('#' + TPL_TAB[tplJob.form.form] + 'Msg');
+    if (m) { m.textContent = `Saved as the template "${body.name}". Find it under 📋 Templates at the top.`; m.classList.add('ok'); }
+  } catch (x) { $('#tsMsg').textContent = x.message; }
+});
 
 // ------------------------------------------------------------------ device name
 $('#devName').value = localStorage.getItem('device') || '';

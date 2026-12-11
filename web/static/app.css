@@ -26,6 +26,9 @@ input[type=number] { width: 130px; }
 .menu { margin-left: auto; display: flex; gap: 4px; }
 .ghost { background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; }
 .ghost:hover { background: var(--bg); color: var(--text); }
+.menu .ghost, #engine { white-space: nowrap; }
+@media (max-width: 1500px) { .top { gap: 12px; } .menu { gap: 0; } .menu .ghost { padding: 6px 7px; font-size: 14px; } }
+@media (max-width: 1340px) { .menu .ghost { padding: 6px 5px; font-size: 13px; } .brand .host { display: none; } }
 .brand .vlink { position: relative; font-size: 12.5px; font-weight: 500; color: var(--accent); text-decoration: none; white-space: nowrap; padding: 2px 4px; border-radius: 6px; }
 .brand .vlink:hover { background: var(--bg); text-decoration: underline; }
 .brand .vlink #verText { color: var(--muted); }
@@ -348,7 +351,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 #dlgBackup .row { display: flex; gap: 10px; margin-top: 8px; }
 
 /* read-only sign-in */
-body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
+body.ro .tplbtn, body.ro .tplact button:not([data-a="load"]), body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
 body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }
@@ -451,3 +454,12 @@ ul.ywhy { font-size: 13px; padding-left: 18px; }
 ul.ywhy li { margin: 3px 0; }
 label.inl { display: flex; gap: 8px; align-items: center; font-weight: 400; margin-top: 8px; }
 label.inl input { width: auto; }
+
+/* templates */
+#dlgTpl { width: min(1100px, 96vw); }
+#tplSearch { width: 100%; margin: 6px 0 10px; }
+table.tpl td small { display: block; }
+table.tpl td.act { white-space: normal; text-align: right; }
+table.tpl td.act .linkbtn { margin-left: 8px; }
+#dlgTplSave label.check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+#dlgTplSave label.check input { display: inline-block; width: auto; margin: 0; }

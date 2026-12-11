@@ -39,7 +39,7 @@
     <li><a href="#suites">Test suites</a></li>
     <li><a href="#results">Results and reports</a></li>
     <li><a href="#tester">Is the tester the limit?</a></li>
-    <li><a href="#auto">Queue, schedules, alerts and the API</a></li>
+    <li><a href="#auto">Templates, queue, schedules, alerts and the API</a></li>
     <li><a href="#access">Access and security</a></li>
     <li><a href="#backup">Backup and cleanup</a></li>
     <li><a href="#admin">For administrators</a></li>
@@ -477,7 +477,21 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">21. Queue, schedules, alerts and the API</h2>
+<h2 id="auto">21. Templates, queue, schedules, alerts and the API</h2>
+<h3 id="templates">Templates</h3>
+<p>A template is a test setup kept under a name, such as <i>Firewall acceptance, 64 B blast</i> or <i>VLAN check, office trunk</i>, so the same test is run
+  the same way every time, by anyone. Set the test up on its tab and press <i>📋 Save as template…</i> next to the Start button; give it a name and, if you like, a note.
+  Tick <i>Always for …</i> to tie it to the device named at the top of the page; without that, it runs on whatever device the page names when you use it
+  (the version typed there goes with it only when it is the same device).</p>
+<p><b>📋 Templates</b> at the top of the page lists them, with when each was last used. For each one:</p>
+<ul>
+  <li><b>Fill in form</b> opens its tab and sets every choice again (the kind of test, sizes, speeds, port pairs, QoS classes, Y.1564 services …), to check or change
+    something before pressing Start. Save it again under the same name to update the template.</li>
+  <li><b>▶ Run</b> starts it now; <b>＋ Queue</b> adds it to the queue; <b>🕑 Schedule</b> opens the schedule dialog with it.</li>
+  <li><b>Rename</b> and <b>Delete</b>. Deleting a template keeps its results and the schedules made from it.</li>
+</ul>
+<p>Templates are checked like a test start when they are saved, so one that would not run cannot be saved. They are part of the <a href="#backup">backup</a>.
+  A template whose capture file was deleted later says so when its form is filled in. Read-only users can see templates but not use or change them.</p>
 <h3 id="queue">The queue</h3>
 <p>To run several tests one after another, set up each one on its tab and press <i>＋ Add to queue</i> next to the Start button, for example a strict RFC&nbsp;2544 run,
   then a failover test, then a long test overnight. You can also add tests while another test is running: the settings on every tab stay editable.</p>
@@ -508,7 +522,10 @@
   <thead><tr><th>Call</th><th>What it does</th></tr></thead>
   <tbody>
     <tr><td><code>POST /api/run</code></td><td>Run a test and wait for the verdict: <code>{"kind": "suite", "params": {"suite": "quick"}, "device": "FW-01", "wait": true}</code>,
-      or repeat a saved result's settings with <code>{"from_result": "&lt;id&gt;", "wait": true}</code>. Returns ok, status, headline, key numbers, <i>worse than last time</i> and the report link. Good for a CI pipeline.</td></tr>
+      repeat a saved result's settings with <code>{"from_result": "&lt;id&gt;", "wait": true}</code>, or run a template by name or id with
+      <code>{"template": "Nightly firewall check", "wait": true}</code> (add <code>params</code> to change some settings, <code>device</code> for a template without one). Returns ok, status, headline, key numbers, <i>worse than last time</i> and the report link. Good for a CI pipeline.</td></tr>
+    <tr><td><code>GET /api/templates</code>, <code>POST /api/templates</code>, <code>POST /api/templates/&lt;id&gt;/run|queue|rename|delete</code></td><td>List templates; save one
+      (<code>name</code>, <code>kind</code>, <code>params</code>, optional <code>device</code> and <code>note</code>; <code>replace: true</code> to overwrite one with the same name); run it now, queue it, rename or delete it.</td></tr>
     <tr><td><code>POST /api/start</code>, <code>POST /api/stop</code></td><td>Start a test without waiting; stop the running test (add <code>{"pause_queue": true}</code> to pause the queue as well).</td></tr>
     <tr><td><code>POST /api/queue</code>, <code>GET /api/queue</code></td><td>Add a test to the queue (same <code>kind</code>, <code>params</code>, <code>device</code>, <code>version</code> as <code>/api/start</code>); see the queue.
       Also <code>POST /api/queue/settings</code> with <code>{"paused": true}</code> or <code>{"alert": "fail"}</code>, <code>/api/queue/clear</code>, <code>/api/queue/&lt;id&gt;/delete</code>.</td></tr>
@@ -523,7 +540,7 @@
 </table>
 <p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
-  set the test up on the page, run it once, and use <code>from_result</code> with its id.</p>
+  set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->
 <h2 id="access">22. Access and security</h2>

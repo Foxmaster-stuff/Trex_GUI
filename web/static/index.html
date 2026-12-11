@@ -17,6 +17,7 @@
   <div id="engine" class="pill" title="Status of the traffic engine"><i></i><span>Connecting…</span></div>
   <div class="menu">
     <a class="ghost dashlink" href="/dashboard" target="_blank" title="Live view for a wall screen, and trends over time">▦ Dashboard</a>
+    <button class="ghost" id="btnTpl" title="Saved test setups: run one, queue it or fill in its form again">📋 Templates</button>
     <button class="ghost" id="btnAuto" title="Scheduled tests and the API for scripts">🕑 Automation</button>
     <button class="ghost" id="btnBackup" title="Download or restore everything the tester has saved, and clean up old results">💾 Backup</button>
     <button class="ghost" id="btnHelp">How it works</button>
@@ -363,6 +364,7 @@
         <button type="submit" class="primary big" id="stlStart">▶ Start test</button>
         <button type="button" class="schedbtn" data-form="stlForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="schedbtn queuebtn" data-form="stlForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="stlForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
         <button type="button" class="danger big" id="stlStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="stlMsg" role="alert"></p>
@@ -618,6 +620,7 @@
         <button type="submit" class="primary big" id="sweepStart">▶ Start sweep</button>
         <button type="button" class="schedbtn" data-form="sweepForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="schedbtn queuebtn" data-form="sweepForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="sweepForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
         <button type="button" class="danger big" id="sweepStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="sweepMsg" role="alert"></p>
@@ -753,6 +756,7 @@
         <button type="submit" class="primary big" id="astfStart">▶ Start test</button>
         <button type="button" class="schedbtn" data-form="astfForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="schedbtn queuebtn" data-form="astfForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="astfForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
         <button type="button" class="danger big" id="astfStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="astfMsg" role="alert"></p>
@@ -839,6 +843,7 @@
         <button type="submit" class="primary big" id="suiteStart">▶ Start suite</button>
         <button type="button" class="schedbtn" data-form="suiteForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="schedbtn queuebtn" data-form="suiteForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="suiteForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
         <button type="button" class="danger big" id="suiteStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="suiteMsg" role="alert"></p>
@@ -975,6 +980,7 @@
         <button type="submit" class="primary big" id="soakStart">▶ Start long test</button>
         <button type="button" class="schedbtn" data-form="soakForm" title="Run these settings later or regularly">🕑 Schedule…</button>
         <button type="button" class="schedbtn queuebtn" data-form="soakForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="soakForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
         <button type="button" class="danger big" id="soakStop" hidden>■ Stop</button>
       </div>
       <p class="formmsg" id="soakMsg" role="alert"></p>
@@ -1098,6 +1104,31 @@
       <button class="secondary" value="pause">Stop and pause the queue</button>
       <button class="secondary" value="cancel">Cancel</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="dlgTplSave">
+  <form method="dialog" id="tplSaveForm">
+    <h2>Save as template</h2>
+    <p class="sub" id="tsWhat"></p>
+    <label>Name<input id="tsName" maxlength="80" required placeholder="e.g. Firewall acceptance, 64 B blast"></label>
+    <label class="sm">Note, optional<input id="tsNote" maxlength="500" placeholder="e.g. Run after every firmware update"></label>
+    <label class="check" id="tsDevRow"><input type="checkbox" id="tsDev"><span>Always for <b id="tsDevName"></b>, whatever device the page names</span></label>
+    <p class="help">A template keeps every setting of this form. Without a device it runs on whatever device is named at the top of the page.
+      Find your templates under <b>📋 Templates</b> at the top: run one, add it to the queue, schedule it, or fill in its form again to change something.</p>
+    <p class="formmsg" id="tsMsg" role="alert"></p>
+    <div class="actions"><button class="primary" value="ok">Save template</button><button class="secondary" value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgTpl" class="wide">
+  <form method="dialog">
+    <h2>Templates</h2>
+    <p class="sub">Saved test setups. Make one with <b>📋 Save as template…</b> next to the Start button of any test.</p>
+    <input type="search" id="tplSearch" placeholder="Search templates…" aria-label="Search templates">
+    <div id="tplList"></div>
+    <p class="formmsg" id="tplMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel">Close</button></div>
   </form>
 </dialog>
 

@@ -174,6 +174,46 @@ START = r"""
 })
 """
 
+TPL_SAVE = r"""
+(async (tab, group, mode, form, name) => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  document.querySelector(`[data-tab="${tab}"]`).click(); await sleep(120);
+  if (group) { document.querySelector(`[data-name="${group}"] [data-v="${mode}"]`).click(); await sleep(120); }
+  const set = (id, v) => { const e = document.getElementById(id); if (!e) return; e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); };
+  // change some settings away from the defaults, so filling in again has something to restore
+  if (mode === 'blast') { document.querySelector('[data-name="frame_size"] [data-v="custom"]').click(); set('customSize', '777'); set('duration', '37'); }
+  if (mode === 'vlan') { set('vlAllow', '11, 12'); set('vlBlock', '40-42'); document.querySelector('[data-name="vluntag"] [data-v="block"]').click(); }
+  if (mode === 'sweep' || mode === 'rfc' || mode === 'burst') { const c = [...document.querySelectorAll('#sweepForm .chips button')].find((b) => b.textContent.trim().startsWith('256')); if (c) c.click(); }
+  if (tab === 'soak') set('soakHours', '3');
+  document.querySelector(`.tplbtn[data-form="${form}"]`).click(); await sleep(150);
+  if (!document.getElementById('dlgTplSave').open) throw new Error('no save dialog for ' + mode + ': ' + document.getElementById(tab + 'Msg').textContent);
+  document.getElementById('tsName').value = name;
+  document.querySelector('#tplSaveForm button.primary').click();
+  for (let i = 0; i < 40 && document.getElementById('dlgTplSave').open; i++) await sleep(100);
+  if (document.getElementById('dlgTplSave').open) throw new Error(document.getElementById('tsMsg').textContent);
+  return true;
+})
+"""
+
+TPL_LOAD = r"""
+(async (tab, group, other, form, name) => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  document.querySelector(`[data-tab="${tab}"]`).click(); await sleep(100);
+  if (group && other) { document.querySelector(`[data-name="${group}"] [data-v="${other}"]`).click(); await sleep(100); }   // somewhere else first
+  document.getElementById('btnTpl').click();
+  let row = null;
+  for (let i = 0; i < 40 && !row; i++) { await sleep(100); row = [...document.querySelectorAll('#tplList tr[data-id]')].find((r) => r.querySelector('b').textContent === name); }
+  if (!row) throw new Error('template not listed: ' + name);
+  row.querySelector('[data-a="load"]').click();
+  const msg = document.getElementById(tab + 'Msg');
+  for (let i = 0; i < 60 && !msg.textContent.includes('Filled in'); i++) await sleep(100);
+  if (!msg.textContent.includes('Filled in')) throw new Error('the form was not filled in: ' + document.getElementById('tplMsg').textContent);
+  const got = grabSettings(form);
+  if (!got) throw new Error('the filled-in form does not start: ' + document.getElementById(tab + 'Msg').textContent);
+  return JSON.stringify(got);
+})
+"""
+
 
 @unittest.skipUnless(CHROME, "no Chrome or Chromium found (set CHROME=/path/to/chrome)")
 class Pages(unittest.TestCase):
@@ -181,6 +221,7 @@ class Pages(unittest.TestCase):
     def setUpClass(cls):
         s = harness.start_server()
         cls.url, cls.engine = s["url"], s["H"].engine
+        cls.H = s["H"]
         c = Client(cls.url)
         assert c.login()[0] == 200
         cls.cookie = c.cookie.split("=", 1)[1]
@@ -376,6 +417,36 @@ class Pages(unittest.TestCase):
         finally:
             for r in recs:
                 self.engine.delete_result(r["id"])
+
+    def test_8_templates_fill_in_the_form_again(self):
+        """Every kind of form: save it as a template, go elsewhere, fill it in again: it must start exactly the saved settings."""
+        for t in self.H.templates.list():
+            self.H.templates.delete(t["id"])
+        cases = (("stl", "stlmode", "blast", "qos", "stlForm"), ("stl", "stlmode", "qos", "blast", "stlForm"),
+                 ("stl", "stlmode", "y1564", "blast", "stlForm"), ("stl", "stlmode", "failover", "blast", "stlForm"),
+                 ("sweep", "sweepmode", "sweep", "mac", "sweepForm"), ("sweep", "sweepmode", "burst", "sweep", "sweepForm"),
+                 ("sweep", "sweepmode", "rfc", "sweep", "sweepForm"), ("sweep", "sweepmode", "mac", "sweep", "sweepForm"),
+                 ("sweep", "sweepmode", "vlan", "sweep", "sweepForm"), ("astf", "astfmode", "astf", "cpsmax", "astfForm"),
+                 ("astf", "astfmode", "cpsmax", "astf", "astfForm"), ("astf", "astfmode", "concmax", "astf", "astfForm"),
+                 ("suite", "suite", "firewall", "quick", "suiteForm"), ("soak", None, None, None, "soakForm"))
+        self.open("/")
+        try:
+            for tab, group, mode, other, form in cases:
+                name = ("T %s %s" % (tab, mode or "")).strip()
+                with self.subTest(template=name):
+                    self.assertTrue(self.dt.js("%s(%s)" % (TPL_SAVE, ", ".join(json.dumps(x) for x in (tab, group, mode, form, name)))))
+                    saved = [t for t in self.H.templates.list() if t["name"] == name][0]
+                    got = json.loads(self.dt.js("%s(%s)" % (TPL_LOAD, ", ".join(json.dumps(x) for x in (tab, group, other, form, name)))))
+                    self.assertEqual(got["kind"], saved["kind"])
+                    self.assertEqual(got["params"], saved["params"])
+                    self.assertNoErrors(name)
+            blast = [t for t in self.H.templates.list() if t["name"] == "T stl blast"][0]["params"]
+            self.assertEqual((blast["frame_size"], blast["duration"]), (777, 37))
+            vl = [t for t in self.H.templates.list() if t["name"] == "T sweep vlan"][0]["params"]
+            self.assertEqual((vl["allowed"], vl["blocked"], vl["untagged"]), ("11, 12", "40-42", "block"))
+        finally:
+            for t in self.H.templates.list():
+                self.H.templates.delete(t["id"])
 
 
 if __name__ == "__main__":

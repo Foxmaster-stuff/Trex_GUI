@@ -15,6 +15,7 @@ import time
 SETTINGS = {                     # file -> what it is (shown in the restore dialog)
     "targets.json": "Targets",
     "schedules.json": "Schedules",
+    "templates.json": "Test templates",
     "alerts.json": "Alert settings (e-mail and chat)",
     "tokens.json": "API tokens",
     "ports.json": "Port settings (IP addresses, device type)",
