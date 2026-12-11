@@ -202,12 +202,12 @@
 <h2 id="y1564">8. Service test (ITU-T Y.1564)</h2>
 <p><b>Answers:</b> is each service on a link delivered as agreed? This is the acceptance test for Ethernet and IP services from a carrier or a WAN:
   every service gets its agreed rate, and stays within the agreed loss, delay and delay variation.</p>
-<p><b>How it works:</b> you describe each service (up to 8): its DSCP value, packet size, its agreed rates and its limits. The test has two parts:</p>
+<p><b>How it works:</b> you describe each service (up to 8): its DSCP value, packet size, its agreed rates and its limits. Start from a preset (<i>Voice + video + data</i> or <i>One Ethernet service</i>) and change it, or add your own services with <i>+ Add a service</i>. The test has two parts:</p>
 <ol>
-  <li><b>Service configuration test</b>: each service alone, in steps up to its agreed rate (by default 25, 50, 75 and 100 % of the CIR), 60 seconds per step.
+  <li><b>Service configuration test</b>: each service alone, in steps up to its agreed rate (by default 25, 50, 75 and 100&nbsp;% of the CIR; change them under <i>Steps</i>), 60 seconds per step (Y.1564 asks for 60; shorter steps are fine for a quick check).
     Every step is checked against the service's limits. A service with an EIR is then sent at CIR + EIR: at least the CIR must get through.
     The <b>policing</b> step sends CIR + 125 % of the EIR (or 125 % of the CIR without EIR): the network should drop what is above CIR + EIR, and still deliver the CIR.</li>
-  <li><b>Service performance test</b>: all services together at their CIR for 15 minutes (or 2 or 24 hours), checked against the limits and for <b>availability</b>.</li>
+  <li><b>Service performance test</b>: all services together at their CIR for 15 minutes (or 2 or 24 hours, or leave it out), checked against the limits and for <b>availability</b>.</li>
 </ol>
 <table class="kv">
   <tr><th>CIR</th><td>Committed information rate: the rate the service must carry within its limits, in Mbit/s.</td></tr>
@@ -442,7 +442,7 @@
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
   <li><b>Download a backup</b>: one file with all results, targets, schedules, alert settings, API tokens and port settings (never the login password). Keep it private: it contains the alert e-mail password.
-    Scripts can fetch one every night with <code>GET /api/backup</code>.</li>
+    Scripts can fetch one every night with <code>GET /api/backup</code>. The <a href="#queue">queue</a> is not part of a backup.</li>
   <li><b>Restore</b> on this or another tester: results already there are kept and new ones added; you tick which settings to replace. Port settings are unticked when the backup comes from another tester.</li>
   <li><b>Clean up old results</b>: keep results forever or for 3 months to 3 years, and at most a number of results.</li>
 </ul>
@@ -481,6 +481,12 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
       On a switch, both ports must be in the same VLAN.</td></tr>
     <tr><td>A little loss at every speed</td><td>Often the device's own control traffic, or packets from other ports flooding in. Capture packets to see what else is on the ports.</td></tr>
     <tr><td>Realistic traffic: connections fail at once</td><td>A router or firewall needs routes for the client and server ranges (see <a href="#astf">Realistic traffic</a>), and the firewall rules must allow them.</td></tr>
+    <tr><td>The queue does not start the next test</td><td>It waits while any test runs, also one started by hand or by a schedule. Check that the Queue card does not say
+      <i>Paused</i> (press <i>Resume</i>).</td></tr>
+    <tr><td>Y.1564: every service fails the policing step</td><td>The path does not police: everything above CIR + EIR arrives. Expected through a plain switch or a link without a rate limit;
+      untick <i>Check policing</i>. On a carrier service, ask the carrier whether the policer is set up.</td></tr>
+    <tr><td>Y.1564: a service loses packets in the performance test, but not alone</td><td>The services together are more than the link or a queue in the path takes.
+      Check that the sum of the CIRs (shown under the services) fits the link, and that each DSCP value lands in the right queue.</td></tr>
     <tr><td>"Tester limit: …"</td><td>TRex itself could not keep up; see <a href="#tester">Is the tester the limit?</a></td></tr>
     <tr><td>The page says "Engine problem"</td><td>TRex did not start. An administrator can look at <code>journalctl -u trex-stl -n 50</code> (or <code>trex-astf</code>).</td></tr>
     <tr><td>Forgot the password</td><td>An administrator runs on the tester:
@@ -507,6 +513,11 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   <tr><th>DSCP</th><td>A number in each IP packet that marks its traffic class (46 = voice, 34 = video, 0 = normal). Devices use it to give priority.</td></tr>
   <tr><th>Back-to-back, burst</th><td>Packets sent at full line rate without gaps. How long a burst a device takes shows its buffer.</td></tr>
   <tr><th>Connections per second (CPS)</th><td>New TCP connections a firewall sets up per second.</td></tr>
+  <tr><th>Delay variation</th><td>In the Y.1564 test: the delay 99.9&nbsp;% of packets stayed within, minus the lowest delay (ITU-T Y.1541). Contracts often call it jitter or FDV.</td></tr>
+  <tr><th>CIR, EIR</th><td>Committed information rate: the rate a service is guaranteed. Excess information rate: extra the network may carry, without guarantee.</td></tr>
+  <tr><th>Policing</th><td>A device or carrier dropping traffic above the agreed rate.</td></tr>
+  <tr><th>Availability</th><td>The share of the time a service works. A service is unavailable after 10 seconds in a row with more than half its packets lost (ITU-T Y.1563).</td></tr>
+  <tr><th>Y.1564</th><td>The ITU-T standard for acceptance testing of Ethernet and IP services, per service and against the contract.</td></tr>
   <tr><th>RFC 2544</th><td>The standard method for benchmarking network devices: throughput, delay, frame loss and back-to-back.</td></tr>
   <tr><th>pcap, pcapng</th><td>Capture file formats of Wireshark and tcpdump.</td></tr>
 </table>
