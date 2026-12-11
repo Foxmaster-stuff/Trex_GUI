@@ -93,3 +93,11 @@ body.ro p.note.noprint { display: none; }
 .testerbox.limit { border-left-color: #c62828; background: #fdeeee; }
 .testerbox ul { margin: 6px 0; padding-left: 20px; }
 .testerbox small { color: #555; }
+
+/* packet capture after a failed test */
+ul.findings { list-style: none; padding: 0; margin: 10px 0 14px; display: grid; gap: 8px; }
+ul.findings li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
+ul.findings li > span { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; color: #fff; background: var(--accent); }
+ul.findings li.pass > span { background: var(--ok); } ul.findings li.fail > span { background: var(--bad); } ul.findings li.warn > span { background: var(--warn); }
+table.caprows td { font-size: 12.5px; padding: 3px 8px; }
+details > summary { cursor: pointer; color: var(--accent); font-weight: 600; margin: 6px 0; }

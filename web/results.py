@@ -753,10 +753,7 @@ class ResultStore:
             self.index.sort(key=lambda e: e["id"])
             while len(self.index) > self.max_results:
                 old = self.index.pop(0)
-                try:
-                    os.remove(self._path(old["id"]))
-                except OSError:
-                    pass
+                self._remove_files(old["id"])
             self._write(self.index_file, self.index)
 
     def list(self):
@@ -802,6 +799,24 @@ class ResultStore:
                 return x
         return None
 
+    # the packet capture after a failed test sits next to the result: <id>.pcap
+    def capture_file(self, rid):
+        p = self._path(rid)[:-5] + ".pcap"
+        return p if os.path.isfile(p) else None
+
+    def save_capture(self, rid, pkts, base):
+        import diagcap
+        p = self._path(rid)[:-5] + ".pcap"
+        diagcap.write_pcap(p, pkts, base)
+        return os.path.basename(p)
+
+    def _remove_files(self, rid):
+        for ext in (".json", ".pcap"):
+            try:
+                os.remove(self._path(rid)[:-5] + ext)
+            except OSError:
+                pass
+
     def get(self, rid):
         try:
             with open(self._path(rid)) as f:
@@ -827,19 +842,14 @@ class ResultStore:
             while len(self.index) > self.max_results:
                 old = self.index.pop(0)
                 n += 1
-                try:
-                    os.remove(self._path(old["id"]))
-                except OSError:
-                    pass
+                self._remove_files(old["id"])
             if n:
                 self._write(self.index_file, self.index)
         return n
 
     def delete(self, rid):
         with self.lock:
-            try:
-                os.remove(self._path(rid))
-            except FileNotFoundError:
-                pass
+            self._path(rid)                            # checks the id
+            self._remove_files(rid)
             self.index = [e for e in self.index if e["id"] != rid]
             self._write(self.index_file, self.index)

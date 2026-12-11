@@ -594,6 +594,7 @@ async function showOne(id) {
   } else {
     o += `<h2>Results</h2>${rec.kind === 'soak' && !rec.error ? soakSection(p, r, rec.soak || {}, rec.started) : resultSection(rec.kind, p, r, rec.samples, rec.error)}`;
   }
+  o += captureSection(rec);
   o += `<h2>Key numbers</h2>${metricsTable((rec.summary || {}).metrics, rec) || '<p class="note">None.</p>'}`;
   o += `<h2>Notes <span class="savestate noprint" id="saveState"></span></h2>
     <textarea id="notes" placeholder="Add notes for this test: device configuration, cabling, what changed since the last test…">${esc(rec.notes || '')}</textarea>
@@ -625,6 +626,35 @@ async function showOne(id) {
   $('#ver').addEventListener('input', save);
 }
 
+// the packet capture after a failed test: what happened to a few of its packets at a low rate
+function captureSection(rec) {
+  const c = rec.capture;
+  if (!c) return '';
+  if (c.error) return `<h2>Packet capture after the test</h2><p class="note">${esc(c.error)}</p>`;
+  const ic = {ok: '✔', fail: '✖', warn: '!', info: 'i'}, cls = {ok: 'pass', fail: 'fail', warn: 'warn', info: 'info'};
+  const vt = (c.variants || []).map((v) => `${int(v.size)} B${v.dscp ? `, DSCP ${v.dscp}` : ''}`).join(' and ');
+  let o = `<h2>Packet capture after the test</h2>
+    <p>The test failed, so right after it the tester sent ${int(c.per_dir)} of the test's own packets per direction (${esc(vt)}) again,
+      slowly (${int(c.rate_pps)} packets per second), and captured everything sent and received on the test's ports.
+      Loss that only happens at full speed does not show here; packets the device drops anyway, changes, sends to the wrong port or answers with an error do.</p>
+    <ul class="findings">${(c.findings || []).map((x) => `<li class="${cls[x.status] || 'info'}"><span>${ic[x.status] || 'i'}</span><div><b>${esc(x.title)}</b>${x.text ? `<br>${esc(x.text)}` : ''}</div></li>`).join('')}</ul>`;
+  if ((c.dirs || []).length) {
+    o += `<table><thead><tr><th>Direction</th><th>Sent</th><th>Arrived at the right port</th><th>Arrived elsewhere</th><th>Changed on the way</th></tr></thead><tbody>
+      ${c.dirs.map((d) => `<tr><td>Port ${d.tx} → ${d.rx}</td><td>${int(d.sent)}</td><td>${int(d.arrived)}</td>
+        <td>${Object.entries(d.elsewhere || {}).map(([p, n]) => `${int(n)} at port ${esc(p)}`).join(', ') || '–'}</td>
+        <td>${(d.changes || []).map((x) => esc(x.text.split(': ')[0])).join('; ') || (d.arrived ? 'Nothing' : '–')}</td></tr>`).join('')}</tbody></table>`;
+  }
+  if ((c.other || []).length) {
+    o += `<h3>Other packets the device sent</h3><table><thead><tr><th>What</th><th>Packets</th><th>At port</th></tr></thead><tbody>
+      ${c.other.map((x) => `<tr><td><span class="badge ${cls[x.status] || 'info'}">${x.status === 'info' ? 'normal' : x.status === 'warn' ? 'check' : 'problem'}</span> ${esc(x.text)}</td><td>${int(x.count)}</td><td>${(x.ports || []).join(', ')}</td></tr>`).join('')}</tbody></table>`;
+  }
+  o += `<p class="noprint"><a href="/api/results/${encodeURIComponent(rec.id)}/capture.pcap">Download the capture</a> (${int(c.count)} packets, pcap for Wireshark)${c.full ? '. The capture was full, so some packets are missing from it' : ''}.</p>`;
+  if ((c.rows || []).length) {
+    o += `<details class="noprint"><summary>The first ${c.rows.length} captured packets</summary><table class="caprows"><thead><tr><th>Time</th><th>Port</th><th></th><th>Bytes</th><th>Packet</th></tr></thead><tbody>
+      ${c.rows.map((r) => `<tr><td>${(+r.t).toFixed(3)} s</td><td>${r.port}</td><td>${r.dir === 'rx' ? 'received' : 'sent'}</td><td>${int(r.len)}</td><td>${esc(r.info)}</td></tr>`).join('')}</tbody></table></details>`;
+  }
+  return o;
+}
 function previousSection(rec) {
   const pv = rec.previous;
   if (!rec.device) return '<p class="note noprint">Give the device a name above, and the next test of it is compared with this one.</p>';

@@ -40,6 +40,7 @@ from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
+import diagcap  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -68,6 +69,14 @@ MAC_PG = 900                        # MAC table test: pg_id of the probe frames 
 MAC_PROBE_PPS = 50000               # probe frames per second
 MAC_FIRST = 1024                    # the table size search starts with this many addresses
 MAC_MAX = 1 << 24                   # at most 16,777,216 addresses per test
+# packet capture after a failed packet test: the test's own packets again, slowly, in service mode
+CAPTURE_KINDS = ("stl", "qos", "y1564", "sweep", "rfc2544", "burst", "soak")
+DIAG_PKTS = 100                      # packets per direction and packet type (fewer with many directions)
+DIAG_PPS = 100                       # per direction and packet type
+DIAG_BUDGET = 2000                   # packets sent in all
+DIAG_LIMIT = 6000                    # packets kept in the capture (sent + received + the device's own)
+DIAG_LISTEN = 1.0                    # seconds of listening before sending: STP, LLDP, ARP from the device
+DIAG_TAIL = 1.5                      # seconds of listening after the last packet: late answers, ICMP errors
 QOS_SAMPLE_PPS = 10000              # timestamped packets per class and port (the rest of the class is plain)
 QOS_PRESETS = {
     "voice_video": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 2, "priority": True},
@@ -855,7 +864,7 @@ class Engine(ChecksMixin):
             hw = self.hardware.get("ports", [])
             rec = {k: t.get(k) for k in ("id", "kind", "title", "device", "version", "started", "params", "request", "schedule", "queue",
                                          "result", "error",
-                                         "stopped_by_user", "duration")}
+                                         "stopped_by_user", "duration", "capture")}
             rec.update(notes="", ended=time.time(), host=self.hostname, mode=self.mode,
                        ports=[{"port": q, "cfg": self.port_cfg[q], "speed": self.port_info[q].get("speed"),
                                "hw": hw[q] if q < len(hw) else {}} for q in used if q < self.nports])
@@ -1977,6 +1986,7 @@ class Engine(ChecksMixin):
                 self._set("running", "Running")
                 self._check_links(plan["pairs"])
                 self._runner(kind)(plan, t)
+                self._maybe_capture(kind, plan, t)
             if self.state in ("running", "stopping"):
                 self._set("ready", "Ready")
         except Exception as e:
@@ -1987,6 +1997,118 @@ class Engine(ChecksMixin):
             self._set("ready" if ok else "error", "Ready" if ok else "Traffic engine problem: %s" % e)
         finally:
             self._finish(t)
+
+    # ------------------------------------------------------------------ packet capture after a failed test
+    def _maybe_capture(self, kind, plan, t):
+        """A failed packet test sends a few of its own packets again, slowly, and captures what happens to them."""
+        if kind not in CAPTURE_KINDS or t.get("stopped_by_user") or t.get("error") or self._stop_req.is_set():
+            return
+        if (t.get("request") or {}).get("capture") in (False, 0, "off", "no"):
+            return
+        try:
+            if summarize(kind, t["params"], t.get("result"))["status"] != "fail":
+                return
+            dp = self._diag_plan(kind, plan)
+            if not dp:
+                return
+            cap = self._diag_capture(dp, t)
+            if cap:
+                t["capture"] = cap
+        except Exception as e:
+            traceback.print_exc()
+            t["capture"] = {"error": "The packet capture after the test did not work: %s" % e}
+        finally:
+            if t.get("phase") == "capturing":
+                t["phase"] = "done"
+
+    def _diag_plan(self, kind, plan):
+        """What to send: every direction of the test, with up to 4 packet types (size, DSCP) from its settings."""
+        if kind == "soak":
+            if plan.get("mode") != "stl":
+                return None
+            plan = plan["inner"]
+        if kind == "rfc2544":
+            plan = plan.get("sweep") or plan
+        dirs = [tuple(d) for d in plan.get("dirs") or []]
+        if not dirs:
+            return None
+        size_of = lambda v: int(v) if str(v).isdigit() else 512         # a class of mixed sizes (IMIX): 512 B
+        vs = [(size_of(c.get("size")), int(c.get("dscp") or 0)) for c in (plan.get("classes") or plan.get("services") or [])]
+        if not vs:
+            sizes = [sz for sz, _ in plan.get("mix") or []] or list(plan.get("sizes") or []) or [plan.get("size") or 512]
+            sizes = sorted(set(int(x) for x in sizes))
+            vs = [(sz, None) for sz in ([sizes[0], sizes[-1]] if len(sizes) > 1 else sizes)]
+        vs = list(dict.fromkeys(vs))[:4]
+        per = max(10, min(DIAG_PKTS, DIAG_BUDGET // (len(dirs) * len(vs))))
+        return {"dirs": dirs, "opts": dict(plan.get("pkt") or {}), "variants": vs, "count": per}
+
+    def _diag_streams(self, dp):
+        """{sending port: [streams]}: each packet type once per direction, marked so the capture can tell them apart."""
+        out = {}
+        for tx, rx in dp["dirs"]:
+            for i, (size, dscp) in enumerate(dp["variants"]):
+                sport = 4000 + i
+                head = len(self._pkt(tx, rx, 0, dp["opts"], sport, 5003, dscp=dscp, payload=b""))
+                body = diagcap.MARK + bytes([tx, i])
+                payload = body + b"x" * max(0, size - 4 - head - len(body))
+                pkt = self._pkt(tx, rx, size, dp["opts"], sport, 5003, dscp=dscp, payload=payload)
+                out.setdefault(tx, []).append(STLStream(packet=STLPktBuilder(pkt=pkt), name="cap%d_%d" % (tx, i),
+                                                        mode=STLTXSingleBurst(total_pkts=dp["count"], pps=DIAG_PPS)))
+        return out
+
+    def _diag_wait(self, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            if self._stop_req.is_set():
+                return False
+            time.sleep(0.1)
+        return True
+
+    def _diag_capture(self, dp, t):
+        c = self.client
+        dirs = dp["dirs"]
+        used = sorted({p for d in dirs for p in d})
+        t["phase"] = "capturing"
+        self._set("running", "The test failed: sending a few of its packets slowly to see what happens to them")
+        pkts, done = [], False
+        try:
+            with self.lock:
+                c.reset(ports=used)
+                self._apply_ports()
+                c.set_service_mode(ports=used, enabled=True)
+                streams = self._diag_streams(dp)
+                for tx, ss in streams.items():
+                    c.add_streams(ss, ports=[tx])
+                cap = c.start_capture(tx_ports=used, rx_ports=used, limit=DIAG_LIMIT)
+                started = time.time()
+            if self._diag_wait(DIAG_LISTEN):
+                with self.lock:
+                    c.start(ports=list(streams), force=True)
+                done = self._diag_wait(dp["count"] / float(DIAG_PPS) + DIAG_TAIL)
+            with self.lock:
+                try:
+                    c.stop(ports=list(streams))
+                except Exception:
+                    pass
+                c.stop_capture(cap["id"], output=pkts)
+        finally:
+            with self.lock:
+                try:
+                    c.set_service_mode(ports=used, enabled=False)
+                    c.remove_all_streams(ports=used)
+                except Exception:
+                    traceback.print_exc()
+        if not done:
+            return None                                     # stopped by hand
+        tags = {p: self._tags(p) for p in used}
+        l3 = {p: self.port_cfg[p]["mode"] == "L3" for p in used}
+        mine = {self.port_cfg[p].get(k) for p in range(self.nports) for k in ("ip", "ipv6") if self.port_cfg[p].get(k)}
+        per_dir = dp["count"] * len(dp["variants"])
+        an = diagcap.analyze(pkts, dirs, per_dir, tags, l3, mine, DIAG_PPS * len(dp["variants"]))
+        name = self.results.save_capture(t["id"], pkts, started)
+        return dict(an, file=name, count=len(pkts), full=len(pkts) >= DIAG_LIMIT, per_dir=per_dir,
+                    rate_pps=DIAG_PPS * len(dp["variants"]), rows=diagcap.rows(pkts, mine),
+                    variants=[{"size": sz, "dscp": dp["opts"].get("dscp", 0) if d is None else d} for sz, d in dp["variants"]])
 
     def _finish(self, t):
         """After every test: save it, send its alert, tell the queue, then mark it finished."""

@@ -136,6 +136,23 @@
 <p>In the same window, <i>Capture packets</i> listens on chosen ports for a few seconds and lists every packet that arrives or leaves, optionally with a few TRex test packets sent through.
   Download the capture to open it in Wireshark. Useful to see what the device sends by itself, or whether VLAN tags are right. Not possible while a test runs.
   Captures can also be <a href="#replay">replayed</a>.</p>
+<h3 id="failcapture">Capture after a failed test</h3>
+<p>When a packet test fails (traffic blast, priority traffic, Y.1564, packet size sweep, RFC 2544, burst, or a long test with packets), the tester spends about 5 more seconds finding out why.
+  It sends a few of the test's own packets again (about 100 per direction and packet type, with the test's sizes, VLAN tags, IP version and DSCP values) <b>slowly</b>,
+  at 100 packets per second, and captures everything sent and received on the test's ports. Then it says in plain words what it saw:</p>
+<table class="kv">
+  <tr><th>Every packet got through, unchanged</th><td>The device forwards this traffic correctly: the loss in the test is a matter of <b>speed</b>. The device, a link on the way, or a policer or shaper cannot keep up with that rate.</td></tr>
+  <tr><th>None arrived, even slowly</th><td>Not a speed problem: the device <b>drops this traffic</b>. Check VLANs, routes and rules; the other packets the device sent often say why.</td></tr>
+  <tr><th>Arrived at the wrong port, came back, arrived twice</th><td>Swapped cables, forwarding to the wrong port, a loop, flooding, or a mirror port.</td></tr>
+  <tr><th>Changed on the way</th><td>Another VLAN than the receiving TRex port expects, the DSCP re-marked (priority tests then see a different class), addresses translated (NAT),
+    another size, or split into fragments (MTU too small).</td></tr>
+  <tr><th>What else the device sent</th><td>ICMP errors (no route, blocked by a firewall rule or ACL, packet too big, TTL ran out), ARP or IPv6 neighbour requests for addresses no TRex port has
+    (often a wrong route or gateway), redirects. Spanning tree, LLDP and CDP are listed as normal.</td></tr>
+</table>
+<p>The findings show under the result and in the report, with a table per direction, the device's other packets, the first 300 packets, and the capture to download for Wireshark.
+  It does not run when the test passed, was stopped by hand, or could not run. Through the API, <code>"capture": false</code> in the test settings turns it off.
+  Loss that only happens at full speed cannot be captured (TRex can only capture slowly); that case is the first one above.
+  The capture is kept next to the result and removed with it, but is not part of <a href="#backup">backups</a>.</p>
 
 <!-- ===================================================================== -->
 <h2 id="which">4. Which test answers my question?</h2>
@@ -528,6 +545,8 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
     <tr><td>"Gateway did not answer"</td><td>On a routed port: check the device's IP on that cable and the TRex port's IP and gateway under <i>Change port settings</i>. Run <i>Check setup</i>.</td></tr>
     <tr><td>Everything is lost, but links are up</td><td>Run <i>Check setup</i>: it shows whether packets arrive at the wrong port, come back on the sending port, or carry the wrong VLAN.
       On a switch, both ports must be in the same VLAN.</td></tr>
+    <tr><td>A test failed and I don't know why</td><td>Read <i>Why? A few packets at a low rate after the test</i> under the result (<a href="#failcapture">details</a>):
+      it tells a speed problem from traffic the device drops or changes anyway.</td></tr>
     <tr><td>A little loss at every speed</td><td>Often the device's own control traffic, or packets from other ports flooding in. Capture packets to see what else is on the ports.</td></tr>
     <tr><td>Realistic traffic: connections fail at once</td><td>A router or firewall needs routes for the client and server ranges (see <a href="#astf">Realistic traffic</a>), and the firewall rules must allow them.</td></tr>
     <tr><td>The queue does not start the next test</td><td>It waits while any test runs, also one started by hand or by a schedule. Check that the Queue card does not say

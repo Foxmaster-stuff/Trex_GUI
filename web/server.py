@@ -422,6 +422,21 @@ class Handler(BaseHTTPRequestHandler):
                 data = f.read()
             return self._send(200, data, ctype="application/vnd.tcpdump.pcap",
                               headers={"Content-Disposition": 'attachment; filename="trex-%s"' % name})
+        if p.startswith("/api/results/") and p.endswith("/capture.pcap"):
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            rid = p[len("/api/results/"):-len("/capture.pcap")]
+            try:
+                path = self.engine.results.capture_file(rid)
+            except ValueError:
+                path = None
+            if not path:
+                return self._send(404, {"error": "This result has no packet capture (any more)"})
+            with open(path, "rb") as f:
+                data = f.read()
+            rec = self.engine.results.get(rid)
+            return self._send(200, data, "application/vnd.tcpdump.pcap",
+                              headers={"Content-Disposition": 'attachment; filename="%s.pcap"' % export.filename(rec, "capture")[:-4]})
         if p == "/api/results.csv" or (p.startswith("/api/results/") and p.endswith(".csv")):
             if not self._authed():
                 return self._send(401, {"error": "login required"})

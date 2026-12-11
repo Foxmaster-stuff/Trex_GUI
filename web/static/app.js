@@ -790,6 +790,7 @@ function progress(el, T) {
   if (S.state === 'switching') label = 'Starting the traffic engine… (about 15 seconds)';
   else if (T.phase === 'preparing') label = 'Preparing…';
   else if (T.phase === 'finishing') label = 'Collecting the final numbers…';
+  else if (T.phase === 'capturing') label = 'The test failed: sending a few of its packets slowly and capturing them, to show why (about 5 seconds)…';
   else label = `${secs(Math.min(e, d))} of ${secs(d)} · ${secs(Math.max(0, d - e))} left`;
   $('div', el).style.width = (T.phase === 'running' ? Math.min(100, e / d * 100) : T.phase === 'finishing' ? 100 : 0) + '%';
   $('span', el).textContent = label;
@@ -1512,8 +1513,21 @@ $('#devVersion').addEventListener('input', () => localStorage.setItem('version',
 let lastSavedId = null, resLoaded = false, results = [], resPicked = new Set();
 function savedLine(el, T) {
   if (!el || el.hidden || !T || !T.saved || $('.saved', el)) return;
-  el.insertAdjacentHTML('beforeend', regressionNote(T.regression, T.version) + `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>${T.version ? ` (${esc(T.version)})` : ''}` : ''}.
+  el.insertAdjacentHTML('beforeend', captureNote(T) + regressionNote(T.regression, T.version) + `<div class="saved">✓ Saved${T.device ? ` for <b>${esc(T.device)}</b>${T.version ? ` (${esc(T.version)})` : ''}` : ''}.
     <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a> to print it, save it as PDF or add notes.</div>`);
+}
+// what the packet capture after a failed test found (details in the report)
+function captureNote(T) {
+  const c = T.capture;
+  if (!c) return '';
+  if (c.error) return `<div class="capnote"><b>Packet capture after the test:</b> ${esc(c.error)}</div>`;
+  const f = c.findings || [], shown = f.filter((x) => x.status !== 'info').slice(0, 4);
+  const list = shown.length ? shown : f.slice(0, 2);
+  const ic = {ok: '✔', fail: '✖', warn: '!', info: 'i'};
+  return `<div class="capnote"><b>Why? A few packets at a low rate after the test</b>
+    <span class="muted">(${int(c.per_dir)} per direction at ${int(c.rate_pps)} packets/s, captured on the test's ports)</span>
+    <ul>${list.map((x) => `<li class="${esc(x.status)}"><span>${ic[x.status] || 'i'}</span><div><b>${esc(x.title)}</b>${x.text ? `<br><small>${esc(x.text)}</small>` : ''}</div></li>`).join('')}</ul>
+    ${f.length > list.length ? `${f.length - list.length} more in the report. ` : ''}<a href="/api/results/${encodeURIComponent(T.id)}/capture.pcap">Download the capture</a> (${int(c.count)} packets, opens in Wireshark)</div>`;
 }
 const changeText = (c) => {
   const u = c.unit === '%' ? ' %' : c.unit ? ' ' + c.unit : '', f = (v) => Number.isInteger(v) ? int(v) : (+v).toLocaleString('en-US', {maximumFractionDigits: Math.abs(v) < 0.01 ? 6 : 3});
