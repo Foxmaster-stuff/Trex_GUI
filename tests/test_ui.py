@@ -234,12 +234,14 @@ class Pages(unittest.TestCase):
         ids = []
         for tab, group, mode, btn in (("stl", "stlmode", "blast", "stlStart"), ("stl", "stlmode", "qos", "stlStart"),
                                       ("stl", "stlmode", "failover", "stlStart"), ("stl", "stlmode", "replay", "stlStart"), ("stl", "stlmode", "y1564", "stlStart"), ("sweep", "sweepmode", "sweep", "sweepStart"),
-                                      ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart")):
+                                      ("sweep", "sweepmode", "burst", "sweepStart"), ("sweep", "sweepmode", "rfc", "sweepStart"), ("sweep", "sweepmode", "mac", "sweepStart")):
             with self.subTest(mode=mode):
                 text = self.dt.js("%s(%s)" % (START, ", ".join(json.dumps(x) for x in (tab, group, mode, btn))))
                 self.assertTrue(text)
                 if mode == "y1564":
                     self.assertIn("Every service was delivered as agreed", text)
+                if mode == "mac":
+                    self.assertIn("Table size about", text)
                 ids.append(self.engine.test["id"])
                 self.assertNoErrors("the result of " + mode)
         for rid in ids:

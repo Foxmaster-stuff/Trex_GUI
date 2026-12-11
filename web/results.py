@@ -153,7 +153,7 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac") else "")
 
 
 def _title(kind, p, suite_name=None):
@@ -173,6 +173,12 @@ def _title(kind, p, suite_name=None):
         return "Replay: %s, %s%s, %s" % (p.get("file_name", "?"), sp, rep, _dir_text(p))
     if kind == "failover":
         return "Failover: %d B at %s packets/s, %s" % (p.get("frame_size", 0), format(int(p.get("pps", 0)), ","), _dir_text(p))
+    if kind == "mac":
+        where = "learned on port %s" % p.get("learn_port", 0)
+        if p.get("what") == "rate":
+            return "MAC learning rate: %s addresses, %s–%s per second, %s" % (
+                format(int(p.get("addrs", 0)), ","), format(int(p.get("min_rate", 0)), ","), format(int(p.get("max_rate", 0)), ","), where)
+        return "MAC table size: up to %s addresses, %s" % (format(int(p.get("max_addrs", 0)), ","), where)
     if kind == "y1564":
         sv = p.get("services") or []
         return "Y.1564: %s, %s" % (", ".join("%s %g Mbit/s" % (x["name"], x["cir"]) for x in sv), _dir_text(p))
@@ -353,6 +359,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
                 st = "warn"
     elif kind == "y1564":
         st, h = _y1564_summary(p, r, m, stopped)
+    elif kind == "mac":
+        st, h = _mac_summary(p, r, m, stopped)
     elif kind == "qos":
         ds = r.get("directions", [])
         cls = r.get("classes", [])
@@ -626,6 +634,40 @@ def _y1564_summary(p, r, m, stopped):
         return "pass", "All %d service%s passed every step and the %s performance test" % (
             planned, "" if planned == 1 else "s", ("%d-minute" % mins) if mins < 120 else "%d-hour" % (mins // 60))
     return "pass", "All %d service%s passed every step (no performance test)" % (planned, "" if planned == 1 else "s")
+
+
+def _mac_summary(p, r, m, stopped):
+    tr = r.get("trials") or []
+    if r.get("stopped") or "first_fail" not in r:
+        ok = [x for x in tr if x["passed"]]
+        if not ok:
+            return "stopped", "Stopped before a result"
+        if r.get("what") == "capacity":
+            return "stopped", "Stopped early: learned every address up to %s so far" % format(max(x["n"] for x in ok), ",")
+        return "stopped", "Stopped early: learned %s addresses at up to %s per second so far" % (
+            format(ok[0]["n"], ","), format(max(x["rate"] for x in ok), ","))
+    if r["what"] == "capacity":
+        cap, bad = r["capacity"], r["first_fail"]
+        m.append(["MAC addresses learned (table size)", cap, "addresses", "higher"])
+        if r["cap_reached"]:
+            return "pass", "Learned all %s addresses, the most tried: the table holds at least that many" % format(cap, ",")
+        held = r.get("most_learned") or 0
+        if not cap:
+            return "fail", "The switch did not learn all of even %s addresses (it learned %s). Is learning limited on the port " \
+                           "(port security, a MAC limit)?" % (format(bad, ","), format(held, ","))
+        h = "Table size about %s addresses: it learned all of %s, not all of %s" % (format(cap, ","), format(cap, ","), format(bad, ","))
+        if held > cap:
+            h += " · when sent more, it held up to %s" % format(held, ",")
+        return "info", h
+    n, rate, bad = r["addrs"], r["rate"], r["first_fail"]
+    m.append(["MAC learning rate", rate, "addresses/s", "higher"])
+    if r["cap_reached"]:
+        return "pass", "Learned all %s addresses even at %s per second, the fastest tried" % (format(n, ","), format(rate, ","))
+    if not rate:
+        return "fail", "The switch did not learn all %s addresses even at %s per second (it learned %s). Fewer addresses than " \
+                       "its table holds?" % (format(n, ","), format(bad, ","), format(r.get("learned_at_fail") or 0, ","))
+    return "info", "Learns %s new addresses per second (all %s learned); at %s per second it missed %s" % (
+        format(rate, ","), format(n, ","), format(bad, ","), format(n - (r.get("learned_at_fail") or 0), ","))
 
 
 def _tester_verdict(kind, r, st, h):

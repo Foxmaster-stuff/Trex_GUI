@@ -149,13 +149,40 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
     return res
 
 
+FAKE_SWITCH = {"capacity": 30000, "rate": 200000, "floods": True, "forgets": True}
+
+
+def fake_mac_learn(self, plan, tag, n, pps):
+    """A switch with FAKE_SWITCH["capacity"] table entries that learns at most FAKE_SWITCH["rate"] addresses/s."""
+    got = n if pps <= FAKE_SWITCH["rate"] else int(n * FAKE_SWITCH["rate"] / float(pps))
+    self.fake_known = min(FAKE_SWITCH["capacity"], max(self.fake_known, got))
+    return n
+
+
+def fake_mac_probe(self, plan, tag, n):
+    if not FAKE_SWITCH["floods"]:
+        return n, 0
+    return n, n - min(n, self.fake_known)
+
+
+def fake_mac_pause(self, secs):
+    if self._stop_req.is_set():
+        raise E._Stopped()
+    self.fake_paused = getattr(self, "fake_paused", 0) + secs
+    if FAKE_SWITCH["forgets"] and secs >= 5:          # the aging time has passed
+        self.fake_known = 0
+
+
 def fake_run(self, kind, plan):
     """Stands in for Engine._run: finishes the test at once with fake_result, then saves it like a real run."""
     t = self.test
     try:
         t["phase"] = "running"
-        if kind == "y1564":                     # the real runner, over fake trials
-            self._run_y1564(plan, t)
+        if kind in ("y1564", "mac"):            # the real runners, over a simulated device
+            try:
+                (self._run_y1564 if kind == "y1564" else self._run_mac)(plan, t)
+            except Exception as ex:             # as Engine._run does
+                t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
             return
         t["result"] = fake_result(kind, plan)
@@ -191,6 +218,10 @@ def make_engine(data=DATA):
     e._run = fake_run.__get__(e)
     e._stl_trial = fake_stl_trial.__get__(e)
     e.step_gap = 0
+    e.fake_known = 0
+    e._mac_learn = fake_mac_learn.__get__(e)
+    e._mac_probe = fake_mac_probe.__get__(e)
+    e._mac_pause = fake_mac_pause.__get__(e)
     return e
 
 

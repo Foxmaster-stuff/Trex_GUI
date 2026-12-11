@@ -18,6 +18,7 @@ The web app is pure Python standard library plus plain HTML/JavaScript: no frame
 | What is the highest speed without loss for each packet size? | **Packet size sweep** (RFC 2544 throughput) |
 | I need the standard acceptance report. | **RFC 2544 report**: throughput, delay, frame loss and back-to-back, with optional strict 60 s steps |
 | How big a burst does it take? How big is its buffer? | **Burst / buffer test** (RFC 2544 back-to-back) |
+| How many MAC addresses does a switch learn, and how fast? | **Switch MAC address table**: table size and learning rate (RFC 2889), with one port pair |
 | Does voice and video survive a full link? | **Priority traffic (QoS)**: 2–4 DSCP classes, loss and delay per class |
 | How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
 | Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |

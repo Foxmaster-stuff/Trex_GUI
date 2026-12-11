@@ -13,6 +13,7 @@ import re
 import sys
 import json
 import math
+import random
 import time
 import socket
 import threading
@@ -46,7 +47,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -63,6 +64,10 @@ MAX_MIX_ROWS = 10
 LAT_PG_BASE = 100                   # latency stream pg_id = LAT_PG_BASE + sending port
 QOS_PG_BASE = 200                   # QoS: pg_id = QOS_PG_BASE + 8 * sending port + class
 QOS_MAX_CLASSES = 4
+MAC_PG = 900                        # MAC table test: pg_id of the probe frames (counted one by one at the receiving port)
+MAC_PROBE_PPS = 50000               # probe frames per second
+MAC_FIRST = 1024                    # the table size search starts with this many addresses
+MAC_MAX = 1 << 24                   # at most 16,777,216 addresses per test
 QOS_SAMPLE_PPS = 10000              # timestamped packets per class and port (the rest of the class is plain)
 QOS_PRESETS = {
     "voice_video": [{"name": "Voice", "dscp": 46, "size": 128, "rate": 2, "priority": True},
@@ -728,6 +733,8 @@ class Engine(ChecksMixin):
             return self._plan_qos(params)
         if kind == "y1564":
             return self._plan_y1564(params)
+        if kind == "mac":
+            return self._plan_mac(params)
         if kind == "failover":
             return self._plan_failover(params)
         if kind == "rfc2544":
@@ -1830,10 +1837,12 @@ class Engine(ChecksMixin):
             out["vlans"] = tags
         return out
 
-    def _pkt(self, tx, rx, size, opts, sport=1025, dport=5001, dscp=None, fill="x", payload=None):
-        """One test packet from port tx to port rx: Ethernet, VLAN tag(s), IPv4 or IPv6 (with DSCP), UDP."""
+    def _pkt(self, tx, rx, size, opts, sport=1025, dport=5001, dscp=None, fill="x", payload=None, macs=None):
+        """One test packet from port tx to port rx: Ethernet, VLAN tag(s), IPv4 or IPv6 (with DSCP), UDP.
+        macs = (source, destination) MAC addresses; by default TRex fills in the port's own and its peer's."""
         tags = self._tags(tx)
-        l2 = Ether(type=0x88A8) if len(tags) == 2 else Ether()
+        l2kw = {"src": macs[0], "dst": macs[1]} if macs else {}
+        l2 = Ether(type=0x88A8, **l2kw) if len(tags) == 2 else Ether(**l2kw)
         for i, v in enumerate(tags):
             l2 = l2 / Dot1Q(vlan=v)
         d = (opts.get("dscp", 0) if dscp is None else dscp) << 2
@@ -1943,7 +1952,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -3034,6 +3043,283 @@ class Engine(ChecksMixin):
                 rows[-1]["status"] = "stopped"
         t["burst"]["current"] = None
         t["result"] = {"rows": rows}
+        t["phase"] = "done"
+
+    # ------------------------------------------------------------------ MAC address table (RFC 2889)
+    # One pair is enough: addresses are learned on port lp, then lp sends one frame to each of them. The switch
+    # drops a frame whose destination it learned on the port the frame came in on, and floods the others, so
+    # what arrives at port rp is exactly the addresses the switch did not learn.
+    def _plan_mac(self, prm):
+        pairs = self._pairs_param(prm)
+        if len(pairs) != 1:
+            raise ValueError("The MAC table test uses one port pair: pick just one")
+        k = pairs[0]
+        d = prm.get("direction", "ab")
+        if d not in ("ab", "ba"):
+            raise ValueError("Pick the port that the addresses are learned on (port 0 or port 1 of the pair)")
+        lp, rp = (2 * k, 2 * k + 1) if d == "ab" else (2 * k + 1, 2 * k)
+        for p in (lp, rp):
+            if self.port_cfg[p]["mode"] != "L2":
+                raise ValueError("The MAC table test is for switches: set port %d to Switch / bridge (L2) under "
+                                 "Change port settings" % p)
+        what = prm.get("what", "capacity")
+        if what not in ("capacity", "rate"):
+            raise ValueError("Choose the table size or the learning rate")
+        try:
+            aging = int(prm.get("aging", 300))
+            prec = float(prm.get("precision", 1 if what == "capacity" else 5))
+            max_addrs = int(prm.get("max_addrs", 131072))
+            learn_pps = int(prm.get("learn_pps", 10000))
+            addrs = int(prm.get("addrs", 8192))
+            min_rate = int(prm.get("min_rate", 1000))
+            max_rate = int(prm.get("max_rate", 1000000))
+        except Exception:
+            raise ValueError("The MAC table settings must be whole numbers")
+        if not 5 <= aging <= 3600:
+            raise ValueError("The switch's aging time must be between 5 and 3600 seconds")
+        if not 0.1 <= prec <= 20:
+            raise ValueError("Accuracy must be between 0.1 and 20 %")
+        opts = {"ipv6": False, "dscp": 0}
+        size = max(64, 14 + 4 * len(self._tags(lp)) + 20 + 8 + 16 + 4)   # headers, TRex's 16-byte counting mark, FCS
+        line_pps = int(self._line_gbps(lp) * 1e9 / (8.0 * (size + 20)))
+        per = lambda n, pps: n / float(pps) + n / float(MAC_PROBE_PPS) + 4      # one step: learn, check
+        wait = aging + 10                                                        # forgetting between steps
+        if what == "capacity":
+            if not 2 * MAC_FIRST <= max_addrs <= MAC_MAX:
+                raise ValueError("Most addresses to try must be between %s and %s" % (format(2 * MAC_FIRST, ","), format(MAC_MAX, ",")))
+            if not 100 <= learn_pps <= line_pps:
+                raise ValueError("The learning speed must be between 100 and %s addresses per second (line rate)" % format(line_pps, ","))
+            if max_addrs / float(learn_pps) > 0.8 * aging:
+                raise ValueError("Sending %s addresses at %s per second takes %d s, too close to the aging time (%d s): the switch "
+                                 "would forget the first addresses before the last ones arrive. Send faster, try fewer addresses "
+                                 "or check the aging time." % (format(max_addrs, ","), format(learn_pps, ","),
+                                                               max_addrs / learn_pps, aging))
+            sizes, n = [], MAC_FIRST
+            while True:
+                sizes.append(n)
+                if n >= max_addrs:
+                    break
+                n = min(max_addrs, n * 2)
+            narrow = int(math.ceil(math.log2(100.0 / prec)))
+            estimate = int(per(MAC_FIRST, MAC_PROBE_PPS) + sum(per(x, learn_pps) for x in sizes)
+                           + narrow * per(max_addrs, learn_pps) + (narrow // 2 + 2) * wait)
+            summ = {"what": what, "max_addrs": max_addrs, "learn_pps": learn_pps}
+        else:
+            if not 16 <= addrs <= MAC_MAX:
+                raise ValueError("The number of addresses must be between 16 and %s" % format(MAC_MAX, ","))
+            if not 100 <= min_rate < max_rate:
+                raise ValueError("The slowest learning rate must be at least 100 per second and below the fastest")
+            if max_rate > line_pps:
+                raise ValueError("The fastest learning rate can be at most %s per second (line rate with %d B frames)" % (format(line_pps, ","), size))
+            if addrs / float(min_rate) > 0.8 * aging:
+                raise ValueError("Sending %s addresses at %s per second takes %d s, too close to the aging time (%d s). "
+                                 "Use fewer addresses or a higher slowest rate." % (format(addrs, ","), format(min_rate, ","),
+                                                                                     addrs / min_rate, aging))
+            steps = int(math.ceil(math.log2(max_rate / float(min_rate)))) + 1 + int(math.ceil(math.log2(100.0 / prec)))
+            estimate = int(steps * (per(addrs, min_rate * 4) + wait) + wait)
+            summ = {"what": what, "addrs": addrs, "min_rate": min_rate, "max_rate": max_rate}
+        summ.update(pairs=pairs, learn_port=lp, flood_port=rp, aging=aging, precision=prec, frame_size=size, estimate=estimate)
+        summ.update(self._pkt_summary(opts, [(lp, rp)]))
+        return {"pairs": pairs, "dirs": [(lp, rp)], "lp": lp, "rp": rp, "what": what, "aging": aging, "precision": prec,
+                "max_addrs": max_addrs, "learn_pps": learn_pps, "addrs": addrs, "min_rate": min_rate, "max_rate": max_rate,
+                "size": size, "pkt": opts, "duration": estimate, "summary": summ}
+
+    def _mac_of(self, p):
+        m = self.port_info[p].get("src_mac")
+        if not m:
+            with self.lock:
+                m = self.client.get_port_attr(p).get("src_mac")
+        return m
+
+    @staticmethod
+    def _mac_base(tag):
+        """Our test addresses: 02:<tag>:<32-bit number>, locally administered unicast."""
+        return "02:%02x:00:00:00:00" % tag
+
+    def _mac_send(self, port, stream, expect_s):
+        """Send one burst from port on a single core (so every address goes out exactly once) and wait for it."""
+        c = self.client
+        with self.lock:
+            c.remove_all_streams(ports=[port])
+            c.add_streams([stream], ports=[port])
+            c.clear_stats()
+            c.start(ports=[port], force=True, core_mask=getattr(STLClient, "CORE_MASK_SINGLE", 3))
+        t0 = time.time()
+        while True:
+            time.sleep(0.05 if expect_s < 2 else 0.25)
+            with self.lock:
+                active = c.is_traffic_active(ports=[port])
+            if not active:
+                break
+            if self._stop_req.is_set() or time.time() - t0 > expect_s * 2 + 30:
+                with self.lock:
+                    c.stop(ports=[port])
+                if self._stop_req.is_set():
+                    raise _Stopped()
+                raise RuntimeError("Sending the frames did not finish in time")
+        time.sleep(0.5)                                  # frames still in the switch
+
+    def _mac_learn(self, plan, tag, n, pps):
+        """Port lp sends n frames from n new source addresses to rp's MAC, at pps. -> frames sent"""
+        c, lp, rp, opts, size = self.client, plan["lp"], plan["rp"], plan["pkt"], plan["size"]
+        lmac, rmac = self._mac_of(lp), self._mac_of(rp)
+        with self.lock:
+            c.reset(ports=[lp, rp])
+            self._apply_ports()
+            c.set_port_attr(ports=[rp], promiscuous=True)            # flooded frames are not addressed to rp
+        # rp introduces itself first, so the learning frames to its MAC are forwarded, not flooded
+        self._mac_send(rp, STLStream(packet=STLPktBuilder(pkt=self._pkt(rp, lp, size, opts, macs=(rmac, lmac))),
+                                     mode=STLTXSingleBurst(total_pkts=5, pps=100)), 0.1)
+        vm = STLScVmRaw([STLVmFlowVar(name="m", min_value=0, max_value=n - 1, size=4, op="inc", split_to_cores=False),
+                         STLVmWrFlowVar(fv_name="m", pkt_offset=8)])               # last 4 bytes of the source MAC
+        self._mac_send(lp, STLStream(packet=STLPktBuilder(pkt=self._pkt(lp, rp, size, opts, macs=(self._mac_base(tag), rmac)), vm=vm),
+                                     mode=STLTXSingleBurst(total_pkts=n, pps=pps), name="learn"), n / float(pps))
+        with self.lock:
+            return c.get_stats()[lp]["opackets"]
+
+    def _mac_probe(self, plan, tag, n):
+        """Port lp sends one frame to each of the n addresses. Frames to addresses the switch learned on lp are
+        dropped; the others are flooded and counted at rp (only our frames: they carry a TRex counting mark).
+        -> (sent, flooded)"""
+        c, lp, rp, opts, size = self.client, plan["lp"], plan["rp"], plan["pkt"], plan["size"]
+        vm = STLScVmRaw([STLVmFlowVar(name="m", min_value=0, max_value=n - 1, size=4, op="inc", split_to_cores=False),
+                         STLVmWrFlowVar(fv_name="m", pkt_offset=2)])               # last 4 bytes of the destination MAC
+        with self.lock:
+            c.set_port_attr(ports=[rp], promiscuous=True)
+        self._mac_send(lp, STLStream(packet=STLPktBuilder(pkt=self._pkt(lp, rp, size, opts, macs=(self._mac_of(lp), self._mac_base(tag))), vm=vm),
+                                     mode=STLTXSingleBurst(total_pkts=n, pps=MAC_PROBE_PPS), name="probe",
+                                     flow_stats=STLFlowLatencyStats(pg_id=MAC_PG)), n / float(MAC_PROBE_PPS))
+        with self.lock:
+            fs = c.get_pgid_stats([MAC_PG]).get("flow_stats", {}).get(MAC_PG, {})
+        return int(fs.get("tx_pkts", {}).get("total", 0) or 0), int(fs.get("rx_pkts", {}).get("total", 0) or 0)
+
+    def _mac_pause(self, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            if self._stop_req.is_set():
+                raise _Stopped()
+            time.sleep(min(1.0, max(0.0, end - time.time())))
+
+    def _run_mac(self, plan, t):
+        t["phase"] = "running"
+        trials = []
+        mac = t["mac"] = {"what": plan["what"], "trials": trials, "current": None, "control": None}
+        tag = random.randint(1, 254)                # new addresses every run: none left over from an earlier one
+        aging, t0 = plan["aging"], time.time()
+        known = {"n": 0, "exact": False}            # our addresses the switch may still know; exact: precisely 0..n-1
+
+        def forget(n):
+            """Wait until the switch has forgotten our n addresses: its aging time, then check until every frame floods."""
+            waited = 0
+            mac["current"] = {"stage": "waiting", "until": time.time() + aging, "step": len(trials) + 1}
+            self._set("running", "Waiting %d s for the switch to forget the test addresses (its aging time)" % aging)
+            self._mac_pause(aging)
+            waited += aging
+            while True:
+                sent, fl = self._mac_probe(plan, tag, n)
+                left = max(0, sent - fl)
+                if sent and left <= sent // 10000:
+                    break
+                if waited > 2 * aging + 60:
+                    raise RuntimeError("After %d s the switch still knew %s of the %s addresses from the previous step. Is its "
+                                       "MAC aging time really %d s? Enter the switch's aging time, or clear its MAC table before "
+                                       "the test." % (waited, format(left, ","), format(sent, ","), aging))
+                gap = min(10, max(2, aging // 5))
+                mac["current"] = {"stage": "waiting", "until": time.time() + gap, "left": left, "step": len(trials) + 1}
+                self._set("running", "The switch still knows %s of the addresses: waiting" % format(left, ","))
+                self._mac_pause(gap)
+                waited += gap
+            known.update(n=0, exact=False)
+            return waited
+
+        def trial(n, pps):
+            if self._stop_req.is_set():
+                raise _Stopped()
+            waited = 0
+            if known["n"] and not (plan["what"] == "capacity" and known["exact"] and n >= known["n"]):
+                waited = forget(known["n"])
+            mac["current"] = {"stage": "learning", "n": n, "rate": pps, "step": len(trials) + 1}
+            self._set("running", "Teaching the switch %s addresses at %s per second" % (format(n, ","), format(int(pps), ",")))
+            learn_sent = self._mac_learn(plan, tag, n, pps)
+            known.update(n=max(n, known["n"]), exact=False)
+            mac["current"] = {"stage": "checking", "n": n, "rate": pps, "step": len(trials) + 1}
+            self._set("running", "Checking which of the %s addresses the switch learned" % format(n, ","))
+            self._mac_pause(1)
+            sent, fl = self._mac_probe(plan, tag, n)
+            ok = sent >= n and learn_sent >= n and fl == 0
+            if ok:
+                known.update(n=n, exact=True)
+            trials.append({"n": n, "rate": int(pps), "learn_sent": learn_sent, "probe_sent": sent, "flooded": fl,
+                           "learned": max(0, sent - fl), "passed": ok, "waited": waited})
+            t["elapsed"] = round(time.time() - t0)
+            return ok
+
+        def search(first, cap, grow, ok_fn):
+            """Double from first until a step fails or cap passes, then halve the gap down to the accuracy."""
+            good, bad, x = 0, None, first
+            while True:
+                if ok_fn(x):
+                    good = x
+                    if x >= cap:
+                        break
+                    x = min(cap, grow(x))
+                else:
+                    bad = x
+                    break
+            if bad is not None and good:             # the first step failing ends it: nothing below what was asked
+                lo, hi = good, bad
+                while hi - lo > 1 and (hi - lo) * 100.0 / hi > plan["precision"]:
+                    mid = (lo + hi) // 2
+                    if ok_fn(mid):
+                        lo = mid
+                    else:
+                        hi = mid
+                good, bad = lo, hi
+            return good, bad
+
+        try:
+            # 1. does the switch flood frames to addresses it does not know? The method needs it.
+            n0 = MAC_FIRST if plan["what"] == "capacity" else plan["addrs"]
+            mac["current"] = {"stage": "control", "n": n0, "step": 0}
+            self._set("running", "Checking that the switch floods frames for unknown addresses")
+            sent, fl = self._mac_probe(plan, tag, n0)
+            mac["control"] = {"sent": sent, "flooded": fl}
+            if not sent:
+                raise RuntimeError("No frames were sent. Are the links up?")
+            if fl < 0.99 * sent:
+                rp = plan["rp"]
+                if fl == 0:
+                    raise RuntimeError("Frames to unknown addresses did not arrive at port %d: the switch does not flood them. "
+                                       "This test needs flooding of unknown unicast frames. Check that both ports are in the same "
+                                       "VLAN, and that unknown-unicast blocking, storm control and port security are off on them." % rp)
+                raise RuntimeError("Only %.1f %% of the frames to unknown addresses arrived at port %d. The switch limits flooding "
+                                   "(storm control?) or already knows some of these addresses. Turn storm control off on both "
+                                   "ports for the test." % (100.0 * fl / sent, rp))
+            if plan["what"] == "capacity":
+                lpps = plan["learn_pps"]
+                good, bad = search(MAC_FIRST, plan["max_addrs"], lambda x: x * 2, lambda n: trial(n, lpps))
+                res = {"what": "capacity", "capacity": good, "first_fail": bad, "cap_reached": bad is None,
+                       "most_learned": max([x["learned"] for x in trials] or [0])}
+            else:
+                n = plan["addrs"]
+                good, bad = search(plan["min_rate"], plan["max_rate"], lambda r: r * 2, lambda r: trial(n, r))
+                res = {"what": "rate", "addrs": n, "rate": good, "first_fail": bad, "cap_reached": bad is None,
+                       "learned_at_fail": next((x["learned"] for x in reversed(trials) if x["rate"] == bad), None)}
+            # 3. leave the switch with an empty table, so that the next test (a queue, a schedule) starts clean
+            if known["n"]:
+                res["cleanup_s"] = forget(known["n"])
+        except _Stopped:
+            t["stopped_by_user"] = True
+            res = {"what": plan["what"], "stopped": True}
+        finally:
+            try:
+                with self.lock:
+                    self.client.set_port_attr(ports=[plan["rp"]], promiscuous=False)
+            except Exception:
+                pass
+        mac["current"] = None
+        res.update(trials=trials, control=mac["control"])
+        t["result"] = res
         t["phase"] = "done"
 
     def repeat_request(self, rid):

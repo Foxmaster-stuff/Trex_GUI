@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -260,7 +260,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'astfmode') syncAstfMode();
-  if (g.dataset.name === 'sweepmode') syncSweepMode();
+  if (['sweepmode', 'macwhat'].includes(g.dataset.name)) syncSweepMode();
   if (g.dataset.name === 'stlmode') syncStlMode();
   if (g.dataset.name === 'soaktraffic') syncSoak();
   if (g.dataset.name === 'frame_size') { $('#customRow').hidden = b.dataset.v !== 'custom'; $('#mixBox').hidden = b.dataset.v !== 'mix'; }
@@ -735,7 +735,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -1149,7 +1149,9 @@ const RFC_STRICT = {'#sweepTrial': 60, '#rfcLatTrial': 120, '#bRepeats': 50, '#b
 let rfcSaved = null;
 function syncSweepMode() {
   const m = segValue('sweepmode');
-  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac'; });
+  if (m === 'mac') { const r = segValue('macwhat') === 'rate'; $$('#sweepForm .mac-cap').forEach((e) => { e.hidden = r; }); $$('#sweepForm .mac-rate').forEach((e) => { e.hidden = !r; }); }
   if (m === 'sweep') syncMethod();
   syncRfcTiming();
   const ms = +$('#bMaxMs').value || 0, lg = lineGbps();
@@ -1159,7 +1161,34 @@ function syncSweepMode() {
 }
 ['#bMaxMs', '#bRepeats', '#bPrec'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
 function rfcLoads() { return $('#rfcLoads').value.split(/[,; ]+/).filter(Boolean).map(Number); }
+// MAC table test: the same estimate as the server's plan
+function macParams() {
+  return {pairs: selectedPairs('sweep'), direction: segValue('macdir'), what: segValue('macwhat'), aging: +$('#macAging').value, precision: +$('#macPrec').value,
+    max_addrs: +$('#macMax').value, learn_pps: +$('#macPps').value, addrs: +$('#macAddrs').value, min_rate: +$('#macMin').value, max_rate: +$('#macMaxRate').value};
+}
+function macEstimate() {
+  const p = macParams(), wait = p.aging + 10, per = (n, pps) => n / pps + n / 50000 + 4;
+  if (!(p.aging >= 5) || !(p.precision > 0)) return null;
+  if (p.what === 'rate') {
+    if (!(p.addrs > 0 && p.min_rate > 0 && p.max_rate > p.min_rate)) return null;
+    const steps = Math.ceil(Math.log2(p.max_rate / p.min_rate)) + 1 + Math.ceil(Math.log2(100 / p.precision));
+    return {steps, total: steps * (per(p.addrs, p.min_rate * 4) + wait) + wait, waits: steps + 1};
+  }
+  if (!(p.max_addrs >= 2048 && p.learn_pps > 0)) return null;
+  let t = per(1024, 50000), n = 1024, steps = 0;
+  for (;;) { t += per(n, p.learn_pps); steps++; if (n >= p.max_addrs) break; n = Math.min(p.max_addrs, n * 2); }
+  const narrow = Math.ceil(Math.log2(100 / p.precision));
+  return {steps: steps + narrow, total: t + narrow * per(p.max_addrs, p.learn_pps) + (Math.floor(narrow / 2) + 2) * wait, waits: Math.floor(narrow / 2) + 2};
+}
+['#macMax', '#macPps', '#macAddrs', '#macMin', '#macMaxRate', '#macAging', '#macPrec'].forEach((q) => $(q).addEventListener('input', updateEstimate));
 function updateEstimate() {
+  if (segValue('sweepmode') === 'mac') {
+    const e = macEstimate(), p = macParams();
+    $('#sweepEstimate').innerHTML = !e ? '<span style="color:var(--bad)">Fill in every number.</span>'
+      : `Up to ${e.steps} steps, waiting about ${e.waits} × ${secs(p.aging)} for the switch to forget · <b>at most about ${secs(e.total)}</b>`
+        + (p.aging > 60 ? ' · a shorter aging time on the switch makes this much faster' : '');
+    return;
+  }
   if (segValue('sweepmode') === 'rfc') {
     const n = sweepSizes.filter((x) => x.on).length, trial = +$('#sweepTrial').value || 10, lt = +$('#rfcLatTrial').value || 20;
     const steps = 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, +$('#sweepPrec').value || 1)))), loads = rfcLoads().length;
@@ -1211,6 +1240,7 @@ function syncRfcTiming() {
 $$('[data-name="rfctiming"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
 $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
+  if (segValue('sweepmode') === 'mac') { await startTest('mac', macParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
       trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value, loads: rfcLoads(),
@@ -1330,8 +1360,14 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst', 'rfc2544'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544'}[segValue('sweepmode')] || 'sweep';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544', mac: 'mac'}[segValue('sweepmode')] || 'sweep';
+  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac';
+  $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {      // each mode relabels the tiles
+    tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
+    tl.querySelector('em').textContent = ['packet size', '% of the line', 'Gbit/s, total', 'Gbit/s, total'][i];
+  });
+  if (shown === 'mac') { renderMac(S.test && S.test.kind === 'mac' ? S.test : null); return; }
   if (shown === 'burst') { renderBurst(S.test && S.test.kind === 'burst' ? S.test : null); return; }
   if (shown === 'rfc2544') { renderRfc(S.test && S.test.kind === 'rfc2544' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
@@ -1390,6 +1426,41 @@ function renderSweep() {
         Speeds are per sending port${pairs.length > 1 ? `, with all ${pairs.length} directions sending at once; Gbit/s and packets/s are totals` : ''}.</li>
       <li><b>Million packets/s</b> shows what the device reached / the most a ${lineGbps()}G line can carry at that size.</li>
       <li>Each step lasted ${p.trial} s, with ${p.flows} flows.</li></ul></div>`;
+}
+
+// ------------------------------------------------------------------ MAC address table test
+const MAC_STAGE = {control: 'checking that the switch floods', learning: 'teaching the switch', checking: 'checking what it learned', waiting: 'waiting for the switch to forget'};
+function renderMac(T) {
+  if (T && T.phase === 'running') T = Object.assign({}, T, {elapsed: Date.now() / 1000 - T.started});
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed)} so far · at most about ${secs(Math.max(0, T.duration - T.elapsed))} left`;
+  const mc = (T && T.mac) || {}, cur = mc.current, live = T && T.phase === 'running', tr = mc.trials || (T && T.result && T.result.trials) || [];
+  const rate = T ? T.params.what === 'rate' : segValue('macwhat') === 'rate';
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const set = (i, label, val, sub) => { tiles[i].querySelector('small').textContent = label; tiles[i].querySelector('b').textContent = val; tiles[i].querySelector('em').textContent = sub; };
+  const best = tr.filter((x) => x.passed);
+  set(0, 'Step', live && cur ? (cur.step || '–') : '–', live && cur ? MAC_STAGE[cur.stage] || '' : 'of the search');
+  if (live && cur && cur.stage === 'waiting') set(1, 'Waiting', secs(Math.max(0, cur.until - Date.now() / 1000)), cur.left ? `the switch still knows ${int(cur.left)}` : 'for the switch to forget');
+  else set(1, 'Addresses now', live && cur && cur.n ? int(cur.n) : '–', live && cur && cur.rate ? `at ${int(cur.rate)} per second` : 'in this step');
+  set(2, rate ? 'Fastest fully learned' : 'Most fully learned', best.length ? int(Math.max(...best.map((x) => rate ? x.rate : x.n))) : '–', rate ? 'addresses per second, so far' : 'addresses, so far');
+  const last = tr[tr.length - 1];
+  set(3, 'Last step', last ? `${int(last.learned)}` : '–', last ? `of ${int(last.n)} learned` : 'addresses learned');
+  const st = $('#burstSteps');
+  st.hidden = !tr.length;
+  st.innerHTML = tr.length ? `<table><thead><tr><th>Step</th><th>Addresses</th><th>Rate</th><th>Learned</th><th class="l">Result</th></tr></thead><tbody>
+    ${tr.map((x, i) => `<tr><td>${i + 1}</td><td>${int(x.n)}</td><td>${int(x.rate)}/s</td><td>${int(x.learned)}</td>
+      <td class="l">${x.passed ? '<span class="badge pass">✓ all learned</span>' : `<span class="badge fail">✖ ${int(x.flooded)} not learned</span>`}</td></tr>`).join('')}</tbody></table>` : '';
+  const el = $('#sweepResult');
+  if (!T || (T.phase !== 'done' && T.phase !== 'failed')) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The MAC table test could not run', esc(T.error)); return; }
+  const sm = T.summary || {}, r = T.result || {};
+  const title = sm.status === 'pass' ? (rate ? 'Learned every address at the fastest rate tried' : 'Learned every address tried')
+    : sm.status === 'fail' ? 'The switch did not learn all the addresses' : sm.status === 'stopped' ? 'Stopped early'
+    : rate ? 'Learning rate found' : 'Table size found';
+  el.innerHTML = verdict(sm.status === 'fail' ? 'bad' : sm.status === 'stopped' ? 'warn' : 'ok', sm.status === 'fail' ? '✖' : sm.status === 'stopped' ? '!' : '✔', esc(title), esc(sm.headline || ''))
+    + `<div class="explain"><b>How it works:</b> port ${T.params.learn_port} teaches the switch the addresses, then sends one frame to each. The switch drops frames for addresses it learned on that port and floods the rest,
+      so whatever arrives at port ${T.params.flood_port} is an address it did not learn. A step passes only if every address was learned.${r.cleanup_s ? ` At the end the test waited ${secs(r.cleanup_s)}, so the switch's table is empty again.` : ''}</div>`;
 }
 
 // ------------------------------------------------------------------ device name
@@ -1498,7 +1569,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -1548,8 +1619,8 @@ async function poll() {
     if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
-    if (first && st.test && ['burst', 'rfc2544'].includes(st.test.kind)) {
-      const v = st.test.kind === 'burst' ? 'burst' : 'rfc';
+    if (first && st.test && ['burst', 'rfc2544', 'mac'].includes(st.test.kind)) {
+      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }

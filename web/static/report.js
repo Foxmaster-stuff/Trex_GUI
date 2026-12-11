@@ -14,7 +14,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -142,6 +142,12 @@ function settings(kind, p) {
     rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)],
       ['Bursts', `at full line rate, up to ${p.max_ms} ms long`], ['Each burst length', `sent ${p.repeats} time${p.repeats > 1 ? 's' : ''}; passes only without any loss`],
       ['Accuracy', `within ${p.precision} %`], ['Flows', int(p.flows)]);
+  } else if (kind === 'mac') {
+    rows.push(['Measures', p.what === 'rate' ? 'how fast the switch learns new MAC addresses (RFC 2889 address learning rate)' : 'how many MAC addresses the switch learns (RFC 2889 address caching capacity)'],
+      ['Addresses learned on', `port ${p.learn_port}; flooded frames counted on port ${p.flood_port}`]);
+    if (p.what === 'rate') rows.push(['Addresses per step', int(p.addrs)], ['Learning rates tried', `${int(p.min_rate)} to ${int(p.max_rate)} per second, to within ${p.precision} %`]);
+    else rows.push(['Most addresses tried', int(p.max_addrs)], ['Learning speed', `${int(p.learn_pps)} new addresses per second`], ['Accuracy', `within ${p.precision} %`]);
+    rows.push(['Switch aging time', `${p.aging} s (waited between steps until the switch forgot the addresses)`], ['Frame size', `${p.frame_size} B`]);
   } else if (kind === 'soak') {
     const L = p.limits || {};
     rows.push(['Planned duration', hm(p.duration)]);
@@ -175,8 +181,8 @@ function settings(kind, p) {
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564'].includes(kind) && p.traffic !== 'connections') {
-    rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564', 'mac'].includes(kind) && p.traffic !== 'connections') {
+    if (kind !== 'mac') rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
     if (vl.length) rows.push(['VLAN tags', vl.map(([port, t]) => `port ${port}: ${t.length === 2 ? `${t[0]} / ${t[1]} (QinQ)` : t[0]}`).join(', ')]);
@@ -436,10 +442,31 @@ function burstSection(p, r) {
   return o;
 }
 
+function macSection(p, r) {
+  const tr = r.trials || [], rate = p.what === 'rate';
+  let o = '';
+  if (!r.stopped && 'first_fail' in r) {
+    o += `<table class="kv"><tbody>` + (rate
+      ? `<tr><th>Learning rate</th><td>${r.cap_reached ? '≥ ' : ''}${int(r.rate)} new addresses per second${r.rate ? ` (all ${int(r.addrs)} learned)` : ''}</td></tr>
+         ${r.first_fail ? `<tr><th>First rate that missed addresses</th><td>${int(r.first_fail)} per second: ${int(r.learned_at_fail)} of ${int(r.addrs)} learned</td></tr>` : ''}`
+      : `<tr><th>Table size</th><td>${r.cap_reached ? '≥ ' : 'about '}${int(r.capacity)} addresses (every one learned)</td></tr>
+         ${r.first_fail ? `<tr><th>First count not fully learned</th><td>${int(r.first_fail)} addresses</td></tr>` : ''}
+         ${r.most_learned > r.capacity ? `<tr><th>Most held at once</th><td>${int(r.most_learned)} addresses</td></tr>` : ''}`) + '</tbody></table>';
+  }
+  if (r.control) o += `<p class="note">Flooding check before the test: ${int(r.control.flooded)} of ${int(r.control.sent)} frames to unknown addresses were flooded, so the method works on this switch.</p>`;
+  o += `<p class="note">How it works: port ${p.learn_port} sends frames from many new source addresses, so the switch learns them on that port. Then port ${p.learn_port} sends one frame to each of those addresses.
+    The switch drops a frame whose destination it learned on the port the frame came in on, and floods a frame for an address it does not know, so every frame arriving at port ${p.flood_port} is an address the switch did not learn.
+    A step passes only if all addresses were learned. Before each step that needs it, the test waits until the switch has forgotten the previous addresses${r.cleanup_s ? `, and at the end it waited ${secs(r.cleanup_s)} so the switch's table is empty again` : ''}.</p>`;
+  if (tr.length) o += `<table><thead><tr><th>Step</th><th class="n">Addresses</th><th class="n">Learning rate</th><th class="n">Learned</th><th class="n">Not learned</th><th>Result</th></tr></thead><tbody>
+    ${tr.map((x, i) => `<tr><td>${i + 1}</td><td class="n">${int(x.n)}</td><td class="n">${int(x.rate)}/s</td><td class="n">${int(x.learned)}</td><td class="n">${int(x.flooded)}</td>
+      <td>${x.passed ? 'all learned' : x.learn_sent < x.n || x.probe_sent < x.n ? 'not all frames were sent' : 'missed addresses'}${x.waited ? ` <span class="note">(waited ${secs(x.waited)} first)</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
+  return o;
+}
+
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 
