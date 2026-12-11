@@ -411,6 +411,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.house.info())
+        if p == "/api/compare":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            q = parse_qs(url.query)
+            try:
+                return self._send(200, self.engine.compare(",".join(q.get("ids", [])).split(","), (q.get("like") or [None])[0]))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
         if p in ("/api/targets", "/api/versions"):
             if not self._authed():
                 return self._send(401, {"error": "login required"})

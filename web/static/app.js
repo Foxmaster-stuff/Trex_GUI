@@ -1692,23 +1692,32 @@ function renderResults() {
   const rows = results.filter((r) => !q || [r.device, r.version, r.title, r.headline, when(r.started), KIND_NAME[r.kind]].join(' ').toLowerCase().includes(q));
   resPicked.forEach((id) => { if (!results.some((r) => r.id === id)) resPicked.delete(id); });
   $('#resCount').textContent = results.length ? `${rows.length} of ${results.length} results` : '';
-  $('#btnCompare').disabled = resPicked.size !== 2;
-  $('#btnCompare').textContent = resPicked.size === 2 ? 'Compare the 2 selected' : 'Compare: tick 2 results';
+  $('#btnCompare').disabled = resPicked.size < 2;
+  $('#btnCompare').textContent = resPicked.size >= 2 ? `Compare the ${resPicked.size} selected` : 'Compare: tick 2 to 20 results';
   if (!results.length) { $('#resList').innerHTML = '<p class="empty">No results yet. Run a test and it shows up here when it ends.</p>'; return; }
-  $('#resList').innerHTML = `<table class="res"><thead><tr><th></th><th>When</th><th>Device</th><th>Test</th><th>Result</th><th></th></tr></thead><tbody>
+  const tickable = rows.slice(0, CMP_MAX), allOn = tickable.length > 1 && tickable.every((r) => resPicked.has(r.id));
+  $('#resList').innerHTML = `<table class="res"><thead><tr><th><input type="checkbox" id="resAll" ${allOn ? 'checked' : ''} title="Tick the newest ${CMP_MAX} results shown (search first to pick one device or test)" aria-label="Tick the results shown"></th><th>When</th><th>Device</th><th>Test</th><th>Result</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td><input type="checkbox" data-id="${esc(r.id)}" ${resPicked.has(r.id) ? 'checked' : ''} aria-label="Select for compare"></td>
       <td class="when">${when(r.started)}<small>${secs(Math.round((r.ended || r.started) - r.started))}</small></td>
       <td>${r.device ? esc(r.device) : '<span class="muted">–</span>'}${r.version ? ` <span class="muted">${esc(r.version)}</span>` : ''}${r.notes ? `<small>${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? '…' : ''}</small>` : ''}</td>
       <td><b>${KIND_NAME[r.kind] || esc(r.kind)}</b><small>${esc((r.title || '').replace(/^[^:]*: /, ''))}</small></td>
       <td><span class="badge ${r.status}">${STATUS_TEXT[r.status] || esc(r.status)}</span>${r.vs_prev && r.vs_prev.worse ? ` <a class="badge worse" href="/report?ids=${encodeURIComponent(r.vs_prev.id)},${encodeURIComponent(r.id)}" target="_blank" title="Compare with the previous same test of this device">▼ worse than last time</a>` : r.vs_prev && r.vs_prev.better ? ` <span class="badge better">▲ better than last time</span>` : ''}${r.targets ? (r.targets.missed ? ` <span class="badge worse" title="Targets set for this device">✖ misses ${r.targets.missed} target${r.targets.missed > 1 ? 's' : ''}</span>` : ` <span class="badge better" title="Targets set for this device">✔ meets targets</span>`) : ''}<small>${esc(r.headline || '')}</small></td>
-      <td class="act"><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Report</a><button class="linkbtn del" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('')}
+      <td class="act"><a href="/report?id=${encodeURIComponent(r.id)}" target="_blank">Report</a>${r.vs_prev ? `<a href="/report?like=${encodeURIComponent(r.id)}" target="_blank" title="This test of this device over time: up to ${CMP_MAX} runs side by side, with trends">History</a>` : ''}<button class="linkbtn del" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('')}
     </tbody></table>`;
 }
 $('#resSearch').addEventListener('input', renderResults);
+const CMP_MAX = 20;
 $('#resList').addEventListener('change', (e) => {
+  if (e.target.id === 'resAll') {
+    const ids = [...document.querySelectorAll('#resList tbody input[data-id]')].slice(0, CMP_MAX).map((x) => x.dataset.id);
+    resPicked.clear();
+    if (e.target.checked) ids.forEach((id) => resPicked.add(id));
+    renderResults();
+    return;
+  }
   const id = e.target.dataset.id; if (!id) return;
   if (e.target.checked) resPicked.add(id); else resPicked.delete(id);
-  if (resPicked.size > 2) { resPicked.delete([...resPicked][0]); }
+  if (resPicked.size > CMP_MAX) { resPicked.delete([...resPicked][0]); }
   renderResults();
 });
 $('#resList').addEventListener('click', async (e) => {
@@ -1718,7 +1727,7 @@ $('#resList').addEventListener('click', async (e) => {
   try { await api(`/api/results/${encodeURIComponent(id)}/delete`, {}); resPicked.delete(id); loadResults(); } catch (x) { alert(x.message); }
 });
 $('#btnVersions').onclick = () => window.open('/versions', '_blank');
-$('#btnCompare').onclick = () => { const ids = [...resPicked]; if (ids.length === 2) window.open(`/report?ids=${ids.map(encodeURIComponent).join(',')}`, '_blank'); };
+$('#btnCompare').onclick = () => { const ids = [...resPicked]; if (ids.length >= 2) window.open(`/report?ids=${ids.map(encodeURIComponent).join(',')}`, '_blank'); };
 
 // ------------------------------------------------------------------ polling
 let polling = false;

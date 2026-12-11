@@ -119,6 +119,86 @@ def compare_metrics(old, new):
     return out
 
 
+COMPARE_MAX = 20                # results in one comparison
+
+
+def _per_size(rec):
+    """Highest speed without loss per packet size, for sweeps and RFC 2544 reports: {size: Gbit/s}."""
+    r = rec.get("result") or {}
+    rows = r.get("rows") if rec.get("kind") == "sweep" else r.get("throughput") if rec.get("kind") == "rfc2544" else None
+    out = {}
+    for row in rows or []:
+        best = row.get("best") or {}
+        if _num(row.get("size")) and _num(best.get("gbps")):
+            out[int(row["size"])] = best["gbps"] / 1e9
+    return out
+
+
+def compare_many(recs):
+    """Line up 2..COMPARE_MAX results, oldest first: every key number per run, each run judged against the first
+    and the previous run with the same rules as "worse than last time", the best and worst run, and per-size speeds."""
+    if not 2 <= len(recs) <= COMPARE_MAX:
+        raise ValueError("Pick between 2 and %d results to compare" % COMPARE_MAX)
+    recs = sorted(recs, key=lambda r: (r.get("started") or 0, r.get("id")))
+    runs = [{"id": r.get("id"), "started": r.get("started"), "ended": r.get("ended"), "device": r.get("device") or "",
+             "version": r.get("version") or "", "kind": r.get("kind"), "title": r.get("title") or "",
+             "status": (r.get("summary") or {}).get("status"), "headline": (r.get("summary") or {}).get("headline") or ""}
+            for r in recs]
+    keys = {match_key(dict(r, pairs=(r.get("params") or {}).get("pairs", r.get("pairs")))) for r in recs}
+    same = len(keys) == 1 and None not in keys
+    labels, info = [], {}
+    for r in recs:
+        for m in (r.get("summary") or {}).get("metrics") or []:
+            if _num(m[1]) and m[0] not in info:
+                labels.append(m[0])
+                info[m[0]] = (m[2], m[3])
+    metrics = []
+    for label in labels:
+        unit, better = info[label]
+        vals = []
+        for r in recs:
+            v = [m[1] for m in (r.get("summary") or {}).get("metrics") or [] if m[0] == label and _num(m[1])]
+            vals.append(v[0] if v else None)
+        first = next((i for i, v in enumerate(vals) if v is not None), None)
+        vs_first, vs_prev, last = [], [], None
+        for i, v in enumerate(vals):
+            def judge(j):
+                if v is None or j is None or j == i:
+                    return None
+                c = compare_metrics([[label, vals[j], unit, better]], [[label, v, unit, better]])
+                return {"verdict": c[0]["verdict"], "pct": c[0]["pct"]} if c else None
+            vs_first.append(judge(first))
+            vs_prev.append(judge(last))
+            if v is not None:
+                last = i
+        have = [(v, i) for i, v in enumerate(vals) if v is not None]
+        best = worst = None
+        if better in ("higher", "lower") and len(have) > 1 and len({v for v, _ in have}) > 1:
+            hi, lo = max(have)[1], min(have)[1]
+            best, worst = (hi, lo) if better == "higher" else (lo, hi)
+        metrics.append({"label": label, "unit": unit, "better": better, "values": vals, "vs_first": vs_first,
+                        "vs_prev": vs_prev, "best": best, "worst": worst})
+    sizes = [_per_size(r) for r in recs]
+    per_size = None
+    if all(sizes):
+        all_sizes = sorted(set().union(*sizes))
+        per_size = {"sizes": all_sizes, "gbps": [[sz.get(k) for k in all_sizes] for sz in sizes]}
+    last = [m["vs_first"][-1]["verdict"] for m in metrics if m["vs_first"][-1]]
+    worse, better = last.count("worse"), last.count("better")
+    if not metrics:
+        headline = "These results have no key numbers to line up"
+    elif not last:
+        headline = "The newest run has no key numbers in common with the first"
+    elif not worse and not better:
+        headline = "The newest run is about the same as the first in every key number"
+    else:
+        bits = (["%d key number%s worse" % (worse, "s" if worse > 1 else "")] if worse else []) + \
+               (["%d better" % better] if better else [])
+        headline = "The newest run compared with the first: " + ", ".join(bits)
+    return {"runs": runs, "same_test": same, "metrics": metrics, "per_size": per_size, "headline": headline,
+            "status": "worse" if worse else "better" if better else "same"}
+
+
 def change_text(c):
     unit = (" " + c["unit"]) if c["unit"] not in ("", "%") else c["unit"]
     pct = (" (%+.0f %%)" % c["pct"]) if c["pct"] is not None and c["unit"] != "%" else ""
@@ -850,6 +930,16 @@ class ResultStore:
                     and x.get("status") not in ("error",)):
                 return x
         return None
+
+    def history(self, rid, limit=COMPARE_MAX):
+        """The newest runs (at most limit, oldest first) of the same test on the same device as result rid, rid included."""
+        e = self._entry(self.get(rid))
+        out = [x for x in self.index if x["id"] <= rid and x.get("kind") == e.get("kind") and x.get("title") == e.get("title")
+               and tuple(x.get("pairs") or [0]) == tuple(e.get("pairs") or [0]) and same_device(x.get("device"), e.get("device"))
+               and x.get("status") not in ("error",)]
+        if not any(x["id"] == rid for x in out):
+            out.append(e)
+        return [x["id"] for x in out[-limit:]]
 
     # the packet capture after a failed test sits next to the result: <id>.pcap
     def capture_file(self, rid):

@@ -446,7 +446,17 @@
 <p>In any report, press <i>Set target</i> next to a key number, for example "Throughput received at least 10&nbsp;Gbit/s", for that test only or for every test of the device with that number.
   Every result of the device is then checked: reports show met or missed (and by how much), and the results list and dashboard show <i>meets targets</i> / <i>misses N targets</i>.</p>
 <h3>Compare</h3>
-<p>Tick two results and press <i>Compare selected</i> to see them side by side, for example before and after a configuration change.</p>
+<p><b>Comparing runs:</b> tick 2 to 20 results and press <i>Compare the … selected</i> to see them side by side, oldest first, for example before and after
+  a configuration change. The box at the top of the list ticks the newest 20 results shown, so search for a device first. <i>History</i>, next to a result that has
+  earlier runs of the same test of the same device, opens the latest 20 of those runs at once (also <i>all runs of this test</i> in a report).</p>
+<ul>
+  <li><b>Key numbers:</b> every run's value, coloured red or green where it is worse or better than run 1, with ▲ and ▼ on the best and worst run,
+    and the change from run 1 to the newest run. Worse and better use the same rules as <i>worse than last time</i>, so small changes count as about the same.</li>
+  <li><b>Where it got worse:</b> per key number, the first run that is worse than run 1, and the version change on the way there. A slow drift, a few per cent
+    per run, shows up at the run where it adds up.</li>
+  <li><b>Trends:</b> a small chart per key number, run 1 as a dashed line. Sweeps and RFC 2544 reports also get the highest speed per packet size, one line per run.</li>
+</ul>
+<p>Results of different tests or devices can be compared too; the page then says so, and lines up only the numbers with the same name.</p>
 <h3 id="versions">Compare versions</h3>
 <p><i>Compare versions…</i> on the Saved results tab: pick a device and two versions. One printable page lines up every test both versions ran (the latest run of each), marks every key number better or worse
   with the same rules as above, shows the targets, and lists tests that only ran on one version. The page for a firmware upgrade decision.</p>
@@ -504,6 +514,8 @@
       Also <code>POST /api/queue/settings</code> with <code>{"paused": true}</code> or <code>{"alert": "fail"}</code>, <code>/api/queue/clear</code>, <code>/api/queue/&lt;id&gt;/delete</code>.</td></tr>
     <tr><td><code>GET /api/status</code></td><td>What is running, live numbers, port links.</td></tr>
     <tr><td><code>GET /api/results</code>, <code>GET /api/results/&lt;id&gt;</code></td><td>The list of saved results; one result with every number.</td></tr>
+    <tr><td><code>GET /api/compare?ids=&lt;id&gt;,&lt;id&gt;,…</code>, <code>GET /api/compare?like=&lt;id&gt;</code></td><td>2 to 20 results side by side: every key number per run, judged against the first run and the previous one,
+      the best and worst run, and per-size speeds. <code>like</code> takes the latest 20 runs of the same test of the same device, up to that result.</td></tr>
     <tr><td><code>GET /api/results.csv</code>, <code>GET /api/results/&lt;id&gt;/numbers.csv</code>, <code>…/graph.csv</code>, <code>…/minutes.csv</code></td><td>The same as CSV files: the results list, a result's key numbers, its graph data (one row per second) and a long test's minute log.</td></tr>
     <tr><td><code>GET /api/backup</code></td><td>Download a backup (full-access token).</td></tr>
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>

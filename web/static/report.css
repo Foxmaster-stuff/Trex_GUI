@@ -101,3 +101,12 @@ ul.findings li > span { flex: none; width: 22px; height: 22px; border-radius: 50
 ul.findings li.pass > span { background: var(--ok); } ul.findings li.fail > span { background: var(--bad); } ul.findings li.warn > span { background: var(--warn); }
 table.caprows td { font-size: 12.5px; padding: 3px 8px; }
 details > summary { cursor: pointer; color: var(--accent); font-weight: 600; margin: 6px 0; }
+
+/* comparison of many runs */
+.scrollx { overflow-x: auto; }
+table.cmp td small { display: block; font-size: 11px; }
+td.c-worse { background: #fdecec; color: #8f1d1d; } td.c-better { background: #e5f5eb; color: #155d30; }
+.trends { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px 18px; }
+.trends figure { margin: 0; break-inside: avoid; } .trends figcaption { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.trends figcaption small { font-weight: 400; color: var(--muted); }
+@media print { .scrollx { overflow: visible; } table.cmp { font-size: 10px; } .trends { grid-template-columns: 1fr 1fr; } }

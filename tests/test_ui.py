@@ -255,8 +255,14 @@ class Pages(unittest.TestCase):
                 self.open("/report?id=" + rid)
                 self.assertGreater(self.dt.js("document.body.innerText.length"), 500)
                 self.assertNoErrors("the report " + rid)
-        self.open("/report?ids=%s,%s" % (ids[0], ids[0]))
+        self.open("/report?ids=%s,%s" % (ids[0], ids[1]))
+        self.assertIn("Comparison of two tests", self.dt.js("document.body.innerText"))
         self.assertNoErrors("comparing two results")
+        self.open("/report?ids=" + ",".join(ids[:12]))
+        text = self.dt.js("document.body.innerText")
+        self.assertIn("Comparison of %d runs" % len(ids[:12]), text)
+        self.assertIn("compare with care", text)                  # different kinds of tests
+        self.assertNoErrors("comparing many results")
 
     def test_4_strict_rfc_times(self):
         self.open("/")
@@ -338,6 +344,38 @@ class Pages(unittest.TestCase):
         self.assertFalse(self.dt.js("document.querySelector('main').innerHTML.includes('**')"))   # no Markdown left over
         self.open("/")
         self.assertFalse(self.dt.js("document.querySelector('#lnkNew').classList.contains('unread')"))     # seen now
+
+    def test_7_history_of_a_test(self):
+        from test_compare import rec
+        recs = [rec(i, 9.6 - 0.4 * i, loss=0.02 if i == 4 else 0.0, version="2.%d" % i, device="FW-HIST", kind="sweep",
+                    sizes=[(64, 5.0 - 0.3 * i), (512, 9.0), (1518, 9.9)]) for i in range(1, 7)]
+        for r in recs:
+            self.engine.results.save(r)
+        try:
+            self.open("/report?like=" + recs[-1]["id"])
+            self.assertNoErrors("the history of a test")
+            text = self.dt.js("document.body.innerText")
+            for want in ("Comparison of 6 runs", "Where it got worse", "Trends", "Highest speed without loss per packet size", "RUN 6 VS RUN 1"):
+                self.assertIn(want, text)
+            worse = self.dt.js("[...document.querySelectorAll('h2')].find((h) => h.textContent === 'Where it got worse').nextElementSibling.nextElementSibling.innerText")
+            self.assertIn("Throughput", worse)                    # a slow drift (-4 % a run) shows up where it adds up
+            self.assertIn("run 4", worse)
+            self.assertGreaterEqual(self.dt.js("document.querySelectorAll('svg.trend').length"), 2)
+            self.assertGreater(self.dt.js("document.querySelectorAll('td.c-worse').length"), 0)
+            self.open("/")
+            self.dt.js("document.querySelector('[data-tab=\"results\"]').click()")
+            for _ in range(40):
+                if self.dt.js("!!document.querySelector('#resList a[href^=\"/report?like=\"]')"):
+                    break
+                time.sleep(0.1)
+            self.assertTrue(self.dt.js("!!document.querySelector('#resList a[href=\"/report?like=%s\"]')" % recs[-1]["id"]))
+            self.dt.js("const s = document.getElementById('resSearch'); s.value = 'FW-HIST'; s.dispatchEvent(new Event('input'))")
+            self.dt.js("document.getElementById('resAll').click()")
+            self.assertEqual(self.dt.js("document.getElementById('btnCompare').textContent"), "Compare the 6 selected")
+            self.assertNoErrors("ticking every result shown")
+        finally:
+            for r in recs:
+                self.engine.delete_result(r["id"])
 
 
 if __name__ == "__main__":

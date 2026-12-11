@@ -34,6 +34,7 @@ from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXS
 from scapy.layers.inet6 import IPv6  # noqa: E402
 from scapy.layers.l2 import Dot1Q  # noqa: E402
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
+import results  # noqa: E402
 from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
@@ -848,6 +849,17 @@ class Engine(ChecksMixin):
 
     def target_delete(self, tid):
         self.targets.delete(tid)
+
+    def compare(self, ids=None, like=None):
+        """Many results side by side: the given ids, or the latest runs of the same test of the same device as result like."""
+        if like:
+            ids = self.results.history(like)
+            if len(ids) < 2:
+                raise ValueError("This is the only saved run of this test on this device: nothing to compare with yet")
+        ids = list(dict.fromkeys(i for i in (ids or []) if i))
+        if not 2 <= len(ids) <= results.COMPARE_MAX:
+            raise ValueError("Pick between 2 and %d results to compare" % results.COMPARE_MAX)
+        return results.compare_many([self.results.get(i) for i in ids])
 
     def versions(self, device=None, a=None, b=None):
         idx = list(self.results.index)

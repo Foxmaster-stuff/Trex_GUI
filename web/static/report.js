@@ -1,5 +1,5 @@
 'use strict';
-// Printable report for one saved result (?id=...) or a comparison of two (?ids=a,b).
+// Printable report for one saved result (?id=...), or a comparison of 2 to 20 (?ids=a,b,c or ?like=id: the runs of that test).
 const $ = (q, el = document) => el.querySelector(q);
 const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -696,53 +696,110 @@ function previousSection(rec) {
     : pv.better.length ? `<div class="regress better"><b>▲ Better than the previous same test of this device</b> in ${pv.better.length} key number${pv.better.length > 1 ? 's' : ''}, and nowhere worse.</div>`
     : '<div class="regress same"><b>= Same as the previous same test of this device</b> (no key number changed by more than 10 %).</div>';
   return `<h2>Compared with the previous test</h2>${head}
-    <p>Previous run: ${esc(when(pv.started))}${vtxt} · <a href="/report?id=${encodeURIComponent(pv.id)}">its report</a> · <a href="/report?ids=${encodeURIComponent(pv.id)},${encodeURIComponent(rec.id)}">side by side</a>${(pv.version || rec.version) && pv.version !== rec.version ? ` · <a href="/versions?device=${encodeURIComponent(rec.device)}&a=${encodeURIComponent(pv.version || '')}&b=${encodeURIComponent(rec.version || '')}">all tests of these two versions</a>` : ''}</p>
+    <p>Previous run: ${esc(when(pv.started))}${vtxt} · <a href="/report?id=${encodeURIComponent(pv.id)}">its report</a> · <a href="/report?ids=${encodeURIComponent(pv.id)},${encodeURIComponent(rec.id)}">side by side</a> · <a href="/report?like=${encodeURIComponent(rec.id)}">all runs of this test</a>${(pv.version || rec.version) && pv.version !== rec.version ? ` · <a href="/versions?device=${encodeURIComponent(rec.device)}&a=${encodeURIComponent(pv.version || '')}&b=${encodeURIComponent(rec.version || '')}">all tests of these two versions</a>` : ''}</p>
     <table><thead><tr><th>Key number</th><th class="n">Previous</th><th class="n">This test</th><th class="n">Change</th><th></th></tr></thead><tbody>
     ${pv.changes.map((c) => `<tr class="${c.verdict}"><td>${esc(c.label)}</td><td class="n">${f(c.old)}${u(c)}</td><td class="n">${f(c.new)}${u(c)}</td>
       <td class="n">${c.pct != null ? `${c.pct > 0 ? '+' : ''}${num(c.pct, 1)} %` : '–'}</td><td>${word[c.verdict]}</td></tr>`).join('')}</tbody></table>
     <p class="note">Worse means: throughput or rates down 10 % or more; average delay up 20 % and at least 2 µs; the 99 % delay up 30 % and at least 3 µs; any new packet loss; or more problem minutes or link drops. The 99.9 % and highest delay are shown but never decide, because a handful of odd packets moves them.</p>`;
 }
 
-// ------------------------------------------------------------------ comparison of two
-async function showCompare(ids) {
-  const recs = await Promise.all(ids.map((id) => get('/api/results/' + encodeURIComponent(id))));
-  recs.sort((a, b) => a.started - b.started);                  // A = older, B = newer
-  const [A, B] = recs;
-  document.title = `Comparison – ${A.device || A.id} vs ${B.device || B.id}`;
-  let o = header('Comparison of two tests', null, `<p class="note">A is the older test, B the newer one. The change column shows how B differs from A.</p>`);
-  const col = (r) => `<td>${esc(r.device || '–')}</td>`;
-  o += `<table class="kv"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>
-    <tr><th>Device</th>${col(A)}${col(B)}</tr>
-    <tr><th>Version</th><td>${esc(A.version || '–')}</td><td>${esc(B.version || '–')}</td></tr>
-    <tr><th>When</th><td>${esc(when(A.started))}</td><td>${esc(when(B.started))}</td></tr>
-    <tr><th>Test</th><td>${esc(A.title)}</td><td>${esc(B.title)}</td></tr>
-    <tr><th>Result</th><td>${badge(A.summary.status)} ${esc(A.summary.headline)}</td><td>${badge(B.summary.status)} ${esc(B.summary.headline)}</td></tr>
-    <tr><th>Report</th><td><a href="/report?id=${encodeURIComponent(A.id)}">${esc(A.id)}</a></td><td><a href="/report?id=${encodeURIComponent(B.id)}">${esc(B.id)}</a></td></tr>
-    </tbody></table>`;
-  if (A.kind !== B.kind) o += `<p class="note">These are different kinds of tests (${esc(KIND[A.kind])} and ${esc(KIND[B.kind])}), so only numbers with the same name are lined up.</p>`;
-  const ma = new Map((A.summary.metrics || []).map((m) => [m[0], m])), mb = new Map((B.summary.metrics || []).map((m) => [m[0], m]));
-  const labels = [...new Set([...ma.keys(), ...mb.keys()])];
-  o += `<h2>Key numbers</h2><table><thead><tr><th>Number</th><th class="n">A</th><th class="n">B</th><th class="n">Change</th></tr></thead><tbody>
-    ${labels.map((l) => {
-      const a = ma.get(l), b = mb.get(l), unit = (a || b)[2], better = (a || b)[3];
-      let ch = '<span class="same">–</span>';
-      if (a && b) {
-        const d = b[1] - a[1];
-        if (Math.abs(d) < 1e-9) ch = '<span class="same">same</span>';
-        else {
-          const rel = a[1] ? ` (${d > 0 ? '+' : ''}${num(100 * d / Math.abs(a[1]), 1)} %)` : '';
-          const good = better === 'higher' ? d > 0 : d < 0;
-          ch = `<span class="${good ? 'better' : 'worse'}">${d > 0 ? '+' : ''}${num(d, 4)}${rel} ${good ? '▲ better' : '▼ worse'}</span>`;
-        }
-      }
-      return `<tr><td>${esc(l)}</td><td class="n">${a ? esc(num(a[1], 4)) + ' ' + esc(unit) : '–'}</td><td class="n">${b ? esc(num(b[1], 4)) + ' ' + esc(unit) : '–'}</td><td class="n">${ch}</td></tr>`;
-    }).join('')}</tbody></table>`;
-  if (A.kind === 'sweep' && B.kind === 'sweep') {
-    o += `<h2>Packet size sweep, A</h2>${barChart((A.result || {}).rows || [])}<h2>Packet size sweep, B</h2>${barChart((B.result || {}).rows || [])}`;
+// ------------------------------------------------------------------ comparison of 2 to 20 results
+// run colours, oldest light to newest dark, for the per-size chart
+const runColor = (i, n) => `hsl(220, 70%, ${Math.round(78 - 50 * (n > 1 ? i / (n - 1) : 1))}%)`;
+const mval = (v, unit) => v == null ? '–' : esc(num(v, 4)) + (unit === '%' ? ' %' : unit ? ' ' + esc(unit) : '');
+const pctText = (c) => c && c.pct != null ? `${c.pct > 0 ? '+' : ''}${num(c.pct, 1)} %` : '';
+// one small chart per key number: the value of every run, the first run as a dashed line, worse/better points coloured
+function trendChart(m, n) {
+  const W = 420, H = 150, L = 50, R = 10, T = 12, B = 24;
+  const pts = m.values.map((v, i) => [i, v]).filter((p) => p[1] != null);
+  if (pts.length < 2) return '';
+  const ys = pts.map((p) => p[1]);
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (hi === lo) { hi = hi ? hi * 1.1 : 1; lo = lo > 0 ? lo * 0.9 : 0; }
+  lo = Math.max(0, lo - (hi - lo) * 0.15); hi = hi + (hi - lo) * 0.15;
+  const X = (i) => L + (W - L - R) * (n > 1 ? i / (n - 1) : 0.5), Y = (y) => T + (H - T - B) * (1 - (y - lo) / (hi - lo));
+  let o = `<svg class="chart trend" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(m.label)} per run">`;
+  const dec = Math.min(6, Math.max(0, 2 - Math.floor(Math.log10(hi - lo))));      // enough decimals that the labels differ
+  for (let k = 0; k <= 2; k++) { const y = lo + (hi - lo) * k / 2; o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 5}" y="${Y(y) + 4}" font-size="10" text-anchor="end" fill="#5b6475">${num(y, dec)}</text>`; }
+  o += `<line x1="${L}" x2="${W - R}" y1="${Y(pts[0][1])}" y2="${Y(pts[0][1])}" stroke="#8a93a6" stroke-dasharray="4 3"/>`;
+  const step = Math.ceil(n / 10);
+  for (let i = 0; i < n; i += step) o += `<text x="${X(i)}" y="${H - 7}" font-size="10" text-anchor="middle" fill="#5b6475">${i + 1}</text>`;
+  o += `<polyline fill="none" stroke="#2b5fd9" stroke-width="2" points="${pts.map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}"/>`;
+  for (const [i, v] of pts) {
+    const c = m.vs_first[i], col = c && c.verdict === 'worse' ? '#c62828' : c && c.verdict === 'better' ? '#1f8a46' : '#2b5fd9';
+    o += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="4" fill="${col}"><title>Run ${i + 1}: ${num(v, 4)} ${esc(m.unit)}</title></circle>`;
   }
-  o += `<footer><span>TRex Traffic Tester</span><span>${esc(A.id)} vs ${esc(B.id)}</span></footer>`;
+  return o + '</svg>';
+}
+function sizeChart(ps, runs) {
+  const W = 900, H = 240, L = 54, R = 30, T = 10, B = 30, k = ps.sizes.length;
+  const top = Math.max(0, ...ps.gbps.flat().filter((v) => v != null)) * 1.05;
+  const ymax = top > 0 ? 4 * [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10].map((m) => m * Math.pow(10, Math.floor(Math.log10(top / 4)))).find((st) => 4 * st >= top) : 1;
+  const X = (i) => L + (W - L - R) * (k > 1 ? i / (k - 1) : 0.5), Y = (y) => T + (H - T - B) * (1 - y / ymax);
+  let o = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Highest speed per packet size, per run">`;
+  for (let i = 0; i <= 4; i++) { const y = ymax * i / 4; o += `<line x1="${L}" x2="${W - R}" y1="${Y(y)}" y2="${Y(y)}" stroke="#e5e9f0"/><text x="${L - 6}" y="${Y(y) + 4}" font-size="11" text-anchor="end" fill="#5b6475">${num(y, 1)}</text>`; }
+  ps.sizes.forEach((sz, i) => { o += `<text x="${X(i)}" y="${H - 10}" font-size="11" text-anchor="middle" fill="#5b6475">${sz} B</text>`; });
+  o += `<text x="12" y="${T + (H - B) / 2}" font-size="11" fill="#5b6475" transform="rotate(-90 12 ${T + (H - B) / 2})" text-anchor="middle">Gbit/s</text>`;
+  ps.gbps.forEach((row, r) => {
+    const pts = row.map((v, i) => [i, v]).filter((p) => p[1] != null), col = runColor(r, runs.length);
+    o += `<polyline fill="none" stroke="${col}" stroke-width="${r === runs.length - 1 ? 2.5 : 1.6}" points="${pts.map((p) => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}"/>`;
+    o += pts.map((p) => `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="3" fill="${col}"><title>Run ${r + 1}, ${ps.sizes[p[0]]} B: ${num(p[1], 3)} Gbit/s</title></circle>`).join('');
+  });
+  return o + `</svg><div class="legend">${runs.map((x, r) => `<span><i style="border-color:${runColor(r, runs.length)}"></i>${runs.length === 2 ? (r ? 'B' : 'A') : 'Run ' + (r + 1)}</span>`).join('')}</div>`;
+}
+async function showCompare(ids, like) {
+  const C = await get(like ? '/api/compare?like=' + encodeURIComponent(like) : '/api/compare?ids=' + ids.map(encodeURIComponent).join(','));
+  const R = C.runs, n = R.length, first = R[0], lastR = R[n - 1];
+  const who = C.same_test ? (first.device || first.id) : 'several tests';
+  document.title = `Comparison of ${n} runs – ${who}`;
+  const sub = C.same_test
+    ? `<p class="note">${n} runs of the same test on <b>${esc(first.device)}</b>, oldest first. Every number is compared with run 1 using the same rules as "worse than last time".</p>`
+    : `<p class="note">${n} results, oldest first. They are not all the same test of the same device, so only numbers with the same name are lined up: compare with care.</p>`;
+  let o = header(n === 2 ? 'Comparison of two tests' : `Comparison of ${n} runs`, null, sub);
+  o += `<div class="regress ${C.status}"><b>${C.status === 'worse' ? '▼ ' : C.status === 'better' ? '▲ ' : ''}${esc(C.headline)}</b>${n > 2 ? ' (run ' + n + ' against run 1)' : ''}.</div>`;
+  o += `<h2>The runs</h2><table><thead><tr><th class="n">Run</th><th>When</th><th>Device</th><th>Version</th>${C.same_test ? '' : '<th>Test</th>'}<th>Result</th><th class="noprint"></th></tr></thead><tbody>
+    ${R.map((r, i) => `<tr><td class="n"><b>${i + 1}</b></td><td>${esc(when(r.started))}</td><td>${esc(r.device || '–')}</td><td>${esc(r.version || '–')}</td>
+      ${C.same_test ? '' : `<td>${esc(KIND[r.kind] || r.kind)}<br><small>${esc(r.title)}</small></td>`}<td>${badge(r.status)} <small>${esc(r.headline)}</small></td>
+      <td class="noprint"><a href="/report?id=${encodeURIComponent(r.id)}">report</a></td></tr>`).join('')}</tbody></table>`;
+  if (C.same_test) o += `<p class="note">The test: ${esc(first.title)}</p>`;
+  if (!C.metrics.length) o += '<p class="note">These results have no key numbers to line up.</p>';
+  else {
+    const cell = (m, i) => {
+      const v = m.values[i], c = i ? m.vs_first[i] : null, mark = i === m.best ? ' <span class="better" title="best run">▲</span>' : i === m.worst ? ' <span class="worse" title="worst run">▼</span>' : '';
+      return `<td class="n ${c && c.verdict !== 'same' ? 'c-' + c.verdict : ''}">${mval(v, m.unit)}${mark}${c && n > 2 && c.verdict !== 'same' ? `<small>${pctText(c)}</small>` : ''}</td>`;
+    };
+    const change = (m) => {
+      const c = m.vs_first[n - 1];
+      if (!c) return '<td class="n"><span class="same">–</span></td>';
+      const w = {worse: '▼ worse', better: '▲ better', same: 'about the same'}[c.verdict];
+      return `<td class="n"><span class="${c.verdict}">${pctText(c) ? pctText(c) + ' ' : ''}${w}</span></td>`;
+    };
+    o += `<h2>Key numbers</h2><div class="scrollx"><table class="cmp"><thead><tr><th>Number</th>${R.map((r, i) => `<th class="n">${n === 2 ? (i ? 'B' : 'A') : 'Run ' + (i + 1)}</th>`).join('')}<th class="n">${n === 2 ? 'Change' : `Run ${n} vs run 1`}</th></tr></thead><tbody>
+      ${C.metrics.map((m) => `<tr><td>${esc(m.label)}</td>${R.map((r, i) => cell(m, i)).join('')}${change(m)}</tr>`).join('')}</tbody></table></div>
+      <p class="note">${n > 2 ? 'Red and green cells are worse or better than run 1; ▲ and ▼ mark the best and worst run. ' : ''}Worse means: throughput or rates down 10 % or more; average delay up 20 % and at least 2 µs; the 99 % delay up 30 % and at least 3 µs; any new packet loss; or more problem minutes or link drops. Smaller changes count as about the same.</p>`;
+    // per key number, the first run that is worse than run 1 (a slow drift counts too), and the step that got it there
+    const firstWorse = C.metrics.map((m) => [m, m.vs_first.findIndex((c) => c && c.verdict === 'worse')]).filter(([, i]) => i > 0);
+    if (n > 2 && firstWorse.length) {
+      o += `<h2>Where it got worse</h2><table><thead><tr><th>Number</th><th>First worse than run 1</th><th class="n">Run 1</th><th class="n">That run</th><th>Version</th></tr></thead><tbody>
+        ${firstWorse.map(([m, i]) => { const j = m.values.slice(0, i).map((v, k) => v != null ? k : -1).filter((k) => k >= 0).pop();
+          return `<tr><td>${esc(m.label)}</td><td>run ${i + 1}</td><td class="n">${mval(m.values[0], m.unit)}</td><td class="n">${mval(m.values[i], m.unit)} <span class="worse">${pctText(m.vs_first[i])}</span></td>
+            <td>${R[j].version !== R[i].version ? `${esc(R[j].version || '–')} → <b>${esc(R[i].version || '–')}</b> (run ${j + 1} → ${i + 1})` : esc(R[i].version || '–')}</td></tr>`; }).join('')}</tbody></table>
+        <p class="note">The first run that counted as worse than run 1, per key number, and the version change on the way there. A slow drift shows up here too, at the run where it adds up.</p>`;
+    }
+    if (n > 2) {
+      o += `<h2>Trends</h2><p class="note">One chart per key number: run 1 to ${n} from left to right; the dashed line is run 1; red points are worse than run 1, green better.</p>
+        <div class="trends">${C.metrics.filter((m) => m.values.filter((v) => v != null).length > 1).map((m) => `<figure><figcaption>${esc(m.label)}${m.unit ? ` <small>(${esc(m.unit)}, ${m.better === 'lower' ? 'lower' : 'higher'} is better)</small>` : ''}</figcaption>${trendChart(m, n)}</figure>`).join('')}</div>`;
+    }
+  }
+  if (C.per_size) {
+    const ps = C.per_size;
+    o += `<h2>Highest speed without loss per packet size</h2>${sizeChart(ps, R)}
+      <table><thead><tr><th>Packet size</th>${R.map((r, i) => `<th class="n">${n === 2 ? (i ? 'B' : 'A') : 'Run ' + (i + 1)}</th>`).join('')}</tr></thead><tbody>
+      ${ps.sizes.map((sz, k) => `<tr><td>${sz} B</td>${ps.gbps.map((row) => `<td class="n">${row[k] == null ? '–' : num(row[k], 3) + ' Gbit/s'}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  }
+  o += `<footer><span>TRex Traffic Tester</span><span>${esc(first.id)} … ${esc(lastR.id)}</span></footer>`;
   $('#page').innerHTML = o;
-  pdfName = `Compare ${A.id} and ${B.id}`;
+  pdfName = n === 2 ? `Compare ${first.id} and ${lastR.id}` : `Compare ${n} runs ${first.id} to ${lastR.id}`;
   tableCsv();
 }
 
@@ -791,9 +848,10 @@ function tableCsv() {
 (async () => {
   const q = new URLSearchParams(location.search);
   try {
-    if (q.get('ids')) {
+    if (q.get('like')) await showCompare(null, q.get('like'));
+    else if (q.get('ids')) {
       const ids = q.get('ids').split(',').filter(Boolean);
-      if (ids.length !== 2) throw new Error('Pick exactly two results to compare');
+      if (ids.length < 2 || ids.length > 20) throw new Error('Pick between 2 and 20 results to compare');
       await showCompare(ids);
     } else if (q.get('id')) await showOne(q.get('id'));
     else throw new Error('No result chosen. Open a report from "Saved results".');

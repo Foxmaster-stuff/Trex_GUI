@@ -9,6 +9,23 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.26.0 (2026-12-11): compare many runs
+
+**Added**
+- **Compare up to 20 runs** at once (was 2). Tick them under *Saved results*; the box at the top ticks the newest 20 shown.
+  One report, oldest first: every key number per run, red or green where it is worse or better than run 1 (same rules
+  as "worse than last time"), the best and worst run, *Where it got worse* (the first run worse than run 1 and the version
+  change before it, so slow drift shows), a trend chart per key number, and for sweeps and RFC 2544 the highest speed per
+  packet size per run.
+- **History** link next to a result: the latest 20 runs of the same test of the same device side by side. Reports link to
+  it as *all runs of this test*.
+- `GET /api/compare?ids=…` and `GET /api/compare?like=<id>`.
+
+**Changed**
+- Comparing two results uses the same rules as "worse than last time" for its change column.
+
+---
+
 ## 1.25.0 (2026-12-11): are the VLANs kept apart?
 
 **Added**
