@@ -46,6 +46,9 @@ These need checking once cables or a device under test are connected.
 - [ ] **Capture after a failed test:** make a blast fail on purpose three ways and check the findings: too fast (expect "every packet got through, unchanged"), a firewall rule or ACL that rejects the UDP traffic (expect "none arrived" plus the ICMP prohibited message), and DSCP re-marking on the device (expect "DSCP changed"). Check that the capture holds both the sent (TX) and received copies, that service mode is off again afterwards (the next test runs at full speed), and that the pcap opens in Wireshark.
 - [ ] **RFC 2544:** run the full report once against a known device and compare with its data sheet; check the delay steps use the right rates and the frame-loss steps stop after two clean steps.
 
+- [ ] **Other Linux distributions:** run a full install on a RHEL/Rocky/Alma 9 server (and ideally Debian 12). Watch SELinux (TRex and the services run from /opt), firewalld, the sudo rules with the recorded tool paths, and that TRex starts.
+- [ ] **TRex versions from the web page:** install the next Cisco release (after 3.08) from the dialog when it comes out, and run the real-TRex self-tests on it.
+
 ## Alerts
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).

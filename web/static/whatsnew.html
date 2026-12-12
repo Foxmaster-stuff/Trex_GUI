@@ -28,11 +28,12 @@
   <a href="/">← Back to the tester</a>
   <span class="grow"></span>
   <button type="button" class="link" id="btnUpd" hidden title="Install a new version of the tester from its package file">⬆ Update the tester…</button>
+  <button type="button" class="link" id="btnTrex" hidden title="The TRex traffic engine: version, Cisco's new releases, install and switch">⚙ TRex engine…</button>
   <a href="/manual">📖 Manual</a>
   <button type="button" class="themebtn" data-theme-btn>🌙</button>
   <button class="primary" onclick="window.print()">Print / Save as PDF</button>
 </div>
-<dialog id="dlgUpd">
+<dialog id="dlgUpd" class="upddlg">
   <form method="dialog">
     <h2>Update the tester</h2>
     <p class="sub" id="updNow"></p>
@@ -62,6 +63,45 @@
       <button class="secondary" value="cancel" formnovalidate id="updClose" autofocus>Close</button>
       <button type="button" class="primary" id="updGo" hidden>Check and install</button>
       <button type="button" class="primary" id="updReload" hidden>Reload the page</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="dlgTrex" class="upddlg">
+  <form method="dialog">
+    <h2>TRex engine</h2>
+    <p class="sub" id="trNow"></p>
+    <div class="updwarn" id="trWhyNot" hidden></div>
+    <div id="trMain">
+      <h3 id="trNewHead"></h3>
+      <div class="updchanges trnotes" id="trNotes" hidden></div>
+      <div class="trrow"><button type="button" class="primary" id="trInstallNewest" hidden></button></div>
+      <details id="trMore"><summary>Other versions</summary>
+        <h3>On this tester</h3>
+        <table class="trhere" id="trHere"></table>
+        <h3>Install another version from Cisco</h3>
+        <div class="trrow"><select id="trPick" aria-label="TRex version"></select><button type="button" class="secondary" id="trInstallPick">Download and install</button></div>
+        <p class="note" id="trOldNote"></p>
+        <div id="trUploadBox" hidden>
+          <h3>Install from a file</h3>
+          <p class="note">For a tester without internet: the <code>vX.YY.tar.gz</code> file from Cisco's release page, downloaded on another computer.</p>
+          <div class="trrow"><label class="filebtn">Choose the TRex file…<input type="file" id="trFile" accept=".tar.gz,.tgz,application/gzip"></label><span id="trFileName" class="note"></span>
+            <button type="button" class="secondary" id="trInstallFile" hidden>Install this file</button></div>
+        </div>
+        <p class="note" id="trNoUpload" hidden>No internet on this tester? <code>sudo ./install.sh --keep-trex-cfg --allow-trex-upload</code> lets you install a TRex file uploaded here,
+          and <code>--proxy URL</code> sets a proxy for the downloads.</p>
+      </details>
+      <p class="note"><span id="trChecked"></span> <a href="#" id="trCheck">Check again</a></p>
+      <label>Your full access password, to confirm <input type="password" id="trPw" autocomplete="current-password"></label>
+      <p class="note">Installing downloads about 300 MB from Cisco and unpacks it next to the version in use. Then TRex is checked in both modes and the web page restarts on it (2 to 4 minutes).
+        If the new version does not start, the old one is used again by itself. Tests that are running or waiting in the queue must finish first. Settings and results are kept.</p>
+    </div>
+    <ol class="updsteps" id="trSteps" hidden></ol>
+    <div id="trResult"></div>
+    <p class="formmsg" id="trMsg" role="alert"></p>
+    <div class="actions">
+      <span class="grow"></span>
+      <button class="secondary" value="cancel" formnovalidate autofocus>Close</button>
+      <button type="button" class="primary" id="trReload" hidden>Reload the page</button>
     </div>
   </form>
 </dialog>

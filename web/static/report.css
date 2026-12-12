@@ -134,14 +134,14 @@ dialog#dlgBrand::backdrop { background: rgba(20, 30, 50, .45); }
 .formmsg { min-height: 1.2em; color: var(--bad); margin: 8px 0 0; } .formmsg.ok { color: var(--ok); }
 
 /* update dialog (What's new page) */
-dialog#dlgUpd { border: 0; border-radius: 10px; padding: 24px 28px; width: min(640px, 94vw); box-shadow: 0 20px 60px rgba(20, 30, 50, .3); }
-dialog#dlgUpd::backdrop { background: rgba(20, 30, 50, .45); }
-#dlgUpd h2 { margin: 0 0 4px; border: 0; padding: 0; } #dlgUpd h3 { margin: 18px 0 6px; font-size: 15px; }
-#dlgUpd .sub { color: var(--muted); margin: 0 0 6px; }
-#dlgUpd label:not(.filebtn):not(.check) { display: block; margin: 12px 0; font-weight: 600; }
-#dlgUpd label.check { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
-#dlgUpd input[type=password] { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; }
-#dlgUpd .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; } #dlgUpd .actions .grow { flex: 1; }
+dialog.upddlg { border: 0; border-radius: 10px; padding: 24px 28px; width: min(640px, 94vw); box-shadow: 0 20px 60px rgba(20, 30, 50, .3); }
+dialog.upddlg::backdrop { background: rgba(20, 30, 50, .45); }
+.upddlg h2 { margin: 0 0 4px; border: 0; padding: 0; } .upddlg h3 { margin: 18px 0 6px; font-size: 15px; }
+.upddlg .sub { color: var(--muted); margin: 0 0 6px; }
+.upddlg label:not(.filebtn):not(.check) { display: block; margin: 12px 0; font-weight: 600; }
+.upddlg label.check { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.upddlg input[type=password] { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.upddlg .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; } .upddlg .actions .grow { flex: 1; }
 .updver { font-size: 16px; margin: 14px 0 6px; } .updver b { font-size: 18px; }
 .updwarn { background: var(--warn-l); border-left: 4px solid var(--warn); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
 .updchanges { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; margin-top: 6px; font-size: 13px; }
@@ -155,4 +155,10 @@ ol.updsteps li.bad { color: var(--bad); } ol.updsteps li.bad::before { content: 
 @keyframes spin { to { transform: rotate(360deg); } }
 .updres { border-radius: 8px; padding: 10px 14px; margin: 8px 0; } .updres.ok { background: var(--ok-l); } .updres.bad { background: var(--bad-l); } .updres.warn { background: var(--warn-l); }
 .updres pre { white-space: pre-wrap; font-size: 11.5px; max-height: 220px; overflow: auto; background: rgba(0,0,0,.04); padding: 8px; border-radius: 6px; }
-#dlgUpd [hidden] { display: none !important; }
+.upddlg [hidden] { display: none !important; }
+.trnotes .ver { font-weight: 700; margin: 10px 0 2px; } .trnotes ul { margin: 2px 0 6px; padding-left: 20px; } .trnotes .h { font-weight: 600; margin-top: 6px; }
+.trhere { width: 100%; border-collapse: collapse; margin: 4px 0 8px; } .trhere td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.trhere td:last-child { text-align: right; white-space: nowrap; } .trhere .use { color: var(--ok); font-weight: 600; }
+.trrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.trrow select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.trbar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 4px 0 0 30px; max-width: 360px; } .trbar i { display: block; height: 100%; background: var(--c0, #2563eb); }

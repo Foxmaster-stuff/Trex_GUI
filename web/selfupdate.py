@@ -21,12 +21,14 @@ import tarfile
 import threading
 import time
 
-HELPER_DIR = "/usr/local/lib/trex-web"
+import sysconf
+
+HELPER_DIR = sysconf.HELPER_DIR
 HELPER = os.path.join(HELPER_DIR, "updater.py")
 SETUP_FILE = os.path.join(HELPER_DIR, "SETUP")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-SUDO = ["sudo", "-n", "/usr/bin/systemd-run", "--unit=trex-web-update", "--collect", "--quiet",
-        "/usr/bin/python3", HELPER]
+_SYS = sysconf.load()
+SUDO = ["sudo", "-n", _SYS["systemd_run"], "--unit=trex-web-update", "--collect", "--quiet", _SYS["python"], HELPER]
 MAX_PACKAGE = 64 * 1024 ** 2
 MAX_FILE = 32 * 1024 ** 2
 TEST_TIMEOUT = 900

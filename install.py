@@ -8,13 +8,15 @@ will use, writes /etc/trex_cfg.yaml for them and sets up the services.
     sudo ./install.sh                       # interactive: shows the ports and asks which two to use
     sudo ./install.sh --list                # only list the network ports
     sudo ./install.sh --ports 07:00.0,08:00.0 --yes
-    sudo ./install.sh --download-trex v3.08 # also download TRex into /opt/trex/v3.08
+    sudo ./install.sh --download-trex v3.08 # also download TRex into /opt/trex/v3.08 (without TRex: the newest is downloaded)
+    sudo ./install.sh --proxy http://proxy:3128 --allow-trex-upload
 
 Run it again at any time to move TRex to other ports or to update the web interface.
 Settings and the password in /opt/trex-web/data are kept.
 """
 import argparse
 import glob
+import json
 import os
 import pwd
 import re
@@ -23,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_SRC = os.path.join(HERE, "web")
@@ -36,7 +39,10 @@ TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
 HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
 # Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
 # the web page then refuses to install that version and asks for sudo ./install.sh instead.
-SYSTEM_SETUP = 1
+SYSTEM_SETUP = 2
+TREX_ROOT = "/opt/trex"
+TREX_LINK = os.path.join(TREX_ROOT, "current")      # the TRex version in use; the web page switches it (through the helper)
+TREX_RELEASES = "https://trex-tgn.cisco.com/trex/release/"
 
 # Lowest ConnectX firmware known to work with the DPDK in TRex 3.x (older CX-5 firmware fails with
 # "Failed to register unique umem for all SQs").
@@ -70,6 +76,90 @@ def run(cmd, check=True, **kw):
     if check and r.returncode != 0:
         die("command failed: %s\n%s" % (" ".join(cmd), (r.stderr or r.stdout).strip()))
     return r
+
+
+PKG_TOOLS = (("apt-get", "apt install"), ("dnf", "dnf install"), ("yum", "yum install"), ("zypper", "zypper install"),
+             ("pacman", "pacman -S"), ("apk", "apk add"))
+PKG_NAMES = {"systemctl": "systemd", "ip": "iproute2", "lspci": "pciutils", "ethtool": "ethtool", "sudo": "sudo",
+             "useradd": "shadow-utils" if shutil.which("dnf") or shutil.which("yum") else "passwd"}
+
+
+def install_hint(*tools):
+    """'apt install pciutils' (or dnf, zypper, pacman ...) for this distribution."""
+    cmd = next((c for exe, c in PKG_TOOLS if shutil.which(exe)), "install")
+    names = []
+    for t in tools:
+        n = PKG_NAMES.get(t, t)
+        if t == "ip" and cmd.split()[0] in ("dnf", "yum"):
+            n = "iproute"
+        names.append(n)
+    return "%s %s" % (cmd, " ".join(names))
+
+
+def distro():
+    txt = read("/etc/os-release")
+    m = re.search(r'^PRETTY_NAME="?([^"\n]*)', txt, re.M)
+    return m.group(1) if m else "Linux"
+
+
+def tool(name, *more):
+    """Full path of a system tool (they live in different places on different distributions)."""
+    for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        for n in (name,) + more:
+            p = os.path.join(d, n)
+            if os.access(p, os.X_OK):
+                return p
+    return shutil.which(name)
+
+
+def url_opener(proxy):
+    return urllib.request.build_opener(*([urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []))
+
+
+def newest_trex(proxy):
+    with url_opener(proxy).open(TREX_RELEASES, timeout=30) as r:
+        page = r.read().decode("utf-8", "replace")
+    vers = sorted(set(re.findall(r'href="(v\d{1,2}\.\d{1,3})\.tar\.gz"', page)),
+                  key=lambda v: tuple(int(x) for x in v[1:].split(".")))
+    if not vers:
+        raise RuntimeError("no releases listed")
+    return vers[-1]
+
+
+def download_trex(ver, proxy):
+    dest = os.path.join(TREX_ROOT, ver)
+    if os.path.exists(os.path.join(dest, "t-rex-64")):
+        return dest
+    url = TREX_URL.format(ver=ver)
+    step("Downloading TRex %s from Cisco (about 300 MB)" % ver)
+    os.makedirs(TREX_ROOT, exist_ok=True)
+    tgz = os.path.join(TREX_ROOT, ".download-%s.tar.gz" % ver)
+    try:
+        with url_opener(proxy).open(url, timeout=60) as r, open(tgz, "wb") as f:
+            total, done, last = int(r.headers.get("Content-Length") or 0), 0, 0
+            while True:
+                chunk = r.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if sys.stdout.isatty() and time.time() - last > 1:
+                    last = time.time()
+                    print("\r    %d of %d MB" % (done >> 20, total >> 20), end="", flush=True)
+        if sys.stdout.isatty():
+            print()
+    except Exception as e:
+        try:
+            os.remove(tgz)
+        except OSError:
+            pass
+        die("Download failed (%s). Download %s yourself (with a proxy: --proxy URL), unpack it in %s and run the "
+            "installer with --trex-dir." % (getattr(e, "reason", e), url, TREX_ROOT))
+    run(["tar", "xzf", tgz, "-C", TREX_ROOT, "--no-same-owner"])
+    os.remove(tgz)
+    if not os.path.isfile(os.path.join(dest, "t-rex-64")):
+        die("The download did not contain %s/t-rex-64." % dest)
+    return dest
 
 
 def read(path, default=""):
@@ -272,27 +362,33 @@ def plan_hugepages(want):
 
 # ----------------------------------------------------------------------------- steps
 def find_trex(args):
+    """The TRex folder to use: --download-trex, --trex-dir, the one in use (/opt/trex/current), the newest in
+    /opt/trex, or else the newest release downloaded from Cisco."""
     if args.download_trex:
         ver = args.download_trex if args.download_trex.startswith("v") else "v" + args.download_trex
-        dest = os.path.join("/opt/trex", ver)
-        if not os.path.exists(os.path.join(dest, "t-rex-64")):
-            step("Downloading TRex %s" % ver)
-            os.makedirs("/opt/trex", exist_ok=True)
-            tgz = "/opt/trex/%s.tar.gz" % ver
-            r = subprocess.run(["curl", "-fL", "--retry", "3", "-o", tgz, TREX_URL.format(ver=ver)])
-            if r.returncode != 0:
-                die("Download failed. Download %s yourself, unpack it in /opt/trex and run the installer "
-                    "with --trex-dir." % TREX_URL.format(ver=ver))
-            run(["tar", "xzf", tgz, "-C", "/opt/trex"])
-            os.remove(tgz)
-        return dest
+        if not re.match(r"^v\d{1,2}\.\d{1,3}$", ver):
+            die("--download-trex wants a version like v3.08")
+        return download_trex(ver, args.proxy)
     if args.trex_dir:
         return os.path.abspath(args.trex_dir)
+    if os.path.isfile(os.path.join(TREX_LINK, "t-rex-64")):
+        return os.path.realpath(TREX_LINK)                    # keep the version chosen on the web page
     found = sorted(glob.glob("/opt/trex/v*/t-rex-64") + glob.glob("/opt/trex*/t-rex-64") +
                    glob.glob("/opt/trex/*/t-rex-64"), key=os.path.getmtime)
-    if not found:
-        die("TRex was not found in /opt/trex. Use --trex-dir PATH, or --download-trex v3.08 to download it.")
-    return os.path.dirname(found[-1])
+    found = [f for f in found if not f.startswith(TREX_LINK + "/")]
+    if found:
+        return os.path.dirname(found[-1])
+    step("TRex was not found in %s: looking up the newest release at Cisco" % TREX_ROOT)
+    try:
+        ver = newest_trex(args.proxy)
+    except Exception as e:
+        die("TRex is not installed and Cisco's release list could not be read (%s). Use --proxy URL, or download "
+            "TRex yourself, unpack it in %s and run the installer with --trex-dir." % (getattr(e, "reason", e), TREX_ROOT))
+    info("Newest TRex: %s" % ver)
+    if sys.stdin.isatty() and not args.yes:
+        if input("    Download it now? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+            die("TRex is needed. Use --trex-dir PATH or --download-trex VERSION.")
+    return download_trex(ver, args.proxy)
 
 
 def current_ports(nics):
@@ -483,7 +579,7 @@ WantedBy=multi-user.target
 """.format(desc=desc, other=other, dir=trex_dir, args=args, cores=cores, extra=extra, cfg=TREX_CFG)
 
 
-def web_unit_text(user, trex_dir, port):
+def web_unit_text(user, trex_dir, port, python="/usr/bin/python3"):
     return """[Unit]
 Description=TRex Traffic Tester web interface
 After=network-online.target
@@ -501,17 +597,31 @@ Environment=TREX_DIR={trex}
 Environment=TREX_CFG={cfg}
 Environment=TREX_WEB_DATA={data}
 Environment=TREX_WEB_PORT={port}
-ExecStart=/usr/bin/python3 {app}/server.py
+ExecStart={python} {app}/server.py
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-""".format(user=user, app=APP_DIR, data=DATA_DIR, trex=trex_dir, cfg=TREX_CFG, port=port)
+""".format(user=user, app=APP_DIR, data=DATA_DIR, trex=trex_dir, cfg=TREX_CFG, port=port, python=python)
+
+
+def firewall_hint(port):
+    """A sentence when a running host firewall may block the web page, else ''."""
+    if tool("firewall-cmd") and run([tool("firewall-cmd"), "--state"], check=False).stdout.strip() == "running":
+        if str(port) not in run([tool("firewall-cmd"), "--list-all"], check=False).stdout:
+            return ("firewalld is running and may block the web page. Open it with: firewall-cmd --permanent --add-port=%d/tcp "
+                    "&& firewall-cmd --reload (and 443/tcp if you turn on https)" % port)
+    if tool("ufw") and "Status: active" in run([tool("ufw"), "status"], check=False).stdout:
+        return "ufw is active and may block the web page. Open it with: ufw allow %d/tcp (and 443/tcp for https)" % port
+    return ""
 
 
 def main():
+    if sys.version_info < (3, 8):
+        sys.exit("Python 3.8 or newer is needed (this is %d.%d). Install a newer python3 and run the installer again."
+                 % sys.version_info[:2])
     sys.stdout.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser(description="Install the TRex Traffic Tester web interface.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -528,17 +638,28 @@ def main():
     ap.add_argument("--keep-trex-cfg", action="store_true", help="do not touch an existing /etc/trex_cfg.yaml")
     ap.add_argument("--force", action="store_true", help="allow ports that look in use")
     ap.add_argument("--yes", action="store_true", help="do not ask questions")
+    ap.add_argument("--proxy", default="", help="HTTP(S) proxy for downloading TRex and reading its releases, e.g. http://proxy:3128")
+    ap.add_argument("--allow-trex-upload", action="store_true",
+                    help="let the web page install a TRex file uploaded to it (for testers without internet). "
+                         "TRex runs as root, so anyone with the full access password can then run code as root")
     args = ap.parse_args()
 
     if os.geteuid() != 0:
         die("Run the installer as root: sudo ./install.sh")
-    for tool in ("systemctl", "ip", "lspci"):
-        if not shutil.which(tool):
-            die("'%s' is missing. On Ubuntu/Debian: apt install systemd iproute2 pciutils" % tool)
-    if sys.version_info < (3, 8):
-        die("Python 3.8 or newer is needed.")
-    if not shutil.which("ethtool"):
-        warn("'ethtool' is not installed, so port speeds cannot be detected (apt install ethtool).")
+    missing = [t for t in ("systemctl", "ip", "lspci", "sudo", "useradd") if not tool(t)]
+    if missing:
+        die("Missing on this %s: %s. Install with: %s" % (distro(), ", ".join(missing), install_hint(*missing)))
+    if not os.path.isdir("/run/systemd/system"):
+        die("This machine does not run systemd, which the tester's services need.")
+    if not tool("ethtool"):
+        warn("'ethtool' is not installed, so port speeds cannot be detected (%s)." % install_hint("ethtool"))
+    if not re.search(r"^\s*[@#]includedir\s+/etc/sudoers\.d", read("/etc/sudoers"), re.M):
+        warn("/etc/sudoers does not include /etc/sudoers.d: add the line '@includedir /etc/sudoers.d' (with visudo), "
+             "or the web page cannot start TRex.")
+    paths = {"python": sys.executable,                  # as started (/usr/bin/python3), not its target: survives upgrades
+             "systemctl": tool("systemctl"), "systemd_run": tool("systemd-run")}
+    if not paths["systemd_run"]:
+        die("'systemd-run' is missing (it comes with systemd).")
 
     nics = nic_list()
     if not nics:
@@ -553,11 +674,20 @@ def main():
             print("\n    No suggestion: %s." % why)
         return
 
-    print("%sTRex Traffic Tester installer%s  (%s)" % (B, N, socket.gethostname()))
+    print("%sTRex Traffic Tester installer%s  (%s, %s)" % (B, N, socket.gethostname(), distro()))
     trex_dir = find_trex(args)
     if not os.path.exists(os.path.join(trex_dir, "t-rex-64")):
         die("%s does not look like a TRex folder (no t-rex-64 in it)." % trex_dir)
-    step("Using TRex in " + trex_dir)
+    if os.path.lexists(TREX_LINK) and not os.path.islink(TREX_LINK):
+        die("%s is a folder, but the installer needs that name for a link to the TRex in use: rename it." % TREX_LINK)
+    os.makedirs(TREX_ROOT, exist_ok=True)
+    if os.path.realpath(TREX_LINK) != os.path.realpath(trex_dir):
+        tmp = TREX_LINK + ".new"
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        os.symlink(trex_dir, tmp)
+        os.replace(tmp, TREX_LINK)
+    step("Using TRex in %s (%s points to it)" % (trex_dir, TREX_LINK))
 
     mlx = False
     if args.keep_trex_cfg and os.path.exists(TREX_CFG):
@@ -619,7 +749,8 @@ def main():
     try:
         pwd.getpwnam(user)
     except KeyError:
-        run(["useradd", "--system", "--home-dir", DATA_DIR, "--no-create-home", "--shell", "/usr/sbin/nologin", user])
+        nologin = tool("nologin") or "/bin/false"
+        run([tool("useradd"), "--system", "--home-dir", DATA_DIR, "--no-create-home", "--shell", nologin, user])
         info("Created system user '%s'" % user)
     for name in ("trex-web",):
         run(["systemctl", "stop", name + ".service"], check=False)
@@ -640,21 +771,24 @@ def main():
     step("Setting up the services")
     extra = "--no-ofed-check " if mlx else ""
     for mode in ("stl", "astf"):
-        write(os.path.join(UNIT_DIR, "trex-%s.service" % mode), unit_text(mode, trex_dir, n_threads, extra))
-    write(os.path.join(UNIT_DIR, "trex-web.service"), web_unit_text(user, trex_dir, args.web_port))
-    cmds = ", ".join("/usr/bin/systemctl %s trex-%s.service" % (a, m)
+        write(os.path.join(UNIT_DIR, "trex-%s.service" % mode), unit_text(mode, TREX_LINK, n_threads, extra))
+    write(os.path.join(UNIT_DIR, "trex-web.service"), web_unit_text(user, TREX_LINK, args.web_port, paths["python"]))
+    cmds = ", ".join("%s %s trex-%s.service" % (paths["systemctl"], a, m)
                      for a in ("start", "stop", "restart") for m in ("stl", "astf"))
     os.makedirs(HELPER_DIR, exist_ok=True)
     shutil.copy2(os.path.join(APP_SRC, "updater.py"), os.path.join(HELPER_DIR, "updater.py"))
     write(os.path.join(HELPER_DIR, "SETUP"), "%d\n" % SYSTEM_SETUP)
+    write(os.path.join(HELPER_DIR, "config.json"), json.dumps(dict(
+        paths, setup=SYSTEM_SETUP, trex_root=TREX_ROOT, allow_trex_upload=bool(args.allow_trex_upload), proxy=args.proxy), indent=2) + "\n")
     run(["chown", "-R", "root:root", HELPER_DIR])
     os.chmod(HELPER_DIR, 0o755)
     os.chmod(os.path.join(HELPER_DIR, "updater.py"), 0o755)
-    helper = ", ".join("/usr/bin/systemd-run --unit=trex-web-update --collect --quiet /usr/bin/python3 %s/updater.py %s"
-                       % (HELPER_DIR, a) for a in ("apply", "rollback"))
+    helper = ", ".join("%s --unit=trex-web-update --collect --quiet %s %s/updater.py %s"
+                       % (paths["systemd_run"], paths["python"], HELPER_DIR, a) for a in ("apply", "rollback", "trex"))
     sudo = "# Lets the TRex web interface switch the traffic engine mode, and nothing else.\n" \
            "%s ALL=(root) NOPASSWD: %s\n" % (user, cmds) + \
-           "# Lets it install a tested version of its own files from the web page (the fixed helper in %s).\n" \
+           "# Lets it install a tested version of its own files, and install or switch TRex versions, from the web page\n" \
+           "# (the fixed helper in %s; it takes no arguments from the page).\n" \
            "%s ALL=(root) NOPASSWD: %s\n" % (HELPER_DIR, user, helper)
     write(SUDOERS_FILE + ".new", sudo, 0o440)
     if run(["visudo", "-cf", SUDOERS_FILE + ".new"], check=False).returncode != 0:
@@ -714,6 +848,9 @@ def main():
     print("\n%s%sDone.%s TRex is running and the web page is at:" % (B, G, N))
     for ip in ips[:3]:
         print("    http://%s%s" % (ip, url_port))
+    fw = firewall_hint(args.web_port)
+    if fw:
+        warn(fw)
     print("\n    Change ports later:  sudo ./install.sh            (asks again)")
     print("    Uninstall:           sudo ./uninstall.sh")
 

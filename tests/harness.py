@@ -9,6 +9,7 @@ Shared setup for the tests.
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -20,7 +21,21 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WEB = os.path.join(ROOT, "web")
-TREX_DIR = os.environ.get("TREX_DIR", "/opt/trex/v3.08")
+
+
+def _find_trex():
+    """The TRex the tester uses: $TREX_DIR, /opt/trex/current, or the newest /opt/trex/v*."""
+    if os.environ.get("TREX_DIR"):
+        return os.environ["TREX_DIR"]
+    if os.path.isdir("/opt/trex/current"):
+        return "/opt/trex/current"
+    import glob
+    found = sorted(glob.glob("/opt/trex/v*/automation"), key=lambda p: [int(x) for x in re.findall(r"\d+", p)])
+    return os.path.dirname(found[-1]) if found else "/opt/trex/current"
+
+
+TREX_DIR = _find_trex()
+os.environ["TREX_DIR"] = TREX_DIR                  # the engine imports TRex from here too
 REAL_TREX = os.path.isdir(os.path.join(TREX_DIR, "automation/trex_control_plane/interactive/trex"))
 
 TMP = tempfile.mkdtemp(prefix="trexweb-test-")
@@ -291,6 +306,7 @@ def start_server():
     import access
     import branding
     import selfupdate
+    import trexmgr
     conf = server.load_conf()
     server.set_password(conf, PASSWORD)
     H = server.Handler
@@ -304,6 +320,11 @@ def start_server():
     H.updater = selfupdate.Updater(DATA, server.APP_VERSION, H.engine, H.queue)
     H.updater.helper = os.path.join(DATA, "no-helper", "updater.py")       # tests set up their own helper
     H.updater.prev_dir = os.path.join(DATA, "no-prev")
+    H.trexmgr = trexmgr.TrexManager(DATA, H.engine, H.queue, H.updater)
+    H.trexmgr.helper = os.path.join(DATA, "no-helper", "updater.py")
+    H.trexmgr.root = os.path.join(DATA, "no-trex")
+    H.trexmgr.link = os.path.join(H.trexmgr.root, "current")
+    H.trexmgr.fetch = lambda url: (_ for _ in ()).throw(OSError("no network in the self-tests"))
     H.house = backup.Housekeeping(DATA, H.engine.results)
     H.tls = access.Tls(DATA)
     srv = server.QuietServer(("127.0.0.1", 0), H)

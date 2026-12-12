@@ -600,6 +600,21 @@ sudo ./install.sh --list      # see the network ports
 sudo ./install.sh             # asks how many pairs, which ports, and a password</pre>
 <p>The installer finds or downloads TRex, suggests the ports, writes <code>/etc/trex_cfg.yaml</code>, reserves memory, installs the web page in <code>/opt/trex-web</code> and starts the services
   <code>trex-web</code> (the page), <code>trex-stl</code> and <code>trex-astf</code> (TRex in each mode; the page switches between them). See <code>./install.sh --help</code> and the README for all options.</p>
+<p>On other Linux distributions (Debian, RHEL/Rocky/Alma, Fedora, SUSE, Arch) the installer finds the system tools wherever they are and names the right install command
+  (<code>apt</code>, <code>dnf</code>, <code>zypper</code>, <code>pacman</code> ...) for anything missing. Without TRex it downloads the newest release from Cisco
+  (<code>--proxy URL</code> behind a proxy). If firewalld or ufw is active it tells you how to open the web port.</p>
+<h3>TRex versions</h3>
+<p>Open <b>What's new</b> and press <i>⚙ TRex engine…</i> (or the link in the <i>Hardware</i> panel). It shows the TRex version in use, the versions on this tester,
+  and Cisco's newer releases with their release notes. With the full access password:</p>
+<ul>
+  <li><b>Download and install</b>: fetches the release from Cisco (about 300 MB) into <code>/opt/trex/&lt;version&gt;</code> next to the one in use, starts TRex in realistic traffic mode,
+    then restarts the web page on it in traffic blast mode. If either does not work, the previous version is used again by itself; the new one stays on disk so you can remove it.</li>
+  <li><b>Use this version</b>: switches to another installed version, with the same check.</li>
+  <li><b>Remove</b>: deletes a version that is not in use.</li>
+</ul>
+<p>It takes 2 to 4 minutes and cannot run while a test runs or tests wait in the queue. Ports and <code>/etc/trex_cfg.yaml</code> are not changed.
+  For a tester without internet, <code>sudo ./install.sh --keep-trex-cfg --allow-trex-upload</code> lets you upload Cisco's <code>vX.YY.tar.gz</code> instead; it is off by default
+  because TRex runs as root, so anyone with the full access password could then run their own code as root.</p>
 <h3>Update, move, uninstall</h3>
 <ul>
   <li><b>Update from the web page</b> (from version 1.31.0): open <b>What's new</b> (click the version next to the tester's name at the top) and press
@@ -619,6 +634,8 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   <li><b>New server</b>: make a backup, install the package there, restore the backup.</li>
   <li><b>Uninstall</b>: <code>sudo ./uninstall.sh</code> keeps the data; <code>--purge</code> removes it too.</li>
 </ul>
+<p class="tip"><b>How TRex changes stay safe:</b> the same helper does them, from a request with only a version name in it. It downloads only from Cisco's release address,
+  unpacks only plain files, folders and links that stay inside the new folder (no set-user-ID bits), and switches the link <code>/opt/trex/current</code> that the services start TRex from.</p>
 <p class="tip"><b>How the web update stays safe:</b> the page runs as its own unprivileged user and cannot change its files. A small fixed helper
   (<code>/usr/local/lib/trex-web/updater.py</code>, put there by the installer and never changed by a web update) is the only thing it may start as root,
   through one sudo rule. The helper reads the package itself, copies only the web page's own files (<code>web/*.py</code>, <code>web/static/*</code>, <code>VERSION</code>,

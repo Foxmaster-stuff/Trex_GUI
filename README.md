@@ -73,10 +73,10 @@ and `trex-stl` / `trex-astf` (TRex in packet or connection mode; the page switch
 ## Install
 
 You need:
-- Linux with systemd, Ubuntu 22.04/24.04 or similar
-- Python 3.8+, `ethtool`, `pciutils`
+- Linux with systemd: Ubuntu 22.04/24.04 (fully tested on 24.04), or another distribution such as Debian, RHEL/Rocky/Alma, Fedora, SUSE or Arch (the installer's checks were tried on Debian 12, Rocky 9, Fedora 41, openSUSE Leap 15.6 and Arch; a full install not yet). The installer finds the system tools wherever the distribution keeps them and tells you the right install command (`apt`, `dnf`, `zypper`, `pacman` ...) for anything missing.
+- Python 3.8+ (`install.sh` also tries `python3.8` ... `python3.13` when `python3` is older), `sudo`, `ethtool`, `pciutils`, `iproute2`
 - At least 6 GB RAM and 3 free CPU cores
-- TRex unpacked in `/opt/trex/<version>`, or internet access so the installer can download it
+- TRex unpacked in `/opt/trex/<version>`, or internet access (directly or with `--proxy`) so the installer downloads the newest release
 - Two free network ports per pair for TRex. Never use the port you log in through.
 
 ```sh
@@ -88,7 +88,7 @@ sudo ./install.sh                  # asks how many pairs, which ports, and a pas
 
 The installer:
 
-1. Finds TRex: the newest `/opt/trex/v*`, `--trex-dir PATH`, or `--download-trex v3.08`.
+1. Finds TRex: the version in use (`/opt/trex/current`), the newest `/opt/trex/v*`, `--trex-dir PATH` or `--download-trex v3.08`. Without any, it downloads the newest release from Cisco. `/opt/trex/current` then points at the TRex in use; the services start TRex from there, and the web page switches it (see *TRex versions* below).
 2. Lists the Ethernet ports and **suggests** which ones to use. If TRex is already set up, it suggests the same ports again. Otherwise it suggests every free port of the fastest kind, with the two ports of each card as one pair. Press Enter to accept, or answer `n` to pick the ports and pairs yourself. Ports with an IP address, the default route or a bridge are refused, unless you add `--force`.
 3. Writes `/etc/trex_cfg.yaml` for those ports (the old file is backed up next to it). It sets:
    - the line speed
@@ -108,7 +108,17 @@ sudo ./install.sh --ports 0000:3b:00.0,0000:3b:00.1 --yes                       
 sudo ./install.sh --ports 41:00.0,41:00.1,c1:00.0,c1:00.1 --yes                     # two pairs
 ```
 
-Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 100` (if the speed can't be detected), `--web-port 8080`, `--keep-trex-cfg`. See `./install.sh --help`.
+Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 100` (if the speed can't be detected), `--web-port 8080`, `--keep-trex-cfg`, `--proxy URL`, `--allow-trex-upload`. See `./install.sh --help`.
+
+If firewalld or ufw is active, the installer prints the command that opens the web port (it does not change the firewall itself).
+
+### TRex versions
+
+*What's new → ⚙ TRex engine…* (full access, signed in on the page) shows the TRex version in use, the versions on the tester, and Cisco's newer releases with their release notes. **Download and install** fetches a release from Cisco (about 300 MB), unpacks it into `/opt/trex/<version>` next to the one in use, checks that TRex starts in both modes and that the web page connects to it, and goes back to the previous version by itself if not. **Use this version** switches between installed versions the same way; **Remove** deletes one that is not in use.
+
+- Downloads come only from Cisco's release address (`trex-tgn.cisco.com`). Behind a proxy: `sudo ./install.sh --keep-trex-cfg --proxy http://proxy:3128`.
+- Without internet: `--allow-trex-upload` lets the page install a `vX.YY.tar.gz` uploaded to it. It is off by default because TRex runs as root: with it on, anyone with the full access password can run their own code as root. Cisco publishes no checksums, so an uploaded file cannot be verified.
+- The page never changes ports or `/etc/trex_cfg.yaml`; that stays with `install.sh`.
 
 ### Moving to another server, or other ports
 

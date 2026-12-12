@@ -109,7 +109,7 @@ function renderHardware() {
     <th>CPU socket</th><th>Firmware</th><th>Link</th></tr></thead><tbody>${rows}</tbody></table>`;
   if ($('#hwTable').innerHTML !== html) $('#hwTable').innerHTML = html;
   const g = HW.generated;
-  $('#hwFoot').innerHTML = `${g ? `Set up by the installer on ${esc(g.date)}. ` : ''}To use other ports or add more pairs, run
+  $('#hwFoot').innerHTML = `${HW.trex ? `Traffic engine: <b>TRex ${esc(HW.trex)}</b> (<a href="/whatsnew#trex" target="_blank">new releases, change version</a>). ` : ''}${g ? `Set up by the installer on ${esc(g.date)}. ` : ''}To use other ports or add more pairs, run
     <code>sudo ./install.sh</code> on the server again; it suggests the free ports and keeps your settings and password.
     This is not done from the web page because picking the wrong port could cut the server off the network.`;
 }

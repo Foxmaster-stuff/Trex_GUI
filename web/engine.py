@@ -24,7 +24,9 @@ import traceback
 
 warnings.filterwarnings("ignore")
 
-TREX_DIR = os.environ.get("TREX_DIR", "/opt/trex/v3.08")
+import sysconf  # noqa: E402
+SYS = sysconf.load()
+TREX_DIR = os.environ.get("TREX_DIR") or sysconf.TREX_LINK
 TREX_CFG = os.environ.get("TREX_CFG", "/etc/trex_cfg.yaml")
 sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interactive"))
 
@@ -406,7 +408,8 @@ class Engine(ChecksMixin):
     def _read_hardware(self):
         ifs, models = self.cfg_info["interfaces"], self.cfg_info.get("models", {})
         return {"ports": [port_hardware(pci, models.get(p, "")) for p, pci in enumerate(ifs)],
-                "generated": self.cfg_info.get("generated"), "cfg": TREX_CFG}
+                "generated": self.cfg_info.get("generated"), "cfg": TREX_CFG,
+                "trex": os.path.basename(os.path.realpath(TREX_DIR)) if os.path.isdir(TREX_DIR) else None}
 
     def _save_ports(self):
         tmp = self.ports_file + ".tmp"
@@ -416,12 +419,12 @@ class Engine(ChecksMixin):
 
     @staticmethod
     def _systemctl(*args):
-        return subprocess.run(["sudo", "-n", "/usr/bin/systemctl"] + list(args),
+        return subprocess.run(["sudo", "-n", SYS["systemctl"]] + list(args),
                               capture_output=True, text=True, timeout=90)
 
     @staticmethod
     def _unit_active(unit):
-        r = subprocess.run(["/usr/bin/systemctl", "is-active", unit], capture_output=True, text=True)
+        r = subprocess.run([SYS["systemctl"], "is-active", unit], capture_output=True, text=True)
         return r.stdout.strip() == "active"
 
     @staticmethod

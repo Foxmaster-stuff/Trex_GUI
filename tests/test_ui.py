@@ -646,6 +646,53 @@ class Pages(unittest.TestCase):
                 except OSError:
                     pass
 
+    def test_13_trex_engine(self):
+        import test_trexmgr as TT
+        m = self.H.trexmgr
+        saved = (m.helper, m.conf, m.root, m.link, m.sudo, m.helper_args, m.fetch)
+        tmp = tempfile.mkdtemp(dir=harness.TMP)
+        try:
+            self.open("/whatsnew#trex")
+            self.assertTrue(self.dt.js("document.getElementById('dlgTrex').open"), "#trex opens the dialog")
+            self.assertIn("1.32.0", self.dt.js("document.getElementById('trWhyNot').textContent"))
+            self.assertNoErrors("the TRex dialog without the helper")
+            f = TT.fake_trex(m, tmp)
+            with open(os.path.join(f["site"], "v3.09.tar.gz"), "wb") as fh:
+                fh.write(TT.trex_tgz("v3.09"))
+            self.open("/whatsnew")
+            self.dt.js("document.getElementById('btnTrex').click()")
+            time.sleep(0.6)
+            self.assertIn("TRex v3.07", self.dt.js("document.getElementById('trNow').textContent"))
+            self.assertEqual(self.dt.js("document.getElementById('trNewHead').textContent"), "New at Cisco: v3.09, v3.08")
+            self.assertIn("ConnectX-7 support", self.dt.js("document.getElementById('trNotes').textContent"))
+            self.assertEqual(self.dt.js("document.getElementById('trInstallNewest').textContent"), "Download and install v3.09")
+            self.assertIn("in use", self.dt.js("document.getElementById('trHere').textContent"))
+            self.dt.js("document.getElementById('trInstallNewest').click()")
+            time.sleep(0.3)
+            self.assertIn("password", self.dt.js("document.getElementById('trMsg').textContent"))
+            self.dt.js("document.getElementById('trPw').value = %s; document.getElementById('trInstallNewest').click()" % json.dumps(harness.PASSWORD))
+            for _ in range(100):
+                if "in use" in self.dt.js("document.getElementById('trResult').textContent"):
+                    break
+                time.sleep(0.2)
+            self.assertIn("TRex v3.09 is in use", self.dt.js("document.getElementById('trResult').textContent"))
+            self.assertEqual(self.dt.js("document.querySelectorAll('#trSteps li.ok').length"), 5)
+            self.assertIn("TRex v3.09", self.dt.js("document.getElementById('trNow').textContent"))
+            self.assertIn("This is the newest TRex (v3.09)", self.dt.js("document.getElementById('trNewHead').textContent"))
+            self.assertEqual(self.dt.js("document.querySelectorAll('#trHere [data-use]').length"), 1, "v3.07 can be used again")
+            self.assertNoErrors("installing a TRex version from the web page")
+        finally:
+            m.helper, m.conf, m.root, m.link, m.sudo, m.helper_args, m.fetch = saved
+            for n in ("trex-status.json", "trex-helper.json", "trex-running.json"):
+                try:
+                    os.remove(os.path.join(m.dir, n))
+                except OSError:
+                    pass
+            try:
+                os.remove(m.cache_file)
+            except OSError:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

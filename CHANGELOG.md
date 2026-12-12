@@ -9,6 +9,30 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.32.0 (2026-12-12): TRex versions from the web page, any Linux
+
+**Added**
+- **TRex engine** (*What's new → ⚙ TRex engine…*, also linked from the Hardware panel): shows the TRex version in
+  use, the versions on the tester, and Cisco's newer releases with their release notes. *Download and install*
+  fetches a release from Cisco, checks that TRex starts in both modes and that the web page connects to it, and
+  goes back to the previous version by itself if not. *Use this version* switches between installed versions;
+  *Remove* deletes old ones. Full access only, password asked again; not while tests run or wait in the queue.
+- For testers without internet, `install.sh --allow-trex-upload` lets the page install an uploaded TRex file
+  (off by default: TRex runs as root), and `--proxy URL` sets a proxy for the downloads.
+- The installer downloads the newest TRex from Cisco when none is found.
+- Tried on the tester: installing TRex 3.07 from Cisco downloads, unpacks and starts, but its Python client does not
+  work with Python 3.12 (Ubuntu 24.04), so the page switched back to 3.08 by itself. The dialog says that TRex
+  older than 3.08 needs an older Python.
+
+**Changed**
+- Works on other Linux distributions with systemd, not only Ubuntu: the installer finds the system tools wherever
+  the distribution keeps them, names the right install command (`apt`, `dnf`, `zypper`, `pacman` ...) for anything
+  missing, picks a new enough Python, and warns when a firewall may block the web page. A full install has only been
+  run on Ubuntu 24.04; the installer's checks (distribution, tool paths, install commands, Python choice) were tried
+  on Debian 12, Rocky Linux 9, Fedora 41, openSUSE Leap 15.6 and Arch.
+- The services now start TRex from `/opt/trex/current`, a link to the version in use. Run
+  `sudo ./install.sh --keep-trex-cfg` once to install this version: it sets that up (the web page cannot).
+
 ## 1.31.0 (2026-12-12): update from the web page
 
 **Added**
