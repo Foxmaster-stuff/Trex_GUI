@@ -303,6 +303,7 @@ $u('trReload').onclick = () => { location.reload(); };
     if (me.role === 'admin' && location.hash === '#trex') trOpen();
   } catch (x) { /* the release notes still work */ }
 })();
+$u('updTrexLink').querySelector('a').onclick = (e) => { e.preventDefault(); $u('dlgUpd').close(); trOpen(); };
 window.addEventListener('hashchange', () => {
   if ($u('btnTrex').hidden) return;
   if (location.hash === '#trex' && !$u('dlgTrex').open) trOpen();

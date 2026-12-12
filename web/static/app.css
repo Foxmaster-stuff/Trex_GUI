@@ -23,12 +23,13 @@ input[type=number] { width: 130px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
 .brand svg { width: 30px; height: 30px; }
 .brand .host { font-weight: 500; font-size: 13px; color: var(--muted); background: var(--bg); padding: 2px 8px; border-radius: 6px; }
-.menu { margin-left: auto; display: flex; gap: 4px; }
+.menu { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; min-width: 0; }
+.top { flex-wrap: wrap; row-gap: 6px; }
 .ghost { background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; }
 .ghost:hover { background: var(--bg); color: var(--text); }
 .menu .ghost, #engine { white-space: nowrap; }
-@media (max-width: 1500px) { .top { gap: 12px; } .menu { gap: 0; } .menu .ghost { padding: 6px 7px; font-size: 14px; } }
-@media (max-width: 1340px) { .menu .ghost { padding: 6px 5px; font-size: 13px; } .brand .host { display: none; } }
+@media (max-width: 1500px) { .top { gap: 10px; padding: 12px 18px; } .menu { gap: 0; } .menu .ghost { padding: 6px 4px; font-size: 13.5px; } }
+@media (max-width: 1380px) { .menu .ghost { padding: 6px 4px; font-size: 13px; } .brand .host { display: none; } }
 .brand .vlink { position: relative; font-size: 12.5px; font-weight: 500; color: var(--accent); text-decoration: none; white-space: nowrap; padding: 2px 4px; border-radius: 6px; }
 .brand .vlink:hover { background: var(--bg); text-decoration: underline; }
 .brand .vlink #verText { color: var(--muted); }
@@ -351,7 +352,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 #dlgBackup .row { display: flex; gap: 10px; margin-top: 8px; }
 
 /* read-only sign-in */
-body.ro .tplbtn, body.ro .tplact button:not([data-a="load"]), body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
+body.ro .tplbtn, body.ro .tplact button:not([data-a="load"]), body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnUpdate, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
 body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }

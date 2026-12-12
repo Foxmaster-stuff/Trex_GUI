@@ -114,7 +114,7 @@ If firewalld or ufw is active, the installer prints the command that opens the w
 
 ### TRex versions
 
-*What's new → ⚙ TRex engine…* (full access, signed in on the page) shows the TRex version in use, the versions on the tester, and Cisco's newer releases with their release notes. **Download and install** fetches a release from Cisco (about 300 MB), unpacks it into `/opt/trex/<version>` next to the one in use, checks that TRex starts in both modes and that the web page connects to it, and goes back to the previous version by itself if not. **Use this version** switches between installed versions the same way; **Remove** deletes one that is not in use.
+*⬆ Update → ⚙ TRex engine* (or the Hardware panel; full access, signed in on the page) shows the TRex version in use, the versions on the tester, and Cisco's newer releases with their release notes. **Download and install** fetches a release from Cisco (about 300 MB), unpacks it into `/opt/trex/<version>` next to the one in use, checks that TRex starts in both modes and that the web page connects to it, and goes back to the previous version by itself if not. **Use this version** switches between installed versions the same way; **Remove** deletes one that is not in use.
 
 - Downloads come only from Cisco's release address (`trex-tgn.cisco.com`). Behind a proxy: `sudo ./install.sh --keep-trex-cfg --proxy http://proxy:3128`.
 - Without internet: `--allow-trex-upload` lets the page install a `vX.YY.tar.gz` uploaded to it. It is off by default because TRex runs as root: with it on, anyone with the full access password can run their own code as root. Cisco publishes no checksums, so an uploaded file cannot be verified.
@@ -125,7 +125,7 @@ If firewalld or ufw is active, the installer prints the command that opens the w
 - **Which port is which:** on the web page, open *Hardware: which network port is which* under the test setup. It lists every TRex port with its PCI address, Linux name, card, MAC address, firmware and live link state, so you can plug a cable in and see which port lights up. The ports are changed only through the installer, never from the web page: a wrong pick could cut the server off the network.
 - **Other ports on the same server:** run `sudo ./install.sh` again. Saved port settings (L2/L3, IPs) and the password are kept.
 - **New server:** clone the repo (or copy a package, see below) and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
-- **Update the web interface:** from the web page (1.31.0 and later): *What's new → ⬆ Update the tester*, choose the package from `./make-package.sh`; it runs the new version's tests on the tester, installs, restarts, and puts the old version back if the new one does not start. Or over SSH: `git pull` (or unpack a new package) and run `sudo ./install.sh --keep-trex-cfg` (needed once to set up the web update, and for versions that change the system setup).
+- **Update the web interface:** from the web page (1.31.0 and later): *⬆ Update* in the top bar, choose the package from `./make-package.sh`; it runs the new version's tests on the tester, installs, restarts, and puts the old version back if the new one does not start. Or over SSH: `git pull` (or unpack a new package) and run `sudo ./install.sh --keep-trex-cfg` (needed once to set up the web update, and for versions that change the system setup).
 
 ### Uninstall
 

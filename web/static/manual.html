@@ -604,7 +604,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   (<code>apt</code>, <code>dnf</code>, <code>zypper</code>, <code>pacman</code> ...) for anything missing. Without TRex it downloads the newest release from Cisco
   (<code>--proxy URL</code> behind a proxy). If firewalld or ufw is active it tells you how to open the web port.</p>
 <h3>TRex versions</h3>
-<p>Open <b>What's new</b> and press <i>⚙ TRex engine…</i> (or the link in the <i>Hardware</i> panel). It shows the TRex version in use, the versions on this tester,
+<p>Press <b>⬆ Update</b> at the top of the page and follow <i>⚙ TRex engine</i>, or use the link in the <i>Hardware</i> panel. It shows the TRex version in use, the versions on this tester,
   and Cisco's newer releases with their release notes. With the full access password:</p>
 <ul>
   <li><b>Download and install</b>: fetches the release from Cisco (about 300 MB) into <code>/opt/trex/&lt;version&gt;</code> next to the one in use, starts TRex in realistic traffic mode,
@@ -617,8 +617,8 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   because TRex runs as root, so anyone with the full access password could then run their own code as root.</p>
 <h3>Update, move, uninstall</h3>
 <ul>
-  <li><b>Update from the web page</b> (from version 1.31.0): open <b>What's new</b> (click the version next to the tester's name at the top) and press
-    <i>⬆ Update the tester…</i>. Choose the new package file; the page shows its version and what changes. Type the full access password and press <i>Check and install</i>:
+  <li><b>Update from the web page</b> (from version 1.31.0): press <b>⬆ Update</b> in the bar at the top of the page (or open <b>What's new</b> and press
+    <i>⬆ Update the tester…</i>). Choose the new package file; the page shows its version and what changes. Type the full access password and press <i>Check and install</i>:
     <ol>
       <li>the new version's own tests run on this tester (about a minute); if any fails, nothing is installed;</li>
       <li>the web page's files are replaced (the old ones are kept) and the page restarts; settings, results and the password stay;</li>

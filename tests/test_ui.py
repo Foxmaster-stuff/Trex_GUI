@@ -693,6 +693,18 @@ class Pages(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_14_update_in_the_top_bar(self):
+        self.open("/")
+        self.assertTrue(self.dt.js("!!document.getElementById('btnUpdate').offsetParent"), "full access sees ⬆ Update")
+        self.assertTrue(self.dt.js("document.getElementById('btnUpdate').href.endsWith('/whatsnew#update')"))
+        self.dt.js("document.body.classList.add('ro')")
+        self.assertFalse(self.dt.js("!!document.getElementById('btnUpdate').offsetParent"), "hidden for read-only users")
+        self.open("/whatsnew#update")
+        self.dt.js("document.querySelector('#updTrexLink a').click()")
+        time.sleep(0.5)
+        self.assertTrue(self.dt.js("document.getElementById('dlgTrex').open && !document.getElementById('dlgUpd').open"))
+        self.assertNoErrors("Update in the top bar")
+
 
 if __name__ == "__main__":
     unittest.main()

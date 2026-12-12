@@ -9,6 +9,16 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.32.1 (2026-12-12): easier to find the updates
+
+**Changed**
+- **⬆ Update** in the bar at the top of the page opens the tester update (it was only on the What's new page, behind
+  the version number). The update dialog links to the TRex engine dialog. Hidden for read-only users.
+
+**Fixed**
+- The top bar no longer runs off the right edge on narrower screens (Sign out was cut off): it stays on one line down
+  to about 1366 px wide and wraps onto a second line below that.
+
 ## 1.32.0 (2026-12-12): TRex versions from the web page, any Linux
 
 **Added**
