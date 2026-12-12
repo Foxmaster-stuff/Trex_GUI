@@ -25,6 +25,7 @@ from urllib.parse import urlparse, parse_qs
 import backup  # noqa: E402  (same folder, no TRex needed)
 import replay  # noqa: E402
 import export  # noqa: E402
+import branding  # noqa: E402
 from access import Tls  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -519,6 +520,17 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.sched.list())
+        if p == "/api/branding":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            return self._send(200, self.branding.info())
+        if p == "/api/branding/logo":
+            if not self._authed():
+                return self._send(401, {"error": "login required"})
+            img = self.branding.logo()
+            if not img:
+                return self._send(404, {"error": "No logo set"})
+            return self._send(200, img[0], img[1], headers={"Content-Security-Policy": "default-src 'none'; sandbox"})
         if p == "/api/templates":
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -584,6 +596,26 @@ class Handler(BaseHTTPRequestHandler):
             if not self._cookie_authed():
                 return self._send(401, {"error": "Sign in on the page to restore a backup"})
             return self._restore_upload()
+        if p == "/api/branding/logo":
+            # raw picture upload; image content types cannot be sent cross-site without CORS, which this server never allows
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+                return self._send(403, {"error": "cross-origin request refused"})
+            if not self.headers.get("Content-Type", "").split(";")[0].strip().startswith("image/"):
+                return self._send(415, {"error": "Send the logo as a picture (image/png, image/jpeg ...)"})
+            role = self._role()
+            if not role:
+                return self._send(401, {"error": "login required"})
+            if role != "admin":
+                return self._send(403, {"error": "Read-only access: you cannot change the logo."})
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n > branding.LOGO_MAX:
+                self.close_connection = True
+                return self._send(400, {"error": "The picture is too large: at most %d KB" % (branding.LOGO_MAX // 1024)})
+            try:
+                return self._send(200, self.branding.set_logo(self.rfile.read(n) if n else b""))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
         if p == "/api/pcaps/upload":
             # raw upload; this content type cannot be sent cross-site without CORS, which this server never allows
             origin = self.headers.get("Origin")
@@ -707,6 +739,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "not found"})
             if p == "/api/schedules":
                 return self._send(200, self.sched.save(body))
+            if p == "/api/branding":
+                return self._send(200, self.branding.set_text(body))
+            if p == "/api/branding/logo/delete":
+                return self._send(200, self.branding.clear_logo())
             if p == "/api/templates":
                 return self._send(200, self.templates.save(body))
             if p.startswith("/api/templates/"):
@@ -798,6 +834,7 @@ def main():
     Handler.queue = Queue(Handler.engine, DATA)
     Handler.sched = Scheduler(Handler.engine, DATA, Handler.queue)
     Handler.templates = TemplateStore(Handler.engine, DATA)
+    Handler.branding = branding.Branding(DATA)
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])

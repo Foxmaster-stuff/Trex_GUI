@@ -33,7 +33,7 @@ What changed in each version: [release notes](CHANGELOG.md).
 Around the tests:
 
 - **Templates**: save any test setup under a name; run it, queue it, schedule it or fill in its form again later (also `{"template": "…"}` in `POST /api/run`).
-- **Results and reports**: every run saved with device name and version; printable reports (or PDF), notes, CSV downloads for Excel (key numbers, graph data, every table, the whole results list) and raw JSON, compare up to 20 runs with trends and where it got worse (*History* of a test), *Compare versions* for firmware upgrades.
+- **Results and reports**: every run saved with device name and version; printable reports (or PDF), notes, CSV downloads for Excel (key numbers, graph data, every table, the whole results list) and raw JSON, compare up to 20 runs with trends and where it got worse (*History* of a test), *Compare versions* for firmware upgrades. Your own logo, company name and footer line on every report.
 - **Why did it fail?** After a failed packet test the tester sends a few of the test's packets again slowly and captures them: it tells a speed problem from traffic the device drops, changes (VLAN, DSCP, NAT, MTU) or answers with an error, with a pcap for Wireshark.
 - **Worse than last time** and **targets** per device, shown in reports, the results list, the dashboard and alerts. While a test runs, the last run of the same test is drawn faded behind the live graph.
 - **Is the tester the limit?** Every packet test checks TRex itself (CPU, NIC drops, CRC errors) and says so instead of blaming the device.

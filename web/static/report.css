@@ -110,3 +110,25 @@ td.c-worse { background: #fdecec; color: #8f1d1d; } td.c-better { background: #e
 .trends figure { margin: 0; break-inside: avoid; } .trends figcaption { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
 .trends figcaption small { font-weight: 400; color: var(--muted); }
 @media print { .scrollx { overflow: visible; } table.cmp { font-size: 10px; } .trends { grid-template-columns: 1fr 1fr; } }
+
+/* logo and footer */
+header.rh .rlogo { display: block; max-height: 44px; max-width: 320px; margin-bottom: 10px; }
+footer small { font-size: 11px; opacity: .8; }
+button.link { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 6px 4px; }
+button.link.danger { color: var(--bad); }
+button.secondary { background: #fff; color: var(--text); border: 1px solid #c9d3e6; border-radius: 8px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+dialog#dlgBrand { border: 0; border-radius: 10px; padding: 24px 28px; width: min(540px, 94vw); box-shadow: 0 20px 60px rgba(20, 30, 50, .3); }
+dialog#dlgBrand::backdrop { background: rgba(20, 30, 50, .45); }
+#dlgBrand h2 { margin: 0 0 4px; border: 0; padding: 0; } #dlgBrand h3 { margin: 18px 0 6px; font-size: 15px; }
+#dlgBrand .sub { color: var(--muted); margin: 0 0 6px; }
+#dlgBrand label:not(.filebtn) { display: block; margin: 10px 0; font-weight: 600; }
+#dlgBrand label small { font-weight: 400; color: var(--muted); }
+#dlgBrand input:not([type=file]) { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; }
+#dlgBrand .row { display: flex; gap: 12px; align-items: center; }
+#dlgBrand .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.brlogo { border: 1px dashed var(--line); border-radius: 8px; padding: 16px; min-height: 76px; display: flex; align-items: center; justify-content: center; background: #fff; }
+.brlogo img { max-height: 44px; max-width: 100%; }
+.brlogo img[hidden], .brlogo span[hidden], button[hidden] { display: none; }
+.filebtn { display: inline-block; border: 1px solid #c9d3e6; border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; color: var(--accent); }
+.filebtn input { display: none; }
+.formmsg { min-height: 1.2em; color: var(--bad); margin: 8px 0 0; } .formmsg.ok { color: var(--ok); }

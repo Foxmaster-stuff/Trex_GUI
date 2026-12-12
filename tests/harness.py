@@ -272,6 +272,7 @@ def start_server():
     import automation
     import backup
     import access
+    import branding
     conf = server.load_conf()
     server.set_password(conf, PASSWORD)
     H = server.Handler
@@ -281,6 +282,7 @@ def start_server():
     H.queue = automation.Queue(H.engine, DATA)
     H.sched = automation.Scheduler(H.engine, DATA, H.queue)
     H.templates = automation.TemplateStore(H.engine, DATA)
+    H.branding = branding.Branding(DATA)
     H.house = backup.Housekeeping(DATA, H.engine.results)
     H.tls = access.Tls(DATA)
     srv = server.QuietServer(("127.0.0.1", 0), H)

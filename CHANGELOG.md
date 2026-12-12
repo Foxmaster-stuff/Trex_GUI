@@ -9,6 +9,14 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.28.0 (2026-12-12): your logo on reports
+
+**Added**
+- **Logo and footer on reports.** *🖼 Logo and footer* at the top of a report sets your logo (PNG, JPEG, GIF or WebP, at
+  most 300 KB), a company or team name above the title and a footer line such as "Internal – do not distribute". They
+  show on every report and comparison, on screen and in the PDF, are part of backups, and only full access can change them.
+- Scripts: `GET/POST /api/branding`, `POST /api/branding/logo` (the raw picture) and `/api/branding/logo/delete`.
+
 ## 1.27.0 (2026-12-11): test templates
 
 **Added**

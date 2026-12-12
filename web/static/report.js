@@ -580,8 +580,13 @@ function wireTargets(rec) {
 }
 
 // ------------------------------------------------------------------ one result
+// your logo, company name and footer line (set with "Logo and footer" in the toolbar)
+let BR = {company: '', footer: '', logo: false, rev: 0};
+const brandLine = (what) => `${esc(BR.company || 'TRex Traffic Tester')} · ${what}`;
+const footLeft = (dflt) => BR.footer ? `${esc(BR.footer)}<br><small>${esc(dflt)}</small>` : esc(dflt);
 function header(title, rec, sub) {
-  return `<header class="rh"><div><div class="brand">TRex Traffic Tester · test report</div><h1>${esc(title)}</h1>${sub || ''}</div>
+  const logo = BR.logo ? `<img class="rlogo" src="/api/branding/logo?v=${encodeURIComponent(BR.rev)}" alt="${esc(BR.company || 'Logo')}">` : '';
+  return `<header class="rh${BR.logo ? ' haslogo' : ''}"><div>${logo}<div class="brand">${brandLine(rec ? 'test report' : 'comparison')}</div><h1>${esc(title)}</h1>${sub || ''}</div>
     <div class="meta">${rec ? `${esc(when(rec.started))}<br>Duration ${esc(secs((rec.ended || rec.started) - rec.started))}<br>Tester: ${esc(rec.host || '')}<br>Report ${esc(rec.id)}` : ''}</div></header>`;
 }
 function verdictBox(s) {
@@ -629,7 +634,7 @@ async function showOne(id) {
   o += `<h2>Notes <span class="savestate noprint" id="saveState"></span></h2>
     <textarea id="notes" placeholder="Add notes for this test: device configuration, cabling, what changed since the last test…">${esc(rec.notes || '')}</textarea>
     <div class="notesprint" id="notesPrint">${esc(rec.notes || '–')}</div>`;
-  o += `<footer><span>TRex Traffic Tester on ${esc(rec.host || '')}</span><span>${esc(rec.id)}</span></footer>`;
+  o += `<footer><span>${footLeft('TRex Traffic Tester on ' + (rec.host || ''))}</span><span>${esc(rec.id)}</span></footer>`;
   $('#page').innerHTML = o;
   tableCsv();
   if (await readOnly()) {
@@ -797,7 +802,7 @@ async function showCompare(ids, like) {
       <table><thead><tr><th>Packet size</th>${R.map((r, i) => `<th class="n">${n === 2 ? (i ? 'B' : 'A') : 'Run ' + (i + 1)}</th>`).join('')}</tr></thead><tbody>
       ${ps.sizes.map((sz, k) => `<tr><td>${sz} B</td>${ps.gbps.map((row) => `<td class="n">${row[k] == null ? '–' : num(row[k], 3) + ' Gbit/s'}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   }
-  o += `<footer><span>TRex Traffic Tester</span><span>${esc(first.id)} … ${esc(lastR.id)}</span></footer>`;
+  o += `<footer><span>${footLeft('TRex Traffic Tester')}</span><span>${esc(first.id)} … ${esc(lastR.id)}</span></footer>`;
   $('#page').innerHTML = o;
   pdfName = n === 2 ? `Compare ${first.id} and ${lastR.id}` : `Compare ${n} runs ${first.id} to ${lastR.id}`;
   tableCsv();
@@ -845,7 +850,7 @@ function tableCsv() {
     tb.parentNode.insertBefore(b, tb);
   });
 }
-(async () => {
+async function showPage() {
   const q = new URLSearchParams(location.search);
   try {
     if (q.get('like')) await showCompare(null, q.get('like'));
@@ -856,4 +861,49 @@ function tableCsv() {
     } else if (q.get('id')) await showOne(q.get('id'));
     else throw new Error('No result chosen. Open a report from "Saved results".');
   } catch (x) { $('#page').innerHTML = `<p class="err">${esc(x.message)}</p>`; }
+}
+
+// ------------------------------------------------------------------ logo and footer
+const brMsg = (t, ok) => { const m = $('#brMsg'); m.textContent = t || ''; m.className = 'formmsg' + (ok ? ' ok' : ''); };
+function brPreview() {
+  $('#brNone').hidden = BR.logo;
+  $('#brImg').hidden = !BR.logo;
+  if (BR.logo) $('#brImg').src = `/api/branding/logo?v=${encodeURIComponent(BR.rev)}`;
+  $('#brDel').hidden = !BR.logo;
+}
+async function brSend(path, body, ctype) {
+  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': ctype || 'application/json'}, body: ctype ? body : JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Server error');
+  return j;
+}
+$('#btnBrand').onclick = () => {
+  $('#brCompany').value = BR.company; $('#brFooter').value = BR.footer; $('#brFile').value = '';
+  brMsg(''); brPreview(); $('#dlgBrand').showModal();
+};
+$('#brFile').onchange = async () => {
+  const f = $('#brFile').files[0];
+  if (!f) return;
+  if (f.size > BR.max_logo) { brMsg(`The picture is too large: at most ${Math.round(BR.max_logo / 1024)} KB.`); return; }
+  try { BR = await brSend('/api/branding/logo', f, f.type || 'image/png'); brPreview(); brMsg('Logo saved.', true); showPage(); } catch (x) { brMsg(x.message); }
+  $('#brFile').value = '';
+};
+$('#brDel').onclick = async () => {
+  if (!confirm('Remove the logo from all reports?')) return;
+  try { BR = await brSend('/api/branding/logo/delete'); brPreview(); brMsg('Logo removed.', true); showPage(); } catch (x) { brMsg(x.message); }
+};
+$('#brSave').onclick = async () => {
+  try {
+    BR = await brSend('/api/branding', {company: $('#brCompany').value, footer: $('#brFooter').value});
+    $('#dlgBrand').close(); showPage();
+  } catch (x) { brMsg(x.message); }
+};
+
+(async () => {
+  try {
+    const [b, me] = await Promise.all([get('/api/branding'), get('/api/me')]);
+    BR = b;
+    $('#btnBrand').hidden = me.role !== 'admin';
+  } catch (x) { /* the report still works without it */ }
+  await showPage();
 })();

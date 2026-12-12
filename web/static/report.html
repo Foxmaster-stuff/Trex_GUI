@@ -21,8 +21,27 @@
       <a id="dlJson" href="#"><b>Raw data</b><small>JSON, everything this report is made from</small></a>
     </div>
   </details>
+  <button id="btnBrand" class="link" hidden title="Your logo, company name and a footer line on every report">🖼 Logo and footer</button>
   <button id="btnPrint" class="primary">Print / Save as PDF</button>
 </div>
+<dialog id="dlgBrand">
+  <form method="dialog">
+    <h2>Logo and footer</h2>
+    <p class="sub">Shown on every report and comparison, on screen and in the PDF, for everyone who opens them.</p>
+    <h3>Logo</h3>
+    <div class="brlogo"><img id="brImg" alt="Your logo" hidden><span id="brNone" class="note">No logo yet: reports show "TRex Traffic Tester".</span></div>
+    <p class="note">PNG, JPEG, GIF or WebP, at most 300 KB. A wide logo with a transparent background looks best; about 600 pixels wide is plenty. It is saved as soon as you choose it.</p>
+    <div class="row"><label class="filebtn">Choose a picture…<input type="file" id="brFile" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+      <button type="button" class="link danger" id="brDel">Remove the logo</button></div>
+    <h3>Text</h3>
+    <label>Company or team name <small>(replaces "TRex Traffic Tester" above the report title)</small>
+      <input id="brCompany" autofocus maxlength="200" placeholder="For example: Network test lab"></label>
+    <label>Footer line <small>(at the bottom of every report, for example a confidentiality note)</small>
+      <input id="brFooter" maxlength="200" placeholder="For example: Internal – do not distribute"></label>
+    <p class="formmsg" id="brMsg" role="alert"></p>
+    <div class="actions"><button class="secondary" value="cancel" formnovalidate>Close</button><button type="button" class="primary" id="brSave">Save text</button></div>
+  </form>
+</dialog>
 <main id="page"><p class="loading">Loading the report…</p></main>
 <script src="/static/report.js"></script>
 </body>

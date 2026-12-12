@@ -419,6 +419,10 @@
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
   <i>Print / Save as PDF</i> gives a clean printout; in the print window choose <i>Save as PDF</i> as the printer, and the file is named after the device, the test and the date.
   You can also change the device name, the version and the notes afterwards.</p>
+<h3 id="logo">Your logo and footer</h3>
+<p><i>🖼 Logo and footer</i> at the top of any report puts your own logo and company or team name above the title, and a footer line (for example "Internal – do not distribute") at the bottom
+  of every report and comparison, on screen and in the PDF. The logo can be a PNG, JPEG, GIF or WebP picture of at most 300 KB; a wide logo with a transparent background looks best.
+  It applies to every report, old ones too, for everyone who opens them. Only full access can change it; it is part of backups. <i>Remove the logo</i> and empty text bring back the plain "TRex Traffic Tester" look.</p>
 <h3 id="downloads">Downloads for Excel</h3>
 <p>The <i>Download</i> menu at the top of a report offers:</p>
 <table class="kv">
@@ -526,6 +530,8 @@
       <code>{"template": "Nightly firewall check", "wait": true}</code> (add <code>params</code> to change some settings, <code>device</code> for a template without one). Returns ok, status, headline, key numbers, <i>worse than last time</i> and the report link. Good for a CI pipeline.</td></tr>
     <tr><td><code>GET /api/templates</code>, <code>POST /api/templates</code>, <code>POST /api/templates/&lt;id&gt;/run|queue|rename|delete</code></td><td>List templates; save one
       (<code>name</code>, <code>kind</code>, <code>params</code>, optional <code>device</code> and <code>note</code>; <code>replace: true</code> to overwrite one with the same name); run it now, queue it, rename or delete it.</td></tr>
+    <tr><td><code>GET /api/branding</code>, <code>POST /api/branding</code>, <code>POST /api/branding/logo</code>, <code>POST /api/branding/logo/delete</code></td><td>The report logo and text: read them; set
+      <code>company</code> and <code>footer</code>; upload the logo as the raw picture (<code>Content-Type: image/png</code> or jpeg, gif, webp); remove it.</td></tr>
     <tr><td><code>POST /api/start</code>, <code>POST /api/stop</code></td><td>Start a test without waiting; stop the running test (add <code>{"pause_queue": true}</code> to pause the queue as well).</td></tr>
     <tr><td><code>POST /api/queue</code>, <code>GET /api/queue</code></td><td>Add a test to the queue (same <code>kind</code>, <code>params</code>, <code>device</code>, <code>version</code> as <code>/api/start</code>); see the queue.
       Also <code>POST /api/queue/settings</code> with <code>{"paused": true}</code> or <code>{"alert": "fail"}</code>, <code>/api/queue/clear</code>, <code>/api/queue/&lt;id&gt;/delete</code>.</td></tr>
@@ -558,7 +564,7 @@
 <h2 id="backup">23. Backup and cleanup</h2>
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
-  <li><b>Download a backup</b>: one file with all results, targets, schedules, alert settings, API tokens and port settings (never the login password). Keep it private: it contains the alert e-mail password.
+  <li><b>Download a backup</b>: one file with all results, targets, schedules, templates, alert settings, API tokens, port settings and the report logo (never the login password). Keep it private: it contains the alert e-mail password.
     Scripts can fetch one every night with <code>GET /api/backup</code>. The <a href="#queue">queue</a> is not part of a backup.</li>
   <li><b>Restore</b> on this or another tester: results already there are kept and new ones added; you tick which settings to replace. Port settings are unticked when the backup comes from another tester.</li>
   <li><b>Clean up old results</b>: keep results forever or for 3 months to 3 years, and at most a number of results.</li>

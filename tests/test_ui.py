@@ -448,6 +448,42 @@ class Pages(unittest.TestCase):
             for t in self.H.templates.list():
                 self.H.templates.delete(t["id"])
 
+    def test_9_logo_and_footer_on_reports(self):
+        from test_branding import png
+        from test_compare import rec
+        r = rec(1, 9.5, device="FW-LOGO")
+        self.engine.results.save(r)
+        try:
+            self.H.branding.set_logo(png(120, 20))
+            self.H.branding.set_text({"company": "Test lab", "footer": "Internal only"})
+            self.open("/report?id=" + r["id"])
+            self.assertNoErrors("a report with a logo")
+            self.assertEqual(self.dt.js("document.querySelector('header.rh .rlogo').naturalWidth"), 120)
+            self.assertEqual(self.dt.js("document.querySelector('header.rh .brand').innerText"), "TEST LAB · TEST REPORT")
+            self.assertIn("Internal only", self.dt.js("document.querySelector('footer').innerText"))
+            self.assertFalse(self.dt.js("document.getElementById('btnBrand').hidden"))
+            # the dialog: change the text, and the report follows at once
+            self.dt.js("document.getElementById('btnBrand').click()")
+            self.assertTrue(self.dt.js("document.getElementById('dlgBrand').open"))
+            self.assertEqual(self.dt.js("document.getElementById('brImg').naturalWidth"), 120)
+            self.dt.js("document.getElementById('brCompany').value = 'Lab two'; document.getElementById('brFooter').value = ''; document.getElementById('brSave').click()")
+            for _ in range(40):
+                if "LAB TWO" in self.dt.js("document.querySelector('header.rh .brand').innerText"):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(self.dt.js("document.querySelector('header.rh .brand').innerText"), "LAB TWO · TEST REPORT")
+            self.assertNotIn("Internal only", self.dt.js("document.querySelector('footer').innerText"))
+            self.assertNoErrors("the logo dialog")
+            self.H.branding.clear_logo()
+            self.H.branding.set_text({})
+            self.open("/report?id=" + r["id"])
+            self.assertFalse(self.dt.js("!!document.querySelector('header.rh .rlogo')"))
+            self.assertEqual(self.dt.js("document.querySelector('header.rh .brand').innerText"), "TREX TRAFFIC TESTER · TEST REPORT")
+        finally:
+            self.H.branding.clear_logo()
+            self.H.branding.set_text({})
+            self.engine.delete_result(r["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

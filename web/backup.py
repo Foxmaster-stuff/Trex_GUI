@@ -16,6 +16,7 @@ SETTINGS = {                     # file -> what it is (shown in the restore dial
     "targets.json": "Targets",
     "schedules.json": "Schedules",
     "templates.json": "Test templates",
+    "branding.json": "Report logo and footer",
     "alerts.json": "Alert settings (e-mail and chat)",
     "tokens.json": "API tokens",
     "ports.json": "Port settings (IP addresses, device type)",
