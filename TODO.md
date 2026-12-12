@@ -50,3 +50,27 @@ These need checking once cables or a device under test are connected.
 - [ ] **E-mail:** send through a real mail server (STARTTLS and SSL); so far only webhooks were tested, against a local test receiver.
 - [x] **Teams:** verified 2026-12-10, the Adaptive Card shows in the channel (Workflows webhook).
 - [ ] **Slack:** check that the messages look right.
+
+## Ideas: mobile networks (telco)
+TRex tests the user plane only: it cannot hold GTP-C, PFCP, S1AP/NGAP (SCTP) or Diameter sessions, only replay captured signalling.
+- [ ] **GTP-U throughput and loss:** blast, RFC 2544, delay and size sweep with every packet in a GTP-U tunnel, spread over many TEIDs and subscriber IPs (stateless engine, line rate). Suggested first, together with tunnel scale.
+- [ ] **Tunnel scale:** how many tunnels (TEIDs / subscribers) the device handles before throughput or delay suffers: 1k, 10k, 100k, 1M.
+- [ ] **Real subscriber traffic in GTP-U:** the realistic traffic mixes inside GTP-U, one tunnel per emulated subscriber (TRex ASTF tunnel mode, runs in software mode: check the speed on the tester first).
+- [ ] **GTP overhead, MTU and fragmentation:** GTP-U adds 36 B (IPv4) / 56 B (IPv6); sweep inner sizes and show where fragmentation starts and what it costs.
+- [ ] **GTP protection checks:** unknown TEIDs, wrong message types, malformed headers, tunnel in tunnel must be dropped while good traffic keeps flowing; pass/fail per kind.
+- [ ] **CGNAT at operator scale:** many subscribers behind NAT: connections per subscriber, port use, session setup rate; IPv6 / dual stack.
+- [ ] **Voice quality per subscriber:** MOS estimate for RTP, plain and inside tunnels.
+
+## Ideas: other
+- [ ] **Session timeout check:** connections that go quiet for a set time, then check whether the device still lets them through (ASTF programs).
+- [ ] **Traffic during an attack:** normal traffic keeps flowing while a SYN flood or slow connections hit the device.
+- [ ] **MTU and fragment test:** largest packet that passes, and the cost of fragments.
+- [ ] **Optics and port health:** NIC extended counters (CRC errors, drops, pause frames), optics levels where the NIC reports them.
+- [ ] **Multicast:** IGMP / MLD joins (TRex EMU) and multicast forwarding.
+- [ ] **Firewall NAT:** NAT throughput and session limits.
+- [ ] **Routing scale (BGP / OSPF):** announce many routes through TRex's BIRD support, send traffic to them, measure route capacity and convergence on route withdrawal.
+- [ ] **Many-client emulation (TRex EMU):** thousands of DHCP / DHCPv6 / IPv6 SLAAC clients; 802.1X sign-in.
+- [ ] **Link flap and flow control from software:** start a failover test without pulling a cable; pause frames on/off.
+- [ ] **Delay during realistic traffic:** ASTF latency.
+- [ ] **Live ramp:** raise the rate within one run until loss starts (faster, less exact than RFC 2544).
+- On hold: **Who ran it** (names on results, or separate accounts).
