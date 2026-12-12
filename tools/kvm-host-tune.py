@@ -499,8 +499,11 @@ def apply(name, a):
         say("Starting %s ..." % name)
         virsh("start", name)
         check(name, plan)
-    say("\nDone. Inside the VM, run the tester's installer again (sudo ./install.sh) so TRex's CPU plan "
-        "matches the new vCPU layout.")
+    if vm_changes:
+        say("\nDone. Inside the VM, run the tester's installer again (sudo ./install.sh) so TRex's CPU plan "
+            "matches the new vCPU layout.")
+    else:
+        say("\nDone. The VM's own settings were already right, so it kept running.")
 
 
 def check(name, plan):
