@@ -125,7 +125,7 @@ COMPARE_MAX = 20                # results in one comparison
 def _per_size(rec):
     """Highest speed without loss per packet size, for sweeps and RFC 2544 reports: {size: Gbit/s}."""
     r = rec.get("result") or {}
-    rows = r.get("rows") if rec.get("kind") == "sweep" else r.get("throughput") if rec.get("kind") == "rfc2544" else None
+    rows = r.get("rows") if rec.get("kind") == "sweep" else r.get("throughput") if rec.get("kind") in ("rfc2544", "gtpu") else None
     out = {}
     for row in rows or []:
         best = row.get("best") or {}
@@ -233,10 +233,23 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan", "gtpu") else "")
 
 
 def _title(kind, p, suite_name=None):
+    if kind == "gtpu":
+        parts = []
+        sz = p.get("sizes") or []
+        if p.get("throughput", True) and sz:
+            parts.append(("%d–%d B (%d sizes)" % (sz[0], sz[-1], len(sz))) if len(sz) > 1 else "%s B" % sz[0])
+            parts.append("%s tunnel%s" % (format(int(p.get("tunnels", 1)), ","), "" if p.get("tunnels") == 1 else "s"))
+        if p.get("scale"):
+            parts.append("scale to %s tunnels" % format(int(p.get("scale_max", 0)), ","))
+        where = "UPF" if p.get("setup") == "upf" else "through the device"
+        d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
+        way = {"ab": "uplink", "ba": "downlink"}.get(d, "uplink and downlink")
+        npairs = len(p.get("pairs") or [0])
+        return "GTP-U %s: %s, %s%s" % (where, ", ".join(parts), way, " on %d port pairs" % npairs if npairs > 1 else "")
     if kind == "rfc2544":
         sz = p.get("sizes") or []
         return "RFC 2544: %s, %s" % (("%d–%d B (%d sizes)" % (sz[0], sz[-1], len(sz))) if len(sz) > 1 else "%s B" % (sz[0] if sz else "?"),
@@ -426,6 +439,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h = "Throughput " + "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9) for x in rows[:5]) + tail
         if stopped:
             h += " (stopped early: some parts are missing)"
+    elif kind == "gtpu":
+        st, h = _gtpu_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -787,6 +802,68 @@ def _vlan_summary(p, r, m, stopped):
     return "pass", "VLANs are kept apart: " + ", ".join(parts) + ", and nothing leaked into another VLAN"
 
 
+def _gtpu_summary(p, r, m, stopped):
+    rows = r.get("throughput") or []
+    sc = r.get("scale") or {}
+    upf = p.get("setup") == "upf"
+    for row in rows:
+        b = row.get("best") or {}
+        m.append(["Max speed without loss, %d B" % row["size"], _g(b.get("gbps", 0)), "Gbit/s", "higher"])
+        m.append(["Max packets/s without loss, %d B" % row["size"], round(b.get("mpps", 0), 3), "Mpps", "higher"])
+    if sc.get("max_ok"):
+        m.append(["Most tunnels without loss", sc["max_ok"], "tunnels", "higher"])
+    lats = [x["best"]["lat_avg"] for x in rows if x.get("best") and x["best"].get("lat_avg") is not None]
+    if lats:
+        m.append(["Average delay at the highest speed", round(max(lats), 1), "µs", "lower"])
+    bits, st = [], None
+    blocked = [x["size"] for x in rows if x["status"] == "blocked"]
+    if blocked:
+        st = "fail"
+        why = "do the UPF's sessions match the TEIDs and UE addresses?" if upf else "is GTP-U (UDP 2152) let through?"
+        bits.append("nothing got through at %s B (%s)" % (", ".join(str(x) for x in blocked), why))
+    elif rows:
+        prec = p.get("precision") or 1
+        full = [x for x in rows if x["status"] == "pass" and x.get("best") and x["best"]["rate"] >= 100 - prec]
+        if p.get("method") == "fixed":
+            lossy = [x["size"] for x in rows if x["status"] != "pass"]
+            bits.append("loss at %s B at %g %%" % (", ".join(str(x) for x in lossy), p.get("rate", 100)) if lossy
+                        else "no loss at %g %% for any size" % p.get("rate", 100))
+            st = "fail" if lossy else "pass"
+        elif len(full) == len(rows):
+            bits.append("full line rate at every packet size")
+            st = "pass"
+        else:
+            bits.append("throughput " + "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9)
+                                                  for x in rows[:5]))
+            st = "info"
+    if sc.get("steps"):
+        ok, bad = sc.get("max_ok"), sc.get("first_fail")
+        at = "%d B at %g %%" % (sc["size"], sc["rate"])
+        if bad is None and ok == sc.get("max"):
+            bits.append("all %s tunnels without loss (%s)" % (format(ok, ","), at))
+            st = st or "pass"
+        elif not ok:
+            nothing = not any(x.get("got") for x in sc["steps"])
+            bits.append(("nothing got through with %s tunnels (%s)" if nothing else "loses packets even with %s tunnels (%s)")
+                        % (format(bad, ","), at) if bad else "no tunnel count finished")
+            st = "fail"
+        elif bad:
+            bits.append("up to %s tunnels without loss, loss at %s (%s)" % (format(ok, ","), format(bad, ","), at))
+            st = "info" if st in (None, "pass", "info") else st
+        else:
+            bits.append("up to %s tunnels without loss so far (%s)" % (format(ok, ","), at))
+    if not bits:
+        return ("stopped" if stopped else "error"), "The test did not finish a step"
+    h = bits[0][0].upper() + bits[0][1:] + "".join(" · " + b for b in bits[1:])
+    if upf:
+        h += " · delay not measured (the UPF adds and removes the tunnel header)"
+    if stopped:
+        h += " (stopped early: some parts are missing)"
+        if st == "pass":
+            st = "warn"
+    return st or "info", h
+
+
 def _mac_summary(p, r, m, stopped):
     tr = r.get("trials") or []
     if r.get("stopped") or "first_fail" not in r:
@@ -823,7 +900,7 @@ def _mac_summary(p, r, m, stopped):
 
 def _tester_verdict(kind, r, st, h):
     """If TRex itself was the bottleneck, say so: the numbers then describe the tester, not the device."""
-    if not r or kind not in ("stl", "qos", "failover", "sweep", "burst", "rfc2544", "y1564"):
+    if not r or kind not in ("stl", "qos", "failover", "sweep", "burst", "rfc2544", "y1564", "gtpu"):
         return st, h
     th = r.get("tester") or {}
     rows = r.get("rows") or ((r.get("throughput") or []) + (r.get("b2b") or []))

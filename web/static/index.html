@@ -402,6 +402,7 @@
           <button type="button" data-v="rfc"><b>Full RFC 2544 report</b><small>All four standard tests in one run and one printable report: throughput, delay, frame loss and back-to-back bursts</small></button>
           <button type="button" data-v="mac"><b>Switch MAC address table</b><small>How many MAC addresses a switch learns, or how fast it learns new ones (RFC 2889)</small></button>
           <button type="button" data-v="vlan"><b>VLAN separation</b><small>Does traffic stay in its VLAN? The right VLANs get through, the others are blocked, nothing leaks into another VLAN</small></button>
+          <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, and how many tunnels the device handles</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -500,6 +501,70 @@
           If any of these frames arrive tagged with only the inner VLAN, the test fails.</p>
       </div>
 
+      <p class="help w-gtp" hidden>Every test packet travels inside a GTP-U tunnel, like user traffic between a gNB / eNB and the UPF.
+          The first port of a pair plays the <b>radio side</b>, the second the <b>core side</b>: <i>Port 0 → Port 1</i> is uplink.
+          Each tunnel has its own TEID and UE address, and the traffic is spread evenly over all of them.
+          <b>1. Throughput:</b> the highest speed without loss for each packet size. <b>2. Tunnel scale:</b> more and more tunnels at one speed (1,000, then 4 times more each step), to find how many the device handles without loss.</p>
+      <div class="field w-gtp" hidden>
+        <label>Where is the device under test?</label>
+        <div class="cards" data-name="gtpsetup">
+          <button type="button" data-v="transport" class="on"><b>On the path of the tunnels</b><small>A router, firewall or transport network between the radio side and the core. Both ports send and receive GTP-U; delay is measured.</small></button>
+          <button type="button" data-v="upf"><b>It is the UPF</b><small>Port 0 sends tunnels to the UPF's N3 address; the UPF sends the inner packets out on N6 to port 1, and back. Loss and speed are measured, delay is not.</small></button>
+        </div>
+      </div>
+      <p class="help w-gtp gtp-upf" hidden>The tester does not set up sessions (no PFCP): the UPF needs a session for every tunnel beforehand, with the uplink TEIDs and UE addresses shown below,
+          and downlink tunnels towards port 0's address. Set both ports to <i>Router (L3)</i> under <i>Change port settings</i>: port 0 on the N3 network, port 1 on the N6 network,
+          each with the UPF (or a router in front of it) as gateway. The tester does not answer GTP-U echo requests, so turn path checks towards port 0 off for the test.</p>
+      <div class="field w-gtp gtp-upf" hidden>
+        <label for="gtpUpf">The UPF's N3 address</label>
+        <input type="text" id="gtpUpf" placeholder="e.g. 10.100.0.1" style="width:200px">
+        <p class="help">Where the uplink tunnels go.</p>
+      </div>
+      <div class="field w-gtp" hidden>
+        <label for="gtpTunnels">Tunnels during the throughput part</label>
+        <div class="row"><input type="number" id="gtpTunnels" value="1000" min="1" max="16000000" style="width:130px"><span class="unit">tunnels (one UE each)</span></div>
+        <p class="help" id="gtpRanges"></p>
+      </div>
+      <div class="field w-gtp check" hidden>
+        <label><input type="checkbox" id="gtpTp" checked> 1. Throughput per packet size</label>
+        <label><input type="checkbox" id="gtpScale" checked> 2. Tunnel scale</label>
+      </div>
+      <div class="field w-gtp gtp-sc" hidden>
+        <label for="gtpScaleMax">Tunnel scale: most tunnels to try</label>
+        <div class="row"><input type="number" id="gtpScaleMax" value="1000000" min="1000" max="16000000" style="width:130px"><span class="unit">tunnels, at</span>
+          <input type="number" id="gtpScaleRate" value="50" min="0.1" max="100" step="any" style="width:80px"><span class="unit">% of the line with</span>
+          <input type="number" id="gtpScaleSize" value="512" min="82" max="9216" style="width:80px"><span class="unit">B packets, each step</span>
+          <input type="number" id="gtpScaleTrial" value="20" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
+        <p class="help">Pick a speed the device handles with few tunnels, so that only the number of tunnels changes. Set the most to a bit above the device's data sheet (sessions or tunnels).</p>
+      </div>
+      <details class="adv w-gtp" hidden>
+        <summary>Tunnel details</summary>
+        <div class="field">
+          <label for="gtpUe">First UE address</label>
+          <input type="text" id="gtpUe" value="10.45.0.1" style="width:200px">
+          <p class="help">Tunnel 1 carries this UE address, tunnel 2 the next one, and so on.</p>
+        </div>
+        <div class="field">
+          <label for="gtpTeid">First uplink TEID</label>
+          <input type="text" id="gtpTeid" value="1" style="width:200px">
+          <p class="help">Decimal or hex (0x…). Tunnel 1 uses this TEID, tunnel 2 the next one, and so on.</p>
+        </div>
+        <div class="field gtp-tr">
+          <label for="gtpDlTeid">First downlink TEID</label>
+          <input type="text" id="gtpDlTeid" value="0x80000001" style="width:200px">
+        </div>
+        <div class="field">
+          <label for="gtpServer">Server address <span class="muted">(optional)</span></label>
+          <input type="text" id="gtpServer" placeholder="port 1's address" style="width:200px">
+          <p class="help">The far end of the UEs' traffic (on N6). By default port 1's own address.</p>
+        </div>
+        <div class="field check">
+          <label><input type="checkbox" id="gtpSpread"> Vary the outer UDP source port</label>
+          <p class="help">Real gNBs often use one source port (2152) for every tunnel, so a device that spreads load by the outer addresses and ports puts all tunnels on one core.
+            Tick this to see the difference.</p>
+        </div>
+      </details>
+
       <div class="field pairfield" hidden>
         <label>Port pairs to use</label>
         <div class="pairchips" data-form="sweep"></div>
@@ -538,7 +603,7 @@
         <div class="row"><input type="number" id="sweepRate" value="100" min="0.1" max="100" step="any"><span class="unit">% of the line</span></div>
       </div>
 
-      <div class="field searchonly w-sweep">
+      <div class="field searchonly w-sweep w-gtp">
         <label for="sweepTol">Allowed packet loss</label>
         <div class="row"><input type="number" id="sweepTol" value="0" min="0" max="10" step="any"><span class="unit">%</span></div>
         <p class="help">0 % is the strict RFC 2544 rule: a speed only passes if not a single packet is lost.</p>
@@ -574,7 +639,7 @@
         <p class="help" id="bMaxHelp"></p>
       </div>
 
-      <div class="field w-sweep w-rfc">
+      <div class="field w-sweep w-rfc w-gtp">
         <label for="sweepTrial">Each step lasts</label>
         <div class="row">
           <input type="number" id="sweepTrial" value="10" min="2" max="600">
@@ -586,7 +651,7 @@
 
       <details class="adv w-nmac">
         <summary>More options</summary>
-        <div class="field">
+        <div class="field n-gtp">
           <label>IP version</label>
           <div class="seg" data-name="ipv_sweep"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
           <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
@@ -605,16 +670,16 @@
           <label for="bPrec">Accuracy</label>
           <div class="row"><input type="number" id="bPrec" value="2" min="0.5" max="20" step="any"><span class="unit">%</span></div>
         </div>
-        <div class="field searchonly w-sweep w-rfc">
+        <div class="field searchonly w-sweep w-rfc w-gtp">
           <label for="sweepPrec">Accuracy</label>
           <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
           <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>
         </div>
-        <div class="field">
+        <div class="field n-gtp">
           <label for="sweepFlows">Number of flows</label>
           <input type="number" id="sweepFlows" value="100" min="1" max="60000">
         </div>
-        <div class="field check w-sweep">
+        <div class="field check w-sweep w-gtp gtp-tr">
           <label><input type="checkbox" id="sweepLatency" checked> Measure delay (latency)</label>
         </div>
       </details>

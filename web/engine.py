@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interac
 
 from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXSingleBurst,  # noqa: E402
                           STLFlowLatencyStats, STLScVmRaw, STLVmFlowVar, STLVmWrFlowVar,
-                          Ether, IP, UDP)
+                          STLVmFixIpv4, Ether, IP, UDP)
 from scapy.layers.inet6 import IPv6  # noqa: E402
 from scapy.layers.l2 import Dot1Q  # noqa: E402
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
@@ -46,6 +46,7 @@ import health  # noqa: E402
 import replay  # noqa: E402
 import diagcap  # noqa: E402
 import vlantest  # noqa: E402
+import gtpu  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -53,7 +54,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -741,6 +742,8 @@ class Engine(ChecksMixin):
             return self._plan_mac(params)
         if kind == "vlan":
             return self._plan_vlan(params)
+        if kind == "gtpu":
+            return self._plan_gtpu(params)
         if kind == "failover":
             return self._plan_failover(params)
         if kind == "rfc2544":
@@ -1835,13 +1838,15 @@ class Engine(ChecksMixin):
 
     def _min_frame(self, dirs, opts):
         """Smallest frame that holds the headers (Ethernet, VLAN tags, IP, UDP) plus the 4-byte FCS."""
-        return max(MIN_FRAME, max(14 + 4 * len(self._tags(tx)) + (40 if opts["ipv6"] else 20) + 8 + 4 for tx, _ in dirs))
+        extra = gtpu.OVERHEAD if opts.get("gtp") else 0                  # GTP-U: outer IP + UDP + GTP-U header
+        return max(MIN_FRAME, max(14 + 4 * len(self._tags(tx)) + (40 if opts["ipv6"] else 20) + 8 + 4 + extra for tx, _ in dirs))
 
     def _check_sizes(self, sizes, dirs, opts):
         low = self._min_frame(dirs, opts)
         bad = [x for x in sizes if x < low]
         if bad:
-            what = ("IPv6" if opts["ipv6"] else "IPv4") + (" and VLAN tags" if any(self._tags(t) for t, _ in dirs) else "")
+            what = ("IPv6" if opts["ipv6"] else "IPv4") + (" inside GTP-U (36 B of tunnel headers)" if opts.get("gtp") else "") + \
+                (" and VLAN tags" if any(self._tags(t) for t, _ in dirs) else "")
             hint = " 78 B is the usual smallest IPv6 test size." if opts["ipv6"] else ""
             raise ValueError("With %s, packets must be at least %d bytes to hold the headers (got %d).%s"
                              % (what, low, bad[0], hint))
@@ -1869,6 +1874,8 @@ class Engine(ChecksMixin):
     def _pkt(self, tx, rx, size, opts, sport=1025, dport=5001, dscp=None, fill="x", payload=None, macs=None):
         """One test packet from port tx to port rx: Ethernet, VLAN tag(s), IPv4 or IPv6 (with DSCP), UDP.
         macs = (source, destination) MAC addresses; by default TRex fills in the port's own and its peer's."""
+        if opts.get("gtp"):
+            return self._gtp_pkt(tx, rx, size, opts, fill, payload)
         tags = self._tags(tx)
         l2kw = {"src": macs[0], "dst": macs[1]} if macs else {}
         l2 = Ether(type=0x88A8, **l2kw) if len(tags) == 2 else Ether(**l2kw)
@@ -1897,8 +1904,204 @@ class Engine(ChecksMixin):
         return STLScVmRaw(ins)
 
     def _data_pkt(self, tx, rx, size, opts, flows, dscp=None):
+        if opts.get("gtp"):
+            return STLPktBuilder(pkt=self._gtp_pkt(tx, rx, size, opts), vm=self._gtp_vm(tx, opts))
         dport = 5000 + flows if (opts.get("ipv6") and flows > 1) else 5001
         return STLPktBuilder(pkt=self._pkt(tx, rx, size, opts, 1025, dport, dscp), vm=self._flow_vm(flows, opts))
+
+    # ------------------------------------------------------------------ GTP-U packets (see gtpu.py)
+    def _gtp_ends(self, tx, rx):
+        """(uplink?, radio-side port, core-side port): the first port of a pair is the radio side."""
+        up = tx % 2 == 0
+        return up, (tx if up else rx), (rx if up else tx)
+
+    def _gtp_pkt(self, tx, rx, size, opts, fill="x", payload=None):
+        """A test packet of the first tunnel. size is the frame on the GTP-U side; in the UPF setup the plain
+        downlink packet from the core side is 36 B smaller, so after the UPF adds the tunnel it is `size` again."""
+        g = opts["gtp"]
+        up, ran, core = self._gtp_ends(tx, rx)
+        tags = self._tags(tx)
+        l2 = Ether(type=0x88A8) if len(tags) == 2 else Ether()
+        for v in tags:
+            l2 = l2 / Dot1Q(vlan=v)
+        tos = opts.get("dscp", 0) << 2
+        server = g["server"] or self.port_cfg[core]["ip"]
+        if g["setup"] == "upf" and not up:
+            base = l2 / IP(src=server, dst=g["ue"], tos=tos) / UDP(sport=5001, dport=1025, chksum=0)
+            return base / (payload if payload is not None else fill * max(0, size - gtpu.OVERHEAD - 4 - len(base)))
+        src, dst = (g["ue"], server) if up else (server, g["ue"])
+        inner = IP(src=src, dst=dst, tos=tos) / UDP(sport=1025 if up else 5001, dport=5001 if up else 1025, chksum=0)
+        outer_dst = g["upf"] if g["setup"] == "upf" else self.port_cfg[rx]["ip"]
+        outer = l2 / IP(src=self.port_cfg[tx]["ip"], dst=outer_dst, tos=tos) / UDP(sport=gtpu.GTP_PORT, dport=gtpu.GTP_PORT, chksum=0)
+        body = payload if payload is not None else fill * max(0, size - 4 - len(outer) - 8 - len(inner))
+        inner = bytes(inner / body)
+        return outer / (gtpu.header(g["teid"] if up else g["dl_teid"], len(inner)) + inner)
+
+    def _gtp_vm(self, tx, opts):
+        """Field engine: tunnel n gets TEID first+n and UE address first+n, counted up together packet by packet."""
+        g = opts["gtp"]
+        n = g["tunnels"]
+        up = tx % 2 == 0
+        off = gtpu.offsets(len(self._tags(tx)))
+        ue = int(ipaddress.IPv4Address(g["ue"]))
+        if g["setup"] == "upf" and not up:              # plain downlink: only the UE address changes
+            if n <= 1:
+                return None
+            return STLScVmRaw([STLVmFlowVar(name="ue", min_value=ue, max_value=ue + n - 1, size=4, op="inc"),
+                               STLVmWrFlowVar(fv_name="ue", pkt_offset=off["plain_dst"]),
+                               STLVmFixIpv4(offset=off["outer"])])
+        ins = []
+        if n > 1:
+            teid = g["teid"] if up else g["dl_teid"]
+            ins += [STLVmFlowVar(name="te", min_value=teid, max_value=teid + n - 1, size=4, op="inc"),
+                    STLVmWrFlowVar(fv_name="te", pkt_offset=off["teid"]),
+                    STLVmFlowVar(name="ue", min_value=ue, max_value=ue + n - 1, size=4, op="inc"),
+                    STLVmWrFlowVar(fv_name="ue", pkt_offset=off["inner_src"] if up else off["inner_dst"]),
+                    STLVmFixIpv4(offset=off["inner"])]
+        if g["spread"]:                                  # vary the outer UDP source port too (spreads load on many devices)
+            ins += [STLVmFlowVar(name="sp", min_value=49152, max_value=65535, size=2, op="inc"),
+                    STLVmWrFlowVar(fv_name="sp", pkt_offset=off["outer_sport"])]
+        return STLScVmRaw(ins) if ins else None
+
+    def _plan_gtpu(self, prm):
+        """GTP-U: 1. the highest speed without loss per packet size (or one speed for all), with the chosen number
+        of tunnels; 2. tunnel scale: the most tunnels at one speed and size without loss."""
+        if str(prm.get("ip_version", 4)) == "6":
+            raise ValueError("The GTP-U test uses IPv4 tunnels for now")
+        do_tp = prm.get("throughput", True) is not False
+        do_scale = prm.get("scale", True) is not False
+        if not (do_tp or do_scale):
+            raise ValueError("Choose at least one part: throughput per packet size, or tunnel scale")
+        try:
+            sc_rate = float(prm.get("scale_rate", 50))
+            sc_size = int(prm.get("scale_size", 512))
+            sc_trial = int(prm.get("scale_trial", 20))
+            sc_max = int(prm.get("scale_max", 1000000))
+        except (TypeError, ValueError):
+            raise ValueError("The tunnel scale settings must be numbers")
+        g = gtpu.settings(prm, sc_max if do_scale else None)
+        base = {k: prm[k] for k in ("pairs", "direction", "dscp") if k in prm}
+        sizes = prm.get("sizes") or gtpu.SIZES
+        sweep = self._plan_sweep(dict(base, sizes=sizes, method=prm.get("method", "search"), rate=prm.get("rate", 100),
+                                      trial=prm.get("trial", 10), tolerance=prm.get("tolerance", 0),
+                                      precision=prm.get("precision", 1), flows=1,
+                                      latency=g["setup"] == "transport" and prm.get("latency", True) is not False))
+        dirs = sweep["dirs"]
+        sweep["pkt"]["gtp"] = g
+        if do_tp:
+            self._check_sizes(sweep["sizes"], dirs, sweep["pkt"])
+        used = sorted({p for d in dirs for p in d})
+        for p in used:
+            if not self.port_cfg[p].get("ip"):
+                raise ValueError("Port %d has no IPv4 address. Add one under Change port settings." % p)
+        if g["setup"] == "upf":
+            l2 = [p for p in used if self.port_cfg[p]["mode"] != "L3"]
+            if l2:
+                raise ValueError("With a UPF, both ports must be set to Router (L3) under Change port settings, with the "
+                                 "UPF (or a router in front of it) as gateway: port %d is not" % l2[0])
+        scale = None
+        if do_scale:
+            if not 0 < sc_rate <= 100:
+                raise ValueError("The tunnel scale speed must be between 0 and 100 % of the line")
+            if not 2 <= sc_trial <= 600:
+                raise ValueError("Each tunnel scale step must last between 2 and 600 seconds")
+            if not 1000 <= sc_max <= gtpu.MAX_TUNNELS:
+                raise ValueError("The most tunnels to try must be between 1,000 and %s" % format(gtpu.MAX_TUNNELS, ","))
+            if not MIN_FRAME <= sc_size <= MAX_FRAME:
+                raise ValueError("The tunnel scale packet size must be between %d and %d bytes" % (MIN_FRAME, MAX_FRAME))
+            self._check_sizes([sc_size], dirs, sweep["pkt"])
+            scale = {"rate": sc_rate, "size": sc_size, "trial": sc_trial, "max": sc_max, "counts": gtpu.scale_counts(sc_max)}
+        est = (sweep["duration"] if do_tp else 0) + \
+            (gtpu.scale_steps_max(sc_max) * (sc_trial + SWEEP_GAP + 2) if scale else 0)
+        summary = dict(sweep["summary"], setup=g["setup"], tunnels=g["tunnels"], teid=g["teid"], ue=g["ue"],
+                       ue_range=gtpu.ue_range(g), upf=g["upf"], server=g["server"], spread=g["spread"],
+                       throughput=do_tp, scale=bool(scale), estimate=est)
+        if g["setup"] == "transport":
+            summary["dl_teid"] = g["dl_teid"]
+        if scale:
+            summary.update(scale_rate=sc_rate, scale_size=sc_size, scale_trial=sc_trial, scale_max=sc_max)
+        if not do_tp:
+            for k in ("sizes", "method", "rate", "trial", "tolerance", "precision", "max_steps"):
+                summary.pop(k, None)
+            summary["tolerance"] = sweep["tolerance"]
+        summary.pop("flows", None)
+        return {"dirs": dirs, "pairs": sweep["pairs"], "sweep": sweep, "throughput": do_tp, "scale": scale, "gtp": g,
+                "duration": est, "summary": summary}
+
+    def _run_gtpu(self, plan, t):
+        gt = t["gtp"] = {"phase": "throughput" if plan["throughput"] else "scale", "steps": [], "current": None}
+        out = {"throughput": [], "scale": None}
+        parts = []
+        try:
+            if plan["throughput"]:
+                self._run_sweep(plan["sweep"], t)
+                out["throughput"] = t["result"]["rows"]
+                parts.append(t["result"].get("tester"))
+                t["phase"], t["result"] = "running", None
+                if t.get("stopped_by_user"):
+                    raise _Stopped()
+            if plan["scale"]:
+                gt["phase"] = "scale"
+                self._gtp_scale(plan, t, gt, parts)
+        except _Stopped:
+            t["stopped_by_user"] = True
+        out["scale"] = gt.get("res")                     # also what was measured before a stop
+        gt["phase"], gt["current"] = "done", None
+        out["tester"] = health.merge(parts)
+        t["result"] = out
+        t["phase"] = "done"
+
+    def _gtp_scale(self, plan, t, gt, parts):
+        """More and more tunnels at one speed: 1,000, then 4 times more each step up to the most to try; after the
+        first step with loss, narrow in between the last good and that count."""
+        sc, sw = plan["scale"], plan["sweep"]
+        steps = gt["steps"]
+        res = gt["res"] = {"rate": sc["rate"], "size": sc["size"], "trial": sc["trial"], "max": sc["max"], "steps": steps,
+                           "max_ok": None, "first_fail": None}
+        t0 = time.time()
+
+        def trial(n):
+            if self._stop_req.is_set():
+                raise _Stopped()
+            if steps or plan["throughput"]:
+                time.sleep(self.step_gap)
+            opts = dict(sw["pkt"], gtp=dict(sw["pkt"]["gtp"], tunnels=n))
+            streams, _ = self._stream_rates(sw["dirs"], [(sc["size"], 1)], "percent", sc["rate"])
+            gt["current"] = {"tunnels": n, "step": len(steps) + 1}
+            self._set("running", "Tunnel scale: %s tunnels, %d-byte packets at %g %% of the line" % (format(n, ","), sc["size"], sc["rate"]))
+            r = self._stl_trial({"mix": [(sc["size"], 1)], "streams": streams, "duration": sc["trial"], "flows": 1,
+                                 "latency": sw["latency"], "pkt": opts}, t, t_offset=time.time() - t0)
+            if t.get("stopped_by_user"):
+                raise _Stopped()
+            ds = r["directions"]
+            worst = max(d["loss_pct"] for d in ds)
+            ok = all(d["sent"] > 0 and d["received"] > 0 for d in ds) and worst <= sw["tolerance"] + 1e-12
+            lat = [d["latency"] for d in ds if d.get("latency")]
+            th = r.get("tester") or {}
+            parts.append(th)
+            steps.append({"tunnels": n, "loss_pct": worst, "passed": ok, "got": sum(d["received"] for d in ds),
+                          "gbps": sum(d["avg_rx_bps"] for d in ds), "mpps": sum(d["sent"] for d in ds) / float(sc["trial"]) / 1e6,
+                          "lat_avg": max(l["avg"] for l in lat) if lat else None, "lat_max": max(l["max"] for l in lat) if lat else None,
+                          "tester": bool(th.get("limited")),
+                          "per_dir": [{"from": d["from"], "to": d["to"], "loss_pct": d["loss_pct"]} for d in ds]})
+            if ok:
+                res["max_ok"] = n if res["max_ok"] is None else max(res["max_ok"], n)
+            elif res["first_fail"] is None or n < res["first_fail"]:
+                res["first_fail"] = n
+            return ok
+
+        for n in sc["counts"]:
+            if not trial(n):
+                break
+        for _ in range(gtpu.SCALE_NARROW):
+            if res["first_fail"] is None:
+                break
+            mid = gtpu.between(res["max_ok"], res["first_fail"])
+            if mid is None:
+                break
+            trial(mid)
+        gt["current"] = None
+        return res
 
     def _plan_sweep(self, prm):
         pairs = self._pairs_param(prm)
@@ -1982,7 +2185,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):

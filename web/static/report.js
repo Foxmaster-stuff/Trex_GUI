@@ -15,7 +15,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -187,13 +187,22 @@ function settings(kind, p) {
   } else if (kind === 'concmax') {
     rows.push(['Open connections tried', int(p.target)], ['Ramp-up', `${secs(p.ramp)} at ${int(p.rate)} new connections/s`], ['Hold', secs(p.hold)]);
     (p.per_pair || []).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
+  } else if (kind === 'gtpu') {
+    const upf = p.setup === 'upf', way = {ab: 'uplink only', ba: 'downlink only', '0to1': 'uplink only', '1to0': 'downlink only'}[p.direction] || 'uplink and downlink';
+    rows.push(['Device under test', upf ? `the UPF: uplink tunnels to its N3 address ${esc(p.upf)}, inner packets out on N6; downlink the other way` : 'on the path of the tunnels (both sides send and receive GTP-U)'],
+      ['Direction', `${way} (the first port of each pair is the radio side)`],
+      ['Tunnels', `UE addresses ${esc(p.ue_range)}, uplink TEIDs from ${int(p.teid)}${!upf && p.dl_teid ? `, downlink TEIDs from 0x${Number(p.dl_teid).toString(16).toUpperCase()}` : ''}`
+        + `${p.server ? `, server ${esc(p.server)}` : ''}; outer UDP source port ${p.spread ? 'varied' : '2152'}`]);
+    if (p.throughput !== false) rows.push(['Throughput', `${(p.sizes || []).map((x) => x + ' B').join(', ')} with ${int(p.tunnels)} tunnels: ${p.method === 'fixed' ? `${p.rate} % of the line` : `search to within ${p.precision} % of the line`}, ${secs(p.trial)} per step`]);
+    if (p.scale) rows.push(['Tunnel scale', `${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step, 1,000 tunnels and 4 times more each step up to ${int(p.scale_max)}, then narrowed in`]);
+    rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None'], ['Delay measured', p.latency && !upf ? 'Yes' : upf ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
   } else if (kind === 'suite') {
     rows.push(['Suite', p.suite_name], ['Direction', dirText(p)]);
     if (p.expect_gbps) rows.push(['Expected throughput (datasheet)', p.expect_gbps + ' Gbit/s']);
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564', 'mac'].includes(kind) && p.traffic !== 'connections') {
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564', 'mac', 'gtpu'].includes(kind) && p.traffic !== 'connections') {
     if (kind !== 'mac') rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
@@ -277,6 +286,25 @@ function rfcSection(p, r) {
     o += lineChart(fl.map((e, i) => ({color: cols[i % cols.length], label: `${e.size} B`, pts: (e.points || []).slice().sort((a, b) => a.rate - b.rate).map((x) => [x.rate, x.loss_pct])})), '% lost', (x) => `${num(x, 0)} %`);
   }
   if ((r.b2b || []).length) o += '<h3>4. Back-to-back frames (26.4)</h3>' + burstSection(p, {rows: r.b2b});
+  return o;
+}
+
+function gtpSection(p, r) {
+  let o = '';
+  if ((r.throughput || []).length) {
+    o += `<h3>1. Throughput per packet size (${int(p.tunnels)} tunnels)</h3><p class="note">Sizes are the frames with the tunnel; the inner packet is 36 B smaller.</p>`
+      + sweepSection(Object.assign({}, p, {flows: p.tunnels}), {rows: r.throughput});
+  }
+  const sc = r.scale;
+  if (sc && (sc.steps || []).length) {
+    const st = [...sc.steps].sort((a, b) => a.tunnels - b.tunnels), lat = st.some((x) => x.lat_avg != null);
+    o += `<h3>2. Tunnel scale</h3><p class="note">${sc.size} B packets at ${sc.rate} % of the line, ${secs(sc.trial)} per step.
+      ${sc.max_ok ? `<b>Most tunnels without loss: ${int(sc.max_ok)}</b>${sc.first_fail ? `; with ${int(sc.first_fail)} packets were lost.` : sc.max_ok >= sc.max ? ', the most tried.' : '.'}` : '<b>No tunnel count passed.</b>'}</p>
+      <table><thead><tr><th>Tunnels</th><th class="n">Lost</th><th class="n">Gbit/s received</th>${lat ? '<th class="n">Delay avg</th><th class="n">Delay max</th>' : ''}<th>Result</th></tr></thead><tbody>
+      ${st.map((x) => `<tr><td>${int(x.tunnels)}</td><td class="n">${x.loss_pct ? `<span class="worse">${pct(x.loss_pct)}</span>` : '0'}</td><td class="n">${num(x.gbps / 1e9, 2)}</td>
+        ${lat ? `<td class="n">${x.lat_avg != null ? us(x.lat_avg) : '–'}</td><td class="n">${x.lat_max != null ? us(x.lat_max) : '–'}</td>` : ''}
+        <td>${x.passed ? 'no loss' : x.got ? '<span class="worse">loses packets</span>' : '<span class="worse">nothing got through</span>'}${x.tester ? ' (tester limit)' : ''}</td></tr>`).join('')}</tbody></table>`;
+  }
   return o;
 }
 
@@ -513,7 +541,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

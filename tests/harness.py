@@ -140,6 +140,9 @@ FAKE_APP_FAIL = {}                      # realistic traffic: application -> % of
 
 
 FAKE_DEVICE = {"police": True, "loss_pct": 0.0, "delay_us": 8.0, "outage_s": 0}
+# GTP-U runs: a device that forwards up to max_pct % of the line and keeps up to max_tunnels tunnels; block: nothing through
+FAKE_GTP = {"max_pct": 80.0, "max_tunnels": 200000, "block": False}
+FAKE_GTP_DEFAULT = dict(FAKE_GTP)
 
 
 def fake_stl_trial(self, plan, t, t_offset=0.0):
@@ -150,6 +153,12 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
            "jitter": 1.0, "p50": 8, "p90": 9, "p99": FAKE_DEVICE["delay_us"] + 4, "p999": FAKE_DEVICE["delay_us"] + 6,
            "hist": [], "out_of_order": 0, "dup": 0}
     keep = 1 - FAKE_DEVICE["loss_pct"] / 100.0
+    g = (plan.get("pkt") or {}).get("gtp")
+    if g:
+        size = plan["mix"][0][0]
+        pct = max(pps * 8 * (size + 20) / (self._line_gbps(tx) * 1e9) * 100 for tx, (_, pps) in plan["streams"].items())
+        keep = 0.0 if FAKE_GTP["block"] else 0.9 if pct > FAKE_GTP["max_pct"] + 1e-9 or g["tunnels"] > FAKE_GTP["max_tunnels"] else 1.0
+        self.fake_gtp_trials = getattr(self, "fake_gtp_trials", []) + [(size, round(pct, 3), g["tunnels"], g["setup"])]
     res = {"directions": [], "classes": [], "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
     for tx, (rx, pps) in plan["streams"].items():
         sent = int(pps * secs)
@@ -160,6 +169,8 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
         res["directions"].append({"pair": tx // 2, "from": tx, "to": rx, "sent": sent, "received": got, "lost": sent - got,
                                   "loss_pct": 100.0 * (sent - got) / sent if sent else 0.0, "avg_tx_bps": 1, "avg_rx_bps": 1,
                                   "avg_tx_pps": pps, "avg_rx_pps": pps, "sent_bytes": 1, "received_bytes": 1})
+        if g and plan.get("latency"):
+            res["directions"][-1]["latency"] = dict(lat)
     for ci, c in enumerate(cls):
         res["classes"].append({"name": c["name"], "dscp": c["dscp"], "priority": True, "size": c["size"], "rate": c["rate"],
                                "avg_size": c["avg_size"], "per_dir": [{"from": tx, "to": rx, "sample_sent": 1000,
@@ -236,9 +247,9 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu"):    # the real runners, over a simulated device
             try:
-                {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan}[kind](plan, t)
+                {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")

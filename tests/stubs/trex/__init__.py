@@ -14,6 +14,9 @@ class Stub:
     def __len__(self):
         return 42
 
+    def __bytes__(self):
+        return b"\0" * 42
+
 
 def make(*names):
     return {n: type(n, (Stub,), {}) for n in names}

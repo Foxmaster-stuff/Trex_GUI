@@ -9,6 +9,20 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.34.0 (2026-12-12): mobile user plane (GTP-U)
+
+**Added**
+- **Mobile user plane (GTP-U)** on the Packet size sweep tab: every test packet travels inside a GTP-U tunnel, as
+  between the radio side and the core (N3 / S1-U), spread evenly over many tunnels, each with its own TEID and UE
+  address. Two parts, either or both: the **highest speed without loss per packet size**, and **tunnel scale**: 1,000
+  tunnels, then 4 times more each step up to millions, narrowing in on the most the device carries without loss.
+  - **On the path of the tunnels** (router, firewall, transport): both ports send and receive GTP-U, and the delay is measured.
+  - **Into a UPF:** uplink tunnels to its N3 address, plain packets on N6, downlink the other way. Loss and speed are
+    measured; delay is not, because TRex times the outermost header, which the UPF changes. The UPF needs its sessions
+    set up beforehand: the tester speaks no PFCP.
+  - Optional: vary the outer UDP source port, to see whether a device spreads tunnels over its cores.
+  - IPv4 tunnels for now. *Not yet run with real traffic*: checked with TRex's own packet libraries and a simulated device.
+
 ## 1.33.0 (2026-12-12): full speed on two-socket servers
 
 **Added**

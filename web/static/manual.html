@@ -36,6 +36,7 @@
     <li><a href="#rfc2544">RFC 2544 report</a></li>
     <li><a href="#mac">Switch MAC address table</a></li>
     <li><a href="#vlan">VLAN separation</a></li>
+    <li><a href="#gtpu">Mobile user plane (GTP-U)</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -171,6 +172,7 @@
     <tr><td>How big a burst does the device take before it drops packets? How big is its buffer?</td><td><a href="#burst">Burst / buffer test</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How many MAC addresses does a switch learn, and how fast?</td><td><a href="#mac">Switch MAC address table</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Are the VLANs on a switch kept apart? Do the right ones get through?</td><td><a href="#vlan">VLAN separation</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>How fast does a UPF, or a router or firewall on N3 / S1-U, forward GTP-U tunnels? How many tunnels can it take?</td><td><a href="#gtpu">Mobile user plane (GTP-U)</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
     <tr><td>Does a carrier or WAN service deliver what the contract says, per service?</td><td><a href="#y1564">Service test (Y.1564)</a></td><td>Traffic blast tab</td></tr>
@@ -365,8 +367,42 @@
 <p class="tip">Set both TRex ports to <i>Switch / bridge (L2)</i> <b>without</b> a VLAN of their own: the test tags its frames itself. Because the frames are sent slowly,
   this checks the configuration, not the speed; use a traffic blast for that.</p>
 
+<h2 id="gtpu">15. Mobile user plane (GTP-U)</h2>
+<p><b>Answers:</b> how fast does the device forward user traffic inside GTP-U tunnels, as between the radio side (gNB / eNB) and the core on N3 or S1-U,
+  and how many tunnels can it take before it loses packets? For a UPF, and for routers, firewalls and transport networks that carry N3 / S1-U traffic.</p>
+<p><b>How it works:</b> every test packet is a real GTP-U packet: outer IPv4, UDP port 2152, the GTP-U header with a TEID, and the user's own IPv4/UDP packet inside.
+  Each tunnel has its own TEID and UE address (tunnel 1 the first TEID and the first UE address, tunnel 2 the next of each …), and the traffic is spread evenly over all tunnels.
+  The first port of a pair plays the radio side and the second the core side, so <i>Port 0 → Port 1</i> is uplink. The test has two parts; you can run either or both:</p>
+<table class="kv">
+  <tr><th>1. Throughput per packet size</th><td>For each packet size, the highest speed without loss, found the same way as in the <a href="#sweep">packet size sweep</a>, with the number of tunnels you choose.
+    Packet sizes are the frames on the tunnel side; the user's packet inside is 36 B smaller (outer IPv4 20 B, UDP 8 B, GTP-U 8 B), so the smallest size is 82 B.</td></tr>
+  <tr><th>2. Tunnel scale</th><td>One speed and one packet size, with 1,000 tunnels, then 4 times more each step (4,000, 16,000 …) up to the most you choose. At the first step that loses packets,
+    the test narrows in between the last good count and that one. The result is the most tunnels the device carried without loss, at that speed.
+    Choose a speed the device handles easily with few tunnels, so that only the number of tunnels changes.</td></tr>
+</table>
+<p><b>Where the device sits</b> decides how the tester sends:</p>
+<table class="kv">
+  <tr><th>On the path of the tunnels</th><td>A router, firewall, transport network or SecGW (without encryption) between the radio side and the core. Both ports send and receive GTP-U:
+    uplink tunnels from port 0's address to port 1's, downlink tunnels back. The delay is measured as usual. The device is expected to forward the tunnels unchanged.</td></tr>
+  <tr><th>It is the UPF</th><td>Port 0 sends uplink tunnels to the UPF's N3 address; the UPF removes the tunnel header and sends the user's packet out on N6 to port 1. Port 1 sends plain downlink
+    packets to the UE addresses; the UPF puts them into tunnels back to port 0. Speeds count on the tunnel side, so at 100 % the N3 link is full in both directions.
+    <b>The tester sets up no sessions</b> (it speaks no PFCP): the UPF needs a session for every tunnel beforehand, set up on the core or the UPF, with the uplink TEIDs and UE addresses
+    the page shows and downlink tunnels to port 0's address. Both ports must be in <i>Router (L3)</i> mode, port 0 on the N3 network and port 1 on N6, with the UPF (or a router in front of it)
+    as gateway. <b>Delay is not measured:</b> TRex times a packet by its outermost header, which the UPF adds or removes.</td></tr>
+</table>
+<p><b>Settings</b> under <i>Tunnel details</i>: the first UE address (default 10.45.0.1), the first uplink TEID (decimal or hex, default 1), the first downlink TEID
+  (default 0x80000001, only on the path), the server address the UEs talk to (default port 1's own address), and whether the outer UDP source port varies.
+  Real gNBs often send every tunnel from source port 2152, so a device that spreads its load by the outer addresses and ports may put every tunnel on one processor core;
+  ticking <i>Vary the outer UDP source port</i> shows whether that is what limits it. Only IPv4 tunnels and IPv4 users for now.</p>
+<p><b>Reading the result:</b> a table per part: the highest speed without loss per packet size (with the inner size), and per tunnel count the loss, the speed received and the delay.
+  The headline gives the most tunnels without loss and where loss began. "Nothing got through" usually means GTP-U (UDP 2152) is blocked on the path, or, with a UPF,
+  that its sessions do not match the TEIDs and UE addresses.</p>
+<p class="tip">With a UPF, turn GTP-U echo (path supervision) towards port 0 off for the test, or the UPF may declare the path down: the tester does not answer echo requests.
+  Sessions for a million tunnels take time to set up on the core: set the most tunnels to try to what you have provisioned.</p>
+
 <!-- ===================================================================== -->
-<h2 id="astf">15. Realistic traffic</h2>
+<!-- ===================================================================== -->
+<h2 id="astf">16. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. TRex replays real application sessions, recorded from real
   users, through its own TCP and UDP stack: every connection does a real handshake, transfers the application's data and closes, so the device has to track and inspect
@@ -394,7 +430,7 @@
   allow them, or test that application on its own.</p>
 
 <!-- ===================================================================== -->
-<h2 id="limits">16. Connection limits</h2>
+<h2 id="limits">17. Connection limits</h2>
 <p>Also on the <i>Realistic traffic</i> tab, two tests find a firewall's limits:</p>
 <table class="kv">
   <tr><th>Most new connections per second</th><td>Doubles the rate each step until connections fail, then narrows in on the limit (within 5&nbsp;% by default).
@@ -406,7 +442,7 @@
 <p>If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.</p>
 
 <!-- ===================================================================== -->
-<h2 id="soak">17. Long test</h2>
+<h2 id="soak">18. Long test</h2>
 <p><b>Answers:</b> does the device stay stable for hours or days?</p>
 <p><b>How it works:</b> steady traffic for 1 hour up to 7 days. Every minute is checked for packet loss, delay above a limit, link drops and failing connections.
   Problems and recoveries are listed with the time they happened.</p>
@@ -421,7 +457,7 @@
 <p><b>Reading the result:</b> one bar per minute, red for minutes with a problem, the list of what happened, and the number of problem minutes and link drops.</p>
 
 <!-- ===================================================================== -->
-<h2 id="suites">18. Test suites</h2>
+<h2 id="suites">19. Test suites</h2>
 <p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
 <table class="kv">
   <tr><th>Quick health check</th><td>About 2–3 minutes: 64&nbsp;B at 10&nbsp;%, 1518&nbsp;B at 50&nbsp;%, IMIX at 50&nbsp;% of the line, and web connections at 100 per second.
@@ -432,7 +468,7 @@
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="results">19. Results and reports</h2>
+<h2 id="results">20. Results and reports</h2>
 <p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
 <h3>The report</h3>
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
@@ -488,7 +524,7 @@
   with failed runs and targets marked. <i>Wall screen mode</i> hides the trends and makes everything bigger; open <code>/dashboard?tv=1</code> to start in that mode.</p>
 
 <!-- ===================================================================== -->
-<h2 id="tester">20. Is the tester the limit?</h2>
+<h2 id="tester">21. Is the tester the limit?</h2>
 <p>A traffic generator has limits too. Every packet test checks TRex itself while it runs:</p>
 <ul>
   <li>did TRex send all the packets it was asked to (or did its sending cores run out)?</li>
@@ -500,7 +536,7 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">21. Templates, queue, schedules, alerts and the API</h2>
+<h2 id="auto">22. Templates, queue, schedules, alerts and the API</h2>
 <h3 id="templates">Templates</h3>
 <p>A template is a test setup kept under a name, such as <i>Firewall acceptance, 64 B blast</i> or <i>VLAN check, office trunk</i>, so the same test is run
   the same way every time, by anyone. Set the test up on its tab and press <i>📋 Save as template…</i> next to the Start button; give it a name and, if you like, a note.
@@ -563,12 +599,12 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->
-<h2 id="access">22. Access and security</h2>
+<h2 id="access">23. Access and security</h2>
 <table class="kv">
   <tr><th>Full-access password</th><td>Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out.</td></tr>
   <tr><th>Read-only password</th><td>For colleagues: they can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start, stop or change anything.
@@ -580,7 +616,7 @@
 <p>After 10 wrong passwords from one address, signing in is blocked for 5 minutes.</p>
 
 <!-- ===================================================================== -->
-<h2 id="backup">23. Backup and cleanup</h2>
+<h2 id="backup">24. Backup and cleanup</h2>
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
   <li><b>Download a backup</b>: one file with all results, targets, schedules, templates, alert settings, API tokens, port settings and the report logo (never the login password). Keep it private: it contains the alert e-mail password.
@@ -590,7 +626,7 @@
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="admin">24. For administrators</h2>
+<h2 id="admin">25. For administrators</h2>
 <h3>Install</h3>
 <p>The tester needs Linux with systemd (Ubuntu 22.04/24.04 or similar), Python 3.8+, at least 6&nbsp;GB of RAM and 3 free CPU cores, and two free network ports per pair.
   Never use the port you log in through.</p>
@@ -655,7 +691,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   and (with Chrome or Chromium installed) every page and dialog in a headless browser. <code>make-package.sh</code> runs it before building a package.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">25. Troubleshooting</h2>
+<h2 id="trouble">26. Troubleshooting</h2>
 <table>
   <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
   <tbody>
@@ -689,7 +725,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="glossary">26. Words used</h2>
+<h2 id="glossary">27. Words used</h2>
 <table class="kv">
   <tr><th>Device under test (DUT)</th><td>The switch, router or firewall being tested.</td></tr>
   <tr><th>Line rate</th><td>The most a link carries. On the cable, every packet also takes 20 bytes of preamble and gap, so small packets give fewer Gbit/s of real data.</td></tr>
