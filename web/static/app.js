@@ -25,6 +25,7 @@ let editingPorts = false;
 // ------------------------------------------------------------------ formatting
 const nf = new Intl.NumberFormat();
 const int = (n) => nf.format(Math.round(n || 0));
+const num = (n, d = 2) => (n == null || isNaN(n) ? '–' : (+n).toLocaleString('en-US', {maximumFractionDigits: d}));
 const gbps = (b) => ((b || 0) / 1e9).toFixed((b || 0) >= 1e10 ? 1 : 2);
 const pct = (p) => p === 0 ? '0 %' : p < 0.001 ? '< 0.001 %' : (p < 1 ? p.toFixed(3) : p.toFixed(2)) + ' %';
 const usec = (u) => u == null ? '–' : (u >= 1000 ? (u / 1000).toFixed(2) + ' ms' : Math.round(u) + ' µs');
@@ -268,6 +269,7 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
   if (['method', 'sdirection'].includes(g.dataset.name)) updateEstimate();
   if (['suite', 'udirection'].includes(g.dataset.name)) updateSuitePlan();
   if (g.dataset.name === 'astfmode') syncAstfMode();
+  if (['profile', 'astfunit'].includes(g.dataset.name)) syncTraffic();
   if (['sweepmode', 'macwhat'].includes(g.dataset.name)) syncSweepMode();
   if (g.dataset.name === 'stlmode') syncStlMode();
   if (g.dataset.name === 'soaktraffic') syncSoak();
@@ -276,7 +278,70 @@ $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
 }));
 $$('#stlForm .chips button[data-d]').forEach((b) => b.onclick = () => { $('#duration').value = b.dataset.d; });
 $$('#astfForm .chips button[data-d]').forEach((b) => b.onclick = () => { $('#aDuration').value = b.dataset.d; });
-$$('#astfForm .chips button[data-c]').forEach((b) => b.onclick = () => { $('#cps').value = b.dataset.c; });
+$$('#astfForm .chips button[data-c]').forEach((b) => b.onclick = () => { $('#cps').value = b.dataset.c; syncTraffic(); });
+$$('#astfForm .chips button[data-g]').forEach((b) => b.onclick = () => { $('#aGbps').value = b.dataset.g; syncTraffic(); });
+
+// ------------------------------------------------------------------ realistic traffic: mixes, custom mix, speed
+const APP_DEFAULT = {web: 50, https: 30, dns: 20};
+function buildApps() {                         // once, from the list the server sends
+  const apps = (S && S.traffic || {}).apps;
+  if (!apps || $('#appGrid').children.length) return;
+  $('#appGrid').innerHTML = Object.entries(apps).map(([k, a]) => `<label class="appshare" title="${esc(a.what)}"><span><b>${esc(a.name)}</b><small>${esc(a.what)}</small></span>
+    <input type="number" id="app_${k}" data-app="${k}" min="0" max="100" step="any" value="${APP_DEFAULT[k] || 0}"><i>%</i></label>`).join('');
+  $$('#appGrid input').forEach((i) => i.addEventListener('input', syncTraffic));
+}
+function appShares() {
+  const o = {};
+  $$('#appGrid input').forEach((i) => { const v = +i.value || 0; if (v > 0) o[i.dataset.app] = v; });
+  return o;
+}
+function trafficParams() {
+  const prof = segValue('profile'), unit = segValue('astfunit') || 'cps';
+  const o = {profile: prof, rate_unit: unit, success_pct: +$('#aOk').value};
+  if (unit === 'gbps') o.gbps = +$('#aGbps').value; else o.cps = +$('#cps').value;
+  if (prof === 'custom') o.apps = appShares();
+  return o;
+}
+function mixInfo() {                           // {bpc: bytes per connection, shares: {app: %}, long}
+  const T = (S && S.traffic) || {}, prof = segValue('profile');
+  if (prof === 'custom') {
+    const sh = appShares(), tot = Object.values(sh).reduce((a, b) => a + b, 0);
+    const bpc = tot ? Object.entries(sh).reduce((a, [k, v]) => a + v / tot * ((T.apps || {})[k] || {}).bytes_per_conn, 0) : 0;
+    return {bpc, shares: sh, total: tot};
+  }
+  const m = (T.mixes || {})[prof] || {};
+  return {bpc: m.bytes_per_conn || 0, shares: m.apps || {}, total: 100};
+}
+const LONG_APPS = ['voice', 'video', 'citrix', 'oracle', 'streaming'];
+function syncTraffic() {
+  buildApps();
+  const prof = segValue('profile'), unit = segValue('astfunit') || 'cps', T = (S && S.traffic) || {};
+  $('#appBox').hidden = prof !== 'custom';
+  $$('#astfForm .u-cps').forEach((e) => { e.hidden = unit !== 'cps'; });
+  $$('#astfForm .u-gbps').forEach((e) => { e.hidden = unit !== 'gbps'; });
+  const mi = mixInfo(), kb = mi.bpc / 1000;
+  if (prof === 'custom') {
+    const off = Math.abs(mi.total - 100) > 0.5;
+    $('#appTotal').innerHTML = `Total: <b class="${off ? 'bad' : 'good'}">${num(mi.total, 1)} %</b>${off ? ' – make it 100 %' : ''}`;
+  }
+  const names = Object.entries(mi.shares).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(((T.apps || {})[k] || {}).name || k)} ${num(v, v < 1 ? 1 : 0)} %`);
+  const long = Object.keys(mi.shares).some((k) => LONG_APPS.includes(k));
+  $('#mixHelp').innerHTML = (prof !== 'custom' && names.length > 1 ? `Share of new connections: ${names.join(', ')}. ` : '') +
+    (long ? 'Calls and long sessions last up to a minute each, so the speed builds up during the first minute: run for at least 2 minutes. ' : '') +
+    'Every application is counted on its own in the result.';
+  let est = '';
+  if (mi.bpc) {
+    if (unit === 'gbps') {
+      const cps = (+$('#aGbps').value || 0) * 1e9 / 8 / mi.bpc;
+      est = `That is about <b>${int(cps)} new connections per second</b> with this mix (${num(kb, 1)} kB per connection on average, both ways).`;
+    } else {
+      const gb = (+$('#cps').value || 0) * mi.bpc * 8 / 1e9;
+      est = `About <b>${num(gb, gb < 1 ? 3 : 2)} Gbit/s</b> with this mix (${num(kb, 1)} kB per connection on average, both ways). Higher rates stress the device's connection table and rules.`;
+    }
+  }
+  $('#astfEst').innerHTML = est;
+}
+['#cps', '#aGbps'].forEach((q) => $(q).addEventListener('input', syncTraffic));
 
 // ------------------------------------------------------------------ tabs
 function setTab(t) {
@@ -497,7 +562,7 @@ $('#astfForm').onsubmit = async (e) => {
   const params = mode === 'cpsmax' ? {...base, start_cps: +$('#cpsStart').value, max_cps: +$('#cpsTop').value, trial: +$('#cpsTrial').value,
       success_pct: +$('#cpsOk').value, precision: +$('#cpsPrec').value}
     : mode === 'concmax' ? {...base, target: +$('#concTarget').value, ramp: +$('#concRamp').value, hold: +$('#concHold').value}
-    : {...base, profile: segValue('profile'), cps: +$('#cps').value, duration: +$('#aDuration').value};
+    : {...base, ...trafficParams(), duration: +$('#aDuration').value};
   await startTest(mode, params, $('#astfMsg'));
 };
 function syncAstfMode() {
@@ -955,13 +1020,18 @@ function renderAstfResult(T) {
   if (T.error) { el.innerHTML = verdict('bad', '✖', 'The test could not run', esc(T.error)); return; }
   const r = T.result, p = T.params;
   let v;
-  const ok = r.completed >= r.attempted * 0.999 && !r.dropped && !r.errors.length;
+  const need = p.success_pct || 99.9, apps = r.apps || [];
+  const bad = apps.length > 1 ? apps.filter((a) => a.tried && a.success_pct != null && a.success_pct < need).sort((a, b) => a.success_pct - b.success_pct) : [];
+  const ok = r.completed >= r.attempted * need / 100 && !r.dropped && !(r.errors || []).length && !bad.length;
+  const speed = p.rate_unit === 'gbps' ? `${num(p.gbps, 3)} Gbit/s (${int(p.cps)} new connections/s)` : `${int(p.cps)} new connections/s`;
   if (!r.attempted) v = verdict('warn', '!', 'No connections were started', 'The test was stopped before traffic started.');
   else if (!r.completed) v = verdict('bad', '✖', 'No connection could be made', 'The servers never answered. Check the cables, the port settings and (for a router or firewall) the routes and rules for the client and server address ranges.');
-  else if (ok) v = verdict('ok', '✔', 'All connections worked', `${p.profile_name} at ${int(p.cps)} new connections/s for ${secs(p.duration)}.`);
+  else if (bad.length) v = verdict('bad', '✖', `${esc(bad[0].name)}: only ${num(bad[0].success_pct, 2)} % of connections worked`,
+    `${bad.length > 1 ? `${bad.length - 1} more application${bad.length > 2 ? 's' : ''} also below ${need} %. ` : ''}The other applications may look fine: the device treats this one differently (a rule, an inspection or a helper for this protocol, or a limit).`);
+  else if (ok) v = verdict('ok', '✔', apps.length > 1 ? 'Every application worked' : 'All connections worked', `${esc(p.profile_name)} at ${speed} for ${secs(p.duration)}.`);
   else v = verdict('bad', '✖', `${int(r.attempted - r.completed)} of ${int(r.attempted)} connections did not complete`, `The device could not handle ${int(p.cps)} new connections/s. Lower the rate to find its limit.`);
   if (T.stopped_by_user) v += `<div class="explain">You stopped this test early, after ${secs(T.elapsed || 0)}.</div>`;
-  el.innerHTML = v + `<table><tbody>
+  el.innerHTML = v + appTable(apps, need) + `<table><tbody>
     <tr><th>Connections started</th><td>${int(r.attempted)}</td></tr>
     <tr><th>Connections completed</th><td>${int(r.completed)}</td></tr>
     <tr><th>Connections failed or dropped</th><td>${int(r.dropped)}</td></tr>
@@ -980,6 +1050,13 @@ function renderAstfResult(T) {
       <li>Connections still open when the test time ends are not counted as failed.</li></ul></div>`;
 }
 
+function appTable(apps, need) {
+  if (!apps || !apps.length) return '';
+  return `<table class="apps"><thead><tr><th>Application</th><th class="n">Tried</th><th class="n">Worked</th><th class="n">Failed</th><th class="n">Data</th><th></th></tr></thead><tbody>
+    ${apps.map((a) => { const low = a.tried && a.success_pct != null && a.success_pct < need;
+      return `<tr class="${low ? 'bad' : ''}"><th>${esc(a.name)}</th><td class="n">${int(a.tried)}</td><td class="n">${a.success_pct == null ? '–' : num(a.success_pct, 2) + ' %'}</td>
+        <td class="n">${int(a.failed)}</td><td class="n">${gbps(a.gbps)} Gbit/s</td><td>${!a.tried ? '<span class="muted">none started (rate too low)</span>' : low ? '✖ below ' + need + ' %' : '✔'}</td></tr>`; }).join('')}</tbody></table>`;
+}
 function shiftIp(ip, k) { const a = ip.split('.'); a[0] = String((+a[0] + k) % 256); return a.join('.'); }
 function renderAstfHelp() {
   const multi = npairs() > 1, sel = selectedPairs('astf');
@@ -1897,7 +1974,7 @@ async function poll() {
       const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
     }
-    if (first) { updateSuitePlan(); syncAstfMode(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
+    if (first) { updateSuitePlan(); syncAstfMode(); syncTraffic(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
   } catch (x) {
     if (S) { S.state = 'offline'; S.message = 'Cannot reach the web server'; render(); }

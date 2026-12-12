@@ -12,6 +12,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Traffic blast, packet size sweep, realistic traffic:** check the numbers against a known device.
 - [ ] **Test suites:** run Quick health check, Switch and Firewall end to end, including the engine switching between modes.
 - [ ] **Realistic traffic:** find out whether the connections-per-second setting is per pair or the total across pairs.
+- [ ] **Realistic traffic mixes (1.30.0):** run the internet mix and the voice/video mix through a firewall: check the per-application counts look right (DNS and SIP/RTP as UDP), that a Gbit/s setting lands near the asked speed after the first minute, and that blocking one application (e.g. a DNS rule) fails just that application.
 - [ ] **Most new connections per second (cpsmax):** check that the search finds a believable limit, and that "TRex limit" is shown when TRex runs out of CPU.
 - [ ] **Most open connections (concmax):** find where TRex itself runs out of memory (4 GB hugepages on this VM). This is probably around 1 million open connections, but it is unconfirmed.
 - [ ] **Long test, packets:** check that packets still on their way are never counted as loss at full speed. If they are, tune the noise floor in `web/soak.py`.

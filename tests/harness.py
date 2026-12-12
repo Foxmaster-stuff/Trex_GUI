@@ -102,9 +102,26 @@ def fake_result(kind, plan):
                 "frameloss": [{"size": s, "points": [{"rate": 100, "loss_pct": 0}, {"rate": 90, "loss_pct": 0}]} for s in plan["sweep"]["sizes"]],
                 "b2b": fake_result("burst", plan["burst"])["rows"] if plan.get("burst") else [], "tester": None}
     if kind == "astf":
-        return {"attempted": 10000, "completed": 10000, "dropped": 0, "avg_cps": 1000, "avg_up_bps": 1e8, "avg_down_bps": 1e9,
-                "peak_flows": 500, "retransmits": 0}
+        import realtraffic
+        apps = plan.get("apps") or ["web"]
+        shares = realtraffic.app_shares(plan["caps"]) if plan.get("caps") else {a: 100.0 / len(apps) for a in apps}
+        tg = {}
+        for a in apps:
+            n = int(10000 * shares.get(a, 0) / 100)
+            ok = int(n * (1 - FAKE_APP_FAIL.get(a, 0) / 100.0))
+            udp = a in ("dns", "voice", "video")
+            tg[a] = {"client": {"udps_connects": n} if udp else {"tcps_connattempt": n, "tcps_connects": ok, "tcps_sndbyte": n * 400},
+                     "server": {"udps_accepts": ok} if udp else {"tcps_sndbyte": n * 4000, "tcps_rcvbyte": n * 400}}
+            if not udp:
+                tg[a]["client"]["tcps_rcvbyte"] = n * 4000
+        rows = realtraffic.per_app(tg, apps, plan["duration"])
+        att, comp = sum(x["tried"] for x in rows), sum(x["worked"] for x in rows)
+        return {"attempted": att, "completed": comp, "dropped": 0, "avg_cps": plan.get("cps", 1000), "avg_up_bps": 1e8, "avg_down_bps": 1e9,
+                "peak_flows": 500, "retransmits": 0, "errors": [], "apps": rows}
     return {}
+
+
+FAKE_APP_FAIL = {}                      # realistic traffic: application -> % of its connections that fail
 
 
 FAKE_DEVICE = {"police": True, "loss_pct": 0.0, "delay_us": 8.0, "outage_s": 0}

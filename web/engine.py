@@ -35,6 +35,7 @@ from scapy.layers.inet6 import IPv6  # noqa: E402
 from scapy.layers.l2 import Dot1Q  # noqa: E402
 from results import ResultStore, summarize, title_of, downsample, percentiles, change_text  # noqa: E402
 import results  # noqa: E402
+import realtraffic  # noqa: E402
 from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
@@ -101,26 +102,7 @@ Y1564_PRESETS = {
 }
 AVL = os.path.join(TREX_DIR, "avl")
 
-ASTF_PROFILES = {
-    "http": {
-        "name": "Web browsing (HTTP)",
-        "caps": [("delay_10_http_browsing_0.pcap", 1.0, None)],
-    },
-    "mix": {
-        "name": "Enterprise mix (HTTP, HTTPS, mail, Exchange, Oracle, Citrix)",
-        "caps": [
-            ("delay_10_http_browsing_0.pcap", 709.89, None),
-            ("delay_10_http_get_0.pcap", 404.52, 8080),
-            ("delay_10_http_post_0.pcap", 404.52, 8081),
-            ("delay_10_https_0.pcap", 130.87, None),
-            ("delay_10_exchange_0.pcap", 253.81, None),
-            ("delay_10_mail_pop_0.pcap", 4.759, None),
-            ("delay_10_oracle_0.pcap", 79.3178, None),
-            ("delay_10_smtp_0.pcap", 7.3369, None),
-            ("delay_10_citrix_0.pcap", 43.6248, None),
-        ],
-    },
-}
+ASTF_PROFILES = realtraffic.MIXES                 # realistic traffic mixes (realtraffic.py)
 
 # Human-readable names for ASTF error counters
 ASTF_ERR_NAMES = {
@@ -678,6 +660,11 @@ class Engine(ChecksMixin):
             "samples": self.samples[start:],
             "next": self.sample_base + len(self.samples),
             "profiles": {k: v["name"] for k, v in ASTF_PROFILES.items()},
+            "traffic": {"mixes": {k: {"name": v["name"], "bytes_per_conn": round(realtraffic.bytes_per_conn(v["caps"])),
+                                      "apps": realtraffic.app_shares(v["caps"])} for k, v in ASTF_PROFILES.items()},
+                        "apps": {k: {"name": v["name"], "what": v["what"],
+                                     "bytes_per_conn": round(realtraffic.bytes_per_conn([(f, w, None) for f, w in v["caps"]]))}
+                                 for k, v in realtraffic.APPS.items()}},
             "suites": {k: {"name": v["name"], "desc": v["desc"]} for k, v in SUITES.items()},
             "host": self.hostname,
             "line_gbps": max(self._line_gbps(p) for p in range(self.nports)),
@@ -1955,12 +1942,7 @@ class Engine(ChecksMixin):
 
     def _plan_astf(self, prm):
         pairs = self._pairs_param(prm)
-        prof = prm.get("profile", "http")
-        if prof not in ASTF_PROFILES:
-            raise ValueError("Pick a traffic type")
-        cps = float(prm.get("cps", 1000))
-        if not 1 <= cps <= 20_000_000:
-            raise ValueError("Connections per second must be between 1 and 20,000,000")
+        tr = realtraffic.plan(prm)
         duration = int(prm.get("duration", 60))
         if not 5 <= duration <= 86400:
             raise ValueError("Duration must be between 5 seconds and 24 hours")
@@ -1969,11 +1951,17 @@ class Engine(ChecksMixin):
         # TRex shifts the ranges by 1.0.0.0 for every further pair (ip_offset)
         per_pair = [{"pair": k, "clients": "-".join(_shift_first_octet(x, k) for x in crange),
                      "servers": "-".join(_shift_first_octet(x, k) for x in srange)} for k in pairs]
-        return {"profile": prof, "cps": cps, "duration": duration, "crange": crange, "srange": srange,
-                "pairs": pairs,
-                "summary": {"profile": prof, "profile_name": ASTF_PROFILES[prof]["name"], "cps": cps,
-                            "duration": duration, "client_range": "-".join(crange),
-                            "server_range": "-".join(srange), "pairs": pairs, "per_pair": per_pair}}
+        summary = {"profile": tr["profile"], "profile_name": tr["profile_name"], "cps": tr["cps"],
+                   "duration": duration, "client_range": "-".join(crange),
+                   "server_range": "-".join(srange), "pairs": pairs, "per_pair": per_pair,
+                   "rate_unit": tr["rate_unit"], "success_pct": tr["success_pct"], "apps": tr["shares"],
+                   "bytes_per_conn": tr["bytes_per_conn"], "est_gbps": round(tr["est_gbps"], 3), "long_flows": tr["long_flows"]}
+        if tr["gbps"] is not None:
+            summary["gbps"] = tr["gbps"]
+        if tr["profile"] == realtraffic.CUSTOM:
+            summary["app_shares"] = {a: float(v) for a, v in (prm.get("apps") or {}).items() if float(v or 0) > 0}
+        return {"profile": tr["profile"], "caps": tr["caps"], "apps": tr["apps"], "cps": tr["cps"], "duration": duration,
+                "crange": crange, "srange": srange, "pairs": pairs, "success_pct": tr["success_pct"], "summary": summary}
 
     # ------------------------------------------------------------------ test running
     def _check_links(self, pairs):
@@ -2518,22 +2506,28 @@ class Engine(ChecksMixin):
         t["phase"] = "done"
 
     # ------------------------------------------------------------------ realistic traffic (ASTF)
-    def _run_astf(self, plan, t):
-        c = self.client
-        t["phase"] = "running"
-        pdef = ASTF_PROFILES[plan["profile"]]
-        total_cps = sum(cps for _, cps, _ in pdef["caps"])
+    @staticmethod
+    def _astf_profile(plan):
+        """The TRex profile of a realistic-traffic plan: one template group per application. -> (profile, mult, caps)"""
+        caps_def = plan.get("caps") or ASTF_PROFILES[plan["profile"]]["caps"]
+        total_cps = sum(cps for _, cps, _ in caps_def)
         mult = plan["cps"] / total_cps                    # TRex: mult multiplies the profile's total CPS
         ip_gen = ASTFIPGen(glob=ASTFIPGenGlobal(ip_offset="1.0.0.0"),
                            dist_client=ASTFIPGenDist(ip_range=plan["crange"], distribution="seq"),
                            dist_server=ASTFIPGenDist(ip_range=plan["srange"], distribution="seq"))
         caps = []
-        for f, cps, port in pdef["caps"]:
-            kw = {"file": os.path.join(AVL, f), "cps": cps}
+        for f, cps, port in caps_def:
+            kw = {"file": os.path.join(AVL, f), "cps": cps, "tg_name": realtraffic.CAPS[f][0]}   # one group per application
             if port:
                 kw["port"] = port
             caps.append(ASTFCapInfo(**kw))
         profile = ASTFProfile(default_ip_gen=ip_gen, cap_list=caps)
+        return profile, mult, caps_def
+
+    def _run_astf(self, plan, t):
+        c = self.client
+        t["phase"] = "running"
+        profile, mult, caps_def = self._astf_profile(plan)
         clients = [2 * k for k in plan["pairs"]]
         servers = [2 * k + 1 for k in plan["pairs"]]
         mask = sum(1 << p for p in clients)
@@ -2575,6 +2569,12 @@ class Engine(ChecksMixin):
         time.sleep(1.0)
         with self.lock:
             st = c.get_stats(skip_zero=False)
+            apps = plan.get("apps") or realtraffic.apps_of(caps_def)
+            try:
+                tg = c.get_traffic_tg_stats(apps, skip_zero=False)
+            except Exception:
+                traceback.print_exc()
+                tg = None
         tr = st.get("traffic", {})
         cl, sv = tr.get("client", {}), tr.get("server", {})
         errors = []
@@ -2591,7 +2591,7 @@ class Engine(ChecksMixin):
         cps_s = [s.get("cps", 0) for s in self.samples if s.get("cps", 0) > 0]
         t["result"] = {
             "attempted": cl.get("tcps_connattempt", 0) + cl.get("udps_connects", 0),
-            "completed": cl.get("tcps_connects", 0) + cl.get("udps_connects", 0),
+            "completed": cl.get("tcps_connects", 0) + min(cl.get("udps_connects", 0), sv.get("udps_accepts", 0)),
             "accepted": sv.get("tcps_accepts", 0) + sv.get("udps_accepts", 0),
             "dropped": cl.get("tcps_conndrops", 0) + sv.get("tcps_conndrops", 0),
             "timeouts": cl.get("tcps_rexmttimeo", 0) + sv.get("tcps_rexmttimeo", 0),
@@ -2609,6 +2609,9 @@ class Engine(ChecksMixin):
                          for k in plan["pairs"]],
             "errors": errors,
         }
+        if tg is not None:
+            secs = max(1.0, (self.samples[-1]["t"] - self.samples[0]["t"]) if len(self.samples) > 1 else plan["duration"])
+            t["result"]["apps"] = realtraffic.per_app(tg, apps, secs)
         t["phase"] = "done"
 
     # ------------------------------------------------------------------ connection limits (ASTF)

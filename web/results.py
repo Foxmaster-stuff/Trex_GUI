@@ -290,6 +290,9 @@ def _title(kind, p, suite_name=None):
         rng = ("%d–%d B" % (sz[0], sz[-1])) if len(sz) > 1 else ("%s B" % (sz[0] if sz else "?"))
         return "Packet size sweep: %s (%d sizes), %s" % (rng, len(sz), _dir_text(p))
     if kind == "astf":
+        if p.get("rate_unit") == "gbps" and p.get("gbps"):
+            return "Realistic traffic: %s, %g Gbit/s (%s new connections/s)" % (p.get("profile_name", p.get("profile")), p["gbps"],
+                                                                                format(int(p.get("cps", 0)), ","))
         return "Realistic traffic: %s, %s new connections/s" % (p.get("profile_name", p.get("profile")),
                                                                format(int(p.get("cps", 0)), ","))
     if kind == "suite":
@@ -540,12 +543,28 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         m.append(["Most open connections at once", r.get("peak_flows", 0), "", "higher"])
         m.append(["Resent TCP packets", r.get("retransmits", 0), "", "lower"])
         cps = p.get("cps", 0)
+        need = p.get("success_pct", 99.9)
+        apps = r.get("apps") or []
+        for a in apps if len(apps) > 1 else []:
+            if a.get("success_pct") is not None:
+                m.append(["Connections completed, %s" % a["name"], round(a["success_pct"], 3), "%", "higher"])
+        bad = [a for a in apps if a.get("tried") and a.get("success_pct") is not None and a["success_pct"] < need]
+        bad.sort(key=lambda a: a["success_pct"])
         if not att:
             st, h = "stopped" if stopped else "fail", "No connections were started"
         elif not comp:
             st, h = "fail", "No connection could be made"
-        elif pct >= 99.9 and not r.get("dropped") and not r.get("errors"):
-            st, h = "pass", "All connections worked at %s new connections/s" % format(int(cps), ",")
+        elif bad and len(apps) > 1:
+            st = "fail"
+            h = "%s: only %s of connections worked" % (bad[0]["name"], "%g %%" % round(bad[0]["success_pct"], 2))
+            if len(bad) > 1:
+                h += ", and %d more application%s below %g %%" % (len(bad) - 1, "s" if len(bad) > 2 else "", need)
+        elif pct >= need and not r.get("dropped") and not r.get("errors"):
+            what = "every application" if len(apps) > 1 else "all connections"
+            h = "%s worked at %s new connections/s" % (what[0].upper() + what[1:], format(int(cps), ","))
+            if p.get("rate_unit") == "gbps":
+                h += " (%.2f Gbit/s asked, %.2f Gbit/s reached)" % (p.get("gbps", 0), (r.get("avg_up_bps", 0) + r.get("avg_down_bps", 0)) / 1e9)
+            st = "pass"
         else:
             st, h = "fail", "%s of %s connections did not complete" % (format(att - comp, ","), format(att, ","))
         exp = crit.get("expect_cps")

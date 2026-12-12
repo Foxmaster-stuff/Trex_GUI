@@ -526,6 +526,73 @@ class Pages(unittest.TestCase):
         finally:
             self.dt.js("localStorage.removeItem('trex-theme')")
 
+    def test_11_realistic_traffic_custom_mix(self):
+        for t in self.H.templates.list():
+            self.H.templates.delete(t["id"])
+        self.open("/")
+        setup = r"""(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          document.querySelector('[data-tab="astf"]').click(); await sleep(100);
+          document.querySelector('[data-name="astfmode"] [data-v="astf"]').click();
+          document.querySelector('[data-name="profile"] [data-v="internet"]').click(); await sleep(50);
+          const internet = document.getElementById('mixHelp').textContent;
+          document.querySelector('[data-name="profile"] [data-v="custom"]').click(); await sleep(50);
+          document.querySelectorAll('#appGrid input').forEach((i) => { i.value = 0; });
+          const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); };
+          set('app_https', 60); set('app_voice', 30);
+          const short = document.getElementById('appTotal').textContent;
+          set('app_dns', 10);
+          document.querySelector('[data-name="astfunit"] [data-v="gbps"]').click(); set('aGbps', 2); set('aOk', 99);
+          return JSON.stringify({internet, short, total: document.getElementById('appTotal').textContent, est: document.getElementById('astfEst').textContent,
+                                 box: !document.getElementById('appBox').hidden, cps: document.querySelector('#astfForm .u-cps').hidden, got: grabSettings('astfForm')});
+        })()"""
+        out = json.loads(self.dt.js(setup))
+        self.assertIn("DNS lookups", out["internet"])
+        self.assertIn("first minute", out["internet"])
+        self.assertIn("90 %", out["short"])
+        self.assertIn("make it 100 %", out["short"])
+        self.assertIn("100 %", out["total"])
+        self.assertIn("new connections per second", out["est"])
+        self.assertTrue(out["box"] and out["cps"])
+        p = out["got"]["params"]
+        self.assertEqual((p["profile"], p["rate_unit"], p["gbps"], p["success_pct"]), ("custom", "gbps", 2, 99))
+        self.assertEqual(p["apps"], {"https": 60, "voice": 30, "dns": 10})
+        self.assertNoErrors("the custom mix form")
+        # a template keeps the custom mix
+        self.assertTrue(self.dt.js("%s(%s)" % (TPL_SAVE, ", ".join(json.dumps(x) for x in ("astf", "astfmode", "astf", "astfForm", "T custom mix")))))
+        self.dt.js("document.querySelector('[data-name=\"profile\"] [data-v=\"http\"]').click(); document.querySelector('[data-name=\"astfunit\"] [data-v=\"cps\"]').click()")
+        got = json.loads(self.dt.js("%s(%s)" % (TPL_LOAD, ", ".join(json.dumps(x) for x in ("astf", "astfmode", "cpsmax", "astfForm", "T custom mix")))))
+        self.assertEqual(got["params"]["apps"], {"https": 60, "voice": 30, "dns": 10})
+        self.assertEqual((got["params"]["profile"], got["params"]["rate_unit"], got["params"]["gbps"]), ("custom", "gbps", 2))
+        # run it with DNS failing: the result names DNS, the report has the table
+        harness.FAKE_APP_FAIL["dns"] = 4
+        try:
+            self.dt.js("document.getElementById('astfStart').click()")
+            for _ in range(60):
+                if self.dt.js("!!document.querySelector('#astfResult table.apps')"):
+                    break
+                time.sleep(0.2)
+            text = self.dt.js("document.getElementById('astfResult').innerText")
+            self.assertIn("DNS lookups: only 96 % of connections worked", text)
+            self.assertEqual(self.dt.js("document.querySelectorAll('#astfResult table.apps tbody tr').length"), 3)
+            self.assertNoErrors("the custom mix result")
+            rid = self.engine.test["id"]
+            for _ in range(50):
+                if (self.engine.test or {}).get("saved"):
+                    break
+                time.sleep(0.1)
+            self.open("/report?id=" + rid)
+            rep = self.dt.js("document.body.innerText")
+            for want in ("Per application", "Encrypted web (HTTPS) 60 %", "Speed asked", "2 Gbit/s", "at least 99 % of connections work, for every application"):
+                self.assertIn(want, rep)
+            self.assertEqual(self.dt.js("document.querySelectorAll('table.apps tr.worse').length"), 1)
+            self.assertNoErrors("the custom mix report")
+            self.engine.delete_result(rid)
+        finally:
+            harness.FAKE_APP_FAIL.clear()
+            for t in self.H.templates.list():
+                self.H.templates.delete(t["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

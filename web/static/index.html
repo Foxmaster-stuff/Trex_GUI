@@ -715,19 +715,40 @@
         <label>Type of traffic</label>
         <div class="cards" data-name="profile">
           <button type="button" data-v="http" class="on"><b>Web browsing</b><small>HTTP page downloads</small></button>
+          <button type="button" data-v="https"><b>Encrypted web</b><small>HTTPS (TLS) sessions</small></button>
           <button type="button" data-v="mix"><b>Enterprise mix</b><small>HTTP, HTTPS, e-mail, Exchange, Oracle, Citrix</small></button>
+          <button type="button" data-v="internet"><b>Internet mix</b><small>Web, video, voice, DNS, e-mail and business apps</small></button>
+          <button type="button" data-v="voice"><b>Voice and video calls</b><small>SIP call set-up with RTP voice and video</small></button>
+          <button type="button" data-v="dns"><b>DNS lookups</b><small>Short UDP question and answer</small></button>
+          <button type="button" data-v="custom"><b>Custom mix…</b><small>Choose the applications and their share</small></button>
         </div>
+        <div class="mixbox" id="appBox" hidden>
+          <p class="help">Share of the <b>new connections</b> for each application, in %. The shares must add up to 100 %.</p>
+          <div class="appgrid" id="appGrid"></div>
+          <p class="help" id="appTotal"></p>
+        </div>
+        <p class="help" id="mixHelp"></p>
       </div>
 
       <div class="field m-astf">
-        <label for="cps">New connections per second <span class="muted" id="cpsTotal"></span></label>
-        <div class="row">
+        <label>Speed <span class="muted" id="cpsTotal"></span></label>
+        <div class="seg" data-name="astfunit">
+          <button type="button" data-v="cps" class="on">New connections per second</button>
+          <button type="button" data-v="gbps">Gbit/s</button>
+        </div>
+        <div class="row u-cps">
           <input type="number" id="cps" value="1000" min="1" max="5000000">
           <div class="chips">
             <button type="button" data-c="100">100</button><button type="button" data-c="1000">1 000</button><button type="button" data-c="10000">10 000</button><button type="button" data-c="100000">100 000</button>
           </div>
         </div>
-        <p class="help">How many new user connections start every second. Higher numbers stress the device's connection table and firewall rules.</p>
+        <div class="row u-gbps" hidden>
+          <input type="number" id="aGbps" value="1" min="0.001" max="1600" step="any"><span class="unit">Gbit/s, both ways together</span>
+          <div class="chips">
+            <button type="button" data-g="1">1</button><button type="button" data-g="5">5</button><button type="button" data-g="10">10</button><button type="button" data-g="40">40</button>
+          </div>
+        </div>
+        <p class="help" id="astfEst"></p>
       </div>
 
       <div class="field m-astf">
@@ -740,6 +761,15 @@
           </div>
         </div>
       </div>
+
+      <details class="adv m-astf">
+        <summary>When does the test pass?</summary>
+        <div class="field">
+          <label for="aOk">Connections that must work, % (for every application)</label>
+          <div class="row"><input type="number" id="aOk" value="99.9" min="50" max="100" step="any"><span class="unit">%</span></div>
+          <p class="help">With a mix, each application is checked on its own: the test fails if any one of them falls below this, even when the total looks fine.</p>
+        </div>
+      </details>
 
       <details class="adv">
         <summary>Client and server addresses</summary>
@@ -929,7 +959,9 @@
           <label>Traffic type</label>
           <div class="seg" data-name="soakprofile">
             <button type="button" data-v="http" class="on">Web browsing</button>
+            <button type="button" data-v="https">Encrypted web</button>
             <button type="button" data-v="mix">Business mix</button>
+            <button type="button" data-v="internet">Internet mix</button>
           </div>
         </div>
         <div class="field">

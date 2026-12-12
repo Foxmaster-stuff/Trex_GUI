@@ -25,7 +25,7 @@ What changed in each version: [release notes](CHANGELOG.md).
 | How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
 | Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |
 | Does it pass this particular traffic I recorded? | **Replay a capture file** (pcap / pcapng) |
-| How does a firewall handle real users? | **Realistic traffic**: stateful TCP (web, enterprise mix) |
+| How does a firewall handle real users? | **Realistic traffic**: real application sessions (web, HTTPS, enterprise, internet, voice/video, DNS or your own mix), at a rate or in Gbit/s, judged per application |
 | How many connections per second, or open at once? | **Connection limits** |
 | Is it stable overnight or over a weekend? | **Long test**: up to 7 days, minute by minute, with alerts |
 | Quick check after cabling or a change? | **Test suites**: several tests, one verdict |

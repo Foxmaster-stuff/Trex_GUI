@@ -174,7 +174,11 @@ function settings(kind, p) {
     rows.push(['Method', p.method === 'fixed' ? `Fixed speed: ${p.rate} % of the line for every size` : `Search for the highest speed without loss (accuracy ${p.precision} % of the line)`]);
     rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None (RFC 2544)'], ['Each step', secs(p.trial)], ['Direction', dirText(p)], ['Flows', int(p.flows)]);
   } else if (kind === 'astf') {
-    rows.push(['Traffic type', p.profile_name], ['New connections per second', int(p.cps) + ((p.pairs || []).length > 1 ? ' (total)' : '')], ['Duration', secs(p.duration)]);
+    rows.push(['Traffic type', p.profile_name]);
+    if (p.apps && Object.keys(p.apps).length > 1) rows.push(['Share of new connections', Object.entries(p.apps).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${APP_NAMES[k] || k} ${num(v, v < 1 ? 1 : 0)} %`).join(', ')]);
+    if (p.rate_unit === 'gbps') rows.push(['Speed asked', `${num(p.gbps, 3)} Gbit/s, both ways`]);
+    rows.push(['New connections per second', int(p.cps) + ((p.pairs || []).length > 1 ? ' (total)' : '') + (p.rate_unit === 'gbps' ? ` (from the Gbit/s, at ${num(p.bytes_per_conn / 1000, 1)} kB per connection)` : '')], ['Duration', secs(p.duration)]);
+    if (p.success_pct != null) rows.push(['Passes when', `at least ${p.success_pct} % of connections work${p.apps && Object.keys(p.apps).length > 1 ? ', for every application' : ''}`]);
     (p.per_pair || [{pair: 0, clients: p.client_range, servers: p.server_range}]).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
   } else if (kind === 'cpsmax') {
     rows.push(['Rates tried', `from ${int(p.start_cps)} up to ${int(p.max_cps)} new connections/s`], ['Each step', secs(p.trial)],
@@ -357,8 +361,21 @@ function sweepSection(p, r) {
     </tbody></table><p class="note">Gbit/s and packets/s are totals over all sending ports. Line rate counts the 20 bytes of preamble and gap per packet that the cable carries but the device never sees.</p>`;
 }
 
+const APP_NAMES = {web: 'Web browsing (HTTP)', webapp: 'Web downloads and uploads', https: 'Encrypted web (HTTPS)', mail: 'E-mail (SMTP, POP3)', exchange: 'Microsoft Exchange',
+  oracle: 'Oracle database', citrix: 'Citrix remote desktop', dns: 'DNS lookups', voice: 'Voice calls (SIP and RTP)', video: 'Video calls', streaming: 'Video streaming control (RTSP)'};
 function astfSection(p, r, samples) {
-  let o = `<table class="kv"><tbody>
+  const need = p.success_pct || 99.9;
+  let o = '';
+  if ((r.apps || []).length) {
+    o += `<h3>Per application</h3><table class="apps"><thead><tr><th>Application</th><th class="n">Connections tried</th><th class="n">Worked</th><th class="n">Failed</th><th class="n">Resent TCP packets</th><th class="n">Data lost</th><th class="n">Average speed</th><th>Result</th></tr></thead><tbody>
+      ${r.apps.map((a) => { const low = a.tried && a.success_pct != null && a.success_pct < need;
+        return `<tr class="${low ? 'worse' : ''}"><td>${esc(a.name)}</td><td class="n">${int(a.tried)}</td><td class="n">${a.success_pct == null ? '–' : num(a.success_pct, 3) + ' %'}</td><td class="n">${int(a.failed)}</td>
+          <td class="n">${int(a.retransmits)}</td><td class="n">${a.lost_bytes ? num(a.lost_bytes / 1e6, 2) + ' MB' : '0'}</td><td class="n">${g(a.gbps * 1e9)} Gbit/s</td>
+          <td>${!a.tried ? 'None started' : low ? `<span class="wtxt">✖ below ${need} %</span>` : '<span class="btxt">✔</span>'}</td></tr>`; }).join('')}</tbody></table>
+      <p class="note">TCP: <i>worked</i> means the connection was set up. UDP (DNS, voice, video): the first packet reached the server side. <i>Data lost</i> is data one side sent that the other did not receive; a little is normal for transfers still running when the test stopped. Connections still open when the test ended are not counted as failed.</p>
+      <h3>All applications together</h3>`;
+  }
+  o += `<table class="kv"><tbody>
     <tr><th>Connections started</th><td>${int(r.attempted)}</td></tr>
     <tr><th>Connections completed</th><td>${int(r.completed)} (${r.attempted ? num(100 * r.completed / r.attempted, 3) : 0} %)</td></tr>
     <tr><th>Connections failed or dropped</th><td>${int(r.dropped)}</td></tr>

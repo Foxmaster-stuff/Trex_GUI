@@ -9,6 +9,24 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.30.0 (2026-12-12): real application traffic
+
+**Added**
+- **More realistic traffic.** New mixes on the *Realistic traffic* tab: **Encrypted web** (HTTPS), **Internet mix** (web, video,
+  voice, DNS, e-mail and business apps), **Voice and video calls** (SIP and RTP) and **DNS lookups**, plus a **custom mix**
+  where you give each of 11 applications its share of the connections. The long test offers HTTPS and the internet mix too.
+- **Speed in Gbit/s.** Set realistic traffic in Gbit/s as well as in new connections per second; the page shows what one
+  means in the other for the chosen mix.
+- **Results per application.** Every application is counted on its own: connections tried, worked and failed, resent
+  packets, data lost and speed. The test fails when any one application falls below the required share (99.9 % by
+  default, adjustable), even if the total looks fine, and the headline names it. Each application's success rate is a
+  key number, so trends, targets and "worse than last time" work per application.
+
+**Fixed**
+- UDP connections (DNS, voice, video) only count as completed when they actually reached the server side.
+
+*Not yet run with real traffic: the mixes were built and checked with TRex's own libraries on the tester.*
+
 ## 1.29.0 (2026-12-12): dark mode
 
 **Added**

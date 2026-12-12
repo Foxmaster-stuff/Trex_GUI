@@ -463,3 +463,11 @@ table.tpl td.act { white-space: normal; text-align: right; }
 table.tpl td.act .linkbtn { margin-left: 8px; }
 #dlgTplSave label.check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 #dlgTplSave label.check input { display: inline-block; width: auto; margin: 0; }
+
+/* realistic traffic: custom mix and results per application */
+.appgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px 14px; margin: 6px 0; }
+.appshare { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.appshare span { flex: 1; min-width: 0; line-height: 1.25; } .appshare small { display: block; color: var(--muted); font-size: 12px; }
+.appshare input { width: 78px; } .appshare i { font-style: normal; color: var(--muted); }
+#appTotal .bad { color: var(--bad); } #appTotal .good { color: var(--ok); }
+table.apps tr.bad th, table.apps tr.bad td { color: var(--bad); }

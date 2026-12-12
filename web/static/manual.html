@@ -368,16 +368,30 @@
 <!-- ===================================================================== -->
 <h2 id="astf">15. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
-<p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. Every connection is a real TCP handshake, a data transfer and a close,
-  so the device has to track each one, just like with real users.</p>
+<p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. TRex replays real application sessions, recorded from real
+  users, through its own TCP and UDP stack: every connection does a real handshake, transfers the application's data and closes, so the device has to track and inspect
+  each one, just like with real users. Each application is counted on its own.</p>
 <table class="kv">
-  <tr><th>Type of traffic</th><td><b>Web browsing</b> (HTTP page downloads) or <b>Enterprise mix</b> (HTTP, HTTPS, e-mail, Exchange, Oracle, Citrix).</td></tr>
-  <tr><th>New connections per second</th><td>How many new user connections start every second. Higher numbers stress the connection table and the firewall rules.</td></tr>
+  <tr><th>Type of traffic</th><td>
+    <b>Web browsing</b> (HTTP pages) · <b>Encrypted web</b> (HTTPS) · <b>Enterprise mix</b> (HTTP, HTTPS, e-mail, Exchange, Oracle, Citrix) ·
+    <b>Internet mix</b> (web, video, voice, DNS, e-mail and business apps, the mix TRex itself uses for "real traffic" benchmarks) ·
+    <b>Voice and video calls</b> (SIP call set-up and RTP voice and video) · <b>DNS lookups</b> · <b>Custom mix</b>: give each application its share of the new connections (they must add up to 100&nbsp;%).
+    The page shows the share of each application for the ready-made mixes.</td></tr>
+  <tr><th>Speed</th><td>Either <b>new connections per second</b> (stresses the connection table and the rules) or <b>Gbit/s</b> (both ways together): the tester turns the Gbit/s into
+    connections per second from the average size of the mix's sessions, and the page shows the conversion. Calls and long sessions (voice, video, Citrix, Oracle) last up to a minute,
+    so the speed builds up over the first minute: run such mixes for at least 2 minutes.</td></tr>
+  <tr><th>When does the test pass?</th><td>At least 99.9&nbsp;% of connections must work (you can change this), and with a mix <b>every application</b> on its own. A firewall that
+    blocks or breaks one protocol, for example DNS or SIP through an application-layer gateway, fails the test even when the total looks fine.</td></tr>
   <tr><th>Client and server addresses</th><td>The address ranges the simulated clients and servers use. With a router or firewall, the device needs routes for them:
     each client range via the IP of its pair's first TRex port, each server range via the second port's IP. With a switch any ranges work.</td></tr>
 </table>
-<p><b>Reading the result:</b> connections attempted and completed, connections per second, throughput both ways, open connections at the peak, retransmissions,
-  and failed or dropped connections.</p>
+<p><b>Reading the result:</b> a table <b>per application</b>: connections tried, the share that worked, failed connections, resent TCP packets, data lost and average speed,
+  with the applications below the limit marked. For TCP, <i>worked</i> means the connection was set up; for UDP (DNS, voice, video), that the first packet reached the server side.
+  Below it the totals: connections per second reached, throughput both ways, open connections at the peak, retransmissions and failed or dropped connections.
+  With a mix, every application's success rate is also a key number, so <i>worse than last time</i>, targets and trends work per application.</p>
+<p class="tip">TRex tells applications apart by their destination port. When two applications in a mix use the same port (HTTP downloads and web browsing both use port 80),
+  the later one is moved to a free port (8080, 8081, or from 20000 up for a custom mix), as TRex's own mixes do. Firewall rules that only allow port 80 then block those:
+  allow them, or test that application on its own.</p>
 
 <!-- ===================================================================== -->
 <h2 id="limits">16. Connection limits</h2>
