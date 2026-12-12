@@ -15,7 +15,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -196,13 +196,21 @@ function settings(kind, p) {
     if (p.throughput !== false) rows.push(['Throughput', `${(p.sizes || []).map((x) => x + ' B').join(', ')} with ${int(p.tunnels)} tunnels: ${p.method === 'fixed' ? `${p.rate} % of the line` : `search to within ${p.precision} % of the line`}, ${secs(p.trial)} per step`]);
     if (p.scale) rows.push(['Tunnel scale', `${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step, 1,000 tunnels and 4 times more each step up to ${int(p.scale_max)}, then narrowed in`]);
     rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None'], ['Delay measured', p.latency && !upf ? 'Yes' : upf ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
+  } else if (kind === 'gtpmtu') {
+    const upf = p.setup === 'upf', way = {ab: 'uplink only', ba: 'downlink only', '0to1': 'uplink only', '1to0': 'downlink only'}[p.direction] || 'uplink and downlink';
+    rows.push(['Device under test', upf ? `the UPF (N3 address ${esc(p.upf)}): plain packets in on N6, tunnels out on N3` : 'on the path of the tunnels (both sides send and receive GTP-U)'],
+      ['Direction', upf ? 'downlink (N6 → UPF → N3), where the UPF adds the 36 B' : `${way} (the first port of each pair is the radio side)`],
+      ['User packet sizes', `${int(p.min_size)} to ${int(p.max_size)} B (the IPv4 packet inside the tunnel), ${int(p.copies)} copies of each, sent slowly; then byte by byte around the limit`],
+      ['Don\'t fragment (DF)', p.df ? 'set on the tunnel and the user packet' : 'not set: routers may fragment'],
+      ['Tunnel', `UE ${esc(p.ue)}, TEID ${int(p.teid)}${p.server ? `, server ${esc(p.server)}` : ''}`]);
+    rows.push(['Cost of fragmenting', p.speed ? `highest speed without loss for the largest whole size and the first fragmented one, ${secs(p.trial)} per step, within ${p.precision} % of the line` : 'not measured']);
   } else if (kind === 'suite') {
     rows.push(['Suite', p.suite_name], ['Direction', dirText(p)]);
     if (p.expect_gbps) rows.push(['Expected throughput (datasheet)', p.expect_gbps + ' Gbit/s']);
     if (p.expect_cps) rows.push(['Expected connections per second (datasheet)', int(p.expect_cps)]);
     rows.push(['Allowed loss', p.max_loss_pct ? p.max_loss_pct + ' %' : 'None']);
   }
-  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564', 'mac', 'gtpu'].includes(kind) && p.traffic !== 'connections') {
+  if (['stl', 'sweep', 'burst', 'qos', 'soak', 'failover', 'rfc2544', 'y1564', 'mac', 'gtpu', 'gtpmtu'].includes(kind) && p.traffic !== 'connections') {
     if (kind !== 'mac') rows.push(['IP version', String(p.ip_version) === '6' ? 'IPv6' : 'IPv4']);
     if (p.dscp) rows.push(['DSCP marking', String(p.dscp)]);
     const vl = Object.entries(p.vlans || {});
@@ -305,6 +313,42 @@ function gtpSection(p, r) {
         ${lat ? `<td class="n">${x.lat_avg != null ? us(x.lat_avg) : '–'}</td><td class="n">${x.lat_max != null ? us(x.lat_max) : '–'}</td>` : ''}
         <td>${x.passed ? 'no loss' : x.got ? '<span class="worse">loses packets</span>' : '<span class="worse">nothing got through</span>'}${x.tester ? ' (tester limit)' : ''}</td></tr>`).join('')}</tbody></table>`;
   }
+  return o;
+}
+
+// runs of sizes with the same outcome become one row: "1200 – 1360 B" (the limit stays visible as a run's end)
+function mtuRuns(rows) {
+  const out = [];
+  rows.forEach((x) => {
+    const l = out[out.length - 1];
+    if (l && l.outcome === x.outcome && l.pieces === x.pieces && l.arrived === x.arrived && l.icmp_mtu === x.icmp_mtu) { l.to = x.size; l.frameTo = x.frame; l.n++; }
+    else out.push(Object.assign({}, x, {to: x.size, frameTo: x.frame, n: 1}));
+  });
+  return out;
+}
+const MTU_OUT = {whole: ['pass', '✓', 'in one piece'], outer: ['warn', '!', 'tunnel packet fragmented'], inner: ['warn', '!', 'user packet fragmented, then tunnelled'],
+  icmp: ['warn', '!', 'dropped, ICMP "fragmentation needed"'], dropped: ['fail', '✖', 'dropped, no message'], partial: ['fail', '✖', 'only some arrived']};
+function mtuSection(p, r) {
+  const ds = r.dirs || [];
+  if (!ds.length) return '<p class="note">Stopped before a result.</p>';
+  let o = '';
+  ds.forEach((d) => {
+    const sp = d.speed || {};
+    o += `<h3>Port ${d.from} → ${d.to}</h3><table class="kv"><tbody>
+      <tr><th>Largest user packet in one piece</th><td><b>${d.largest_whole != null ? int(d.largest_whole) + ' B' : 'none of the sizes tried'}</b>${d.path_mtu ? ` (${int(d.path_mtu)} B with the tunnel: the path's IPv4 MTU)` : ''}</td></tr>
+      ${d.first_bad != null ? `<tr><th>From ${int(d.first_bad)} B</th><td>${esc((MTU_OUT[d.above] || [, , d.above])[2])}${d.pieces > 1 ? `, ${int(d.pieces)} pieces` : ''}${d.icmp_mtu ? `; the device reports MTU ${int(d.icmp_mtu)}` : ''}</td></tr>` : ''}
+      ${sp.whole && sp.frag ? `<tr><th>Highest speed without loss</th><td>${int(sp.whole.size)} B whole: ${sp.whole.rate} % of the line, ${num(sp.whole.mpps, 3)} million packets/s;
+        ${int(sp.frag.size)} B fragmented: ${sp.frag.rate} %, ${num(sp.frag.mpps, 3)} million packets/s${sp.cost_pct != null ? ` — <b>${sp.cost_pct} % fewer packets per second</b>` : ''}</td></tr>` : ''}
+      </tbody></table>
+      <table><thead><tr><th class="n">User packet</th><th class="n">Frame</th><th class="n">Arrived</th><th>What happened</th></tr></thead><tbody>
+      ${mtuRuns(d.rows || []).map((x) => { const b = MTU_OUT[x.outcome] || ['warn', '?', x.outcome];
+        return `<tr><td class="n">${x.n > 1 ? `${int(x.size)} – ${int(x.to)} B (${x.n} sizes)` : `${int(x.size)} B`}</td><td class="n">${x.n > 1 ? `${int(x.frame)} – ${int(x.frameTo)}` : int(x.frame)} B</td><td class="n">${int(x.arrived)} of ${int(r.copies)}${x.n > 1 ? ' each' : ''}</td>
+          <td><span class="badge ${b[0]}">${b[1]}</span> ${esc(b[2])}${x.pieces > 1 ? ` (${int(x.pieces)} pieces)` : ''}${x.icmp_mtu ? ` (MTU ${int(x.icmp_mtu)})` : ''}</td></tr>`; }).join('')}</tbody></table>`;
+  });
+  o += `<p class="note">User packet: the IPv4 packet the phone sends, inside the tunnel. Frame: what goes on the cable on the tunnel side, 36 B of outer IPv4, UDP and GTP-U header plus Ethernet.
+    Every probe is marked, so a fragmented packet is recognised by its first piece and the others by their IP identification. Probes are sent slowly, so loss here is never for speed reasons.
+    ${ds.some((d) => d.above === 'outer') ? 'When the tunnel packet is fragmented, the receiving end must reassemble it before it can read the tunnel, which many UPFs and gNBs do slowly or not at all.' : ''}</p>`;
+  if (r.capture) o += `<p class="noprint"><a href="/api/results/${encodeURIComponent(window.REC_ID || '')}/capture.pcap">Download the capture</a> (${int(r.capture.count)} frames, pcap for Wireshark).</p>`;
   return o;
 }
 
@@ -541,7 +585,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

@@ -402,7 +402,7 @@
           <button type="button" data-v="rfc"><b>Full RFC 2544 report</b><small>All four standard tests in one run and one printable report: throughput, delay, frame loss and back-to-back bursts</small></button>
           <button type="button" data-v="mac"><b>Switch MAC address table</b><small>How many MAC addresses a switch learns, or how fast it learns new ones (RFC 2889)</small></button>
           <button type="button" data-v="vlan"><b>VLAN separation</b><small>Does traffic stay in its VLAN? The right VLANs get through, the others are blocked, nothing leaks into another VLAN</small></button>
-          <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, and how many tunnels the device handles</small></button>
+          <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, how many tunnels the device handles, and which user packets fit through the tunnel</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -501,7 +501,18 @@
           If any of these frames arrive tagged with only the inner VLAN, the test fails.</p>
       </div>
 
-      <p class="help w-gtp" hidden>Every test packet travels inside a GTP-U tunnel, like user traffic between a gNB / eNB and the UPF.
+      <div class="field w-gtp" hidden>
+        <label>What to test</label>
+        <div class="seg" data-name="gtptest">
+          <button type="button" data-v="speed" class="on">Speed and tunnels</button>
+          <button type="button" data-v="mtu">MTU and fragmentation</button>
+        </div>
+      </div>
+      <p class="help w-gtp gtp-mtu" hidden>The tunnel adds 36 B (outer IPv4, UDP and GTP-U), so a full 1500-byte user packet becomes 1536 B on the N3 / S1-U side.
+          This sends user packets of growing size inside the tunnel, a few of each and slowly, and captures what arrives: in one piece, as fragments of the tunnel packet,
+          as a user packet fragmented before it went into the tunnel, an ICMP <i>fragmentation needed</i> back, or nothing at all. It then narrows in byte by byte on the largest
+          size that crosses whole and, if you want, measures how much fragmenting costs in speed. The first port of a pair is the <b>radio side</b>.</p>
+      <p class="help w-gtp gtp-sp" hidden>Every test packet travels inside a GTP-U tunnel, like user traffic between a gNB / eNB and the UPF.
           The first port of a pair plays the <b>radio side</b>, the second the <b>core side</b>: <i>Port 0 → Port 1</i> is uplink.
           Each tunnel has its own TEID and UE address, and the traffic is spread evenly over all of them.
           <b>1. Throughput:</b> the highest speed without loss for each packet size. <b>2. Tunnel scale:</b> more and more tunnels at one speed (1,000, then 4 times more each step), to find how many the device handles without loss.</p>
@@ -520,16 +531,31 @@
         <input type="text" id="gtpUpf" placeholder="e.g. 10.100.0.1" style="width:200px">
         <p class="help">Where the uplink tunnels go.</p>
       </div>
-      <div class="field w-gtp" hidden>
+      <p class="help w-gtp gtp-mtu" id="mtuTunnel" hidden></p>
+      <div class="field w-gtp gtp-mtu" hidden>
+        <label for="mtuMin">User packet sizes to try</label>
+        <div class="row"><span class="unit">from</span><input type="number" id="mtuMin" value="1200" min="68" max="9162" style="width:90px">
+          <span class="unit">to</span><input type="number" id="mtuMax" value="1500" min="69" max="9162" style="width:90px"><span class="unit">B</span>
+          <div class="chips"><button type="button" data-mtu="1200-1500">1200–1500</button><button type="button" data-mtu="1400-2000">up to 2000</button><button type="button" data-mtu="1400-9000">up to 9000 (jumbo)</button></div></div>
+        <p class="help">The size of the IPv4 packet the phone sends, before the tunnel. On a standard 1500-byte path, user packets up to 1464 B cross whole.</p>
+      </div>
+      <div class="field w-gtp gtp-mtu check" hidden>
+        <label><input type="checkbox" id="mtuDf"> Set Don't fragment (DF)</label>
+        <p class="help">Real UEs often send TCP with DF set. With DF, a router must drop a packet that is too big and should answer with ICMP <i>fragmentation needed</i>; without it, it may fragment.</p>
+        <label><input type="checkbox" id="mtuSpeed" checked> Measure what fragmenting costs in speed</label>
+        <p class="help">The highest speed without loss for the largest size that crosses whole and for the first size that is fragmented (only if the device fragments).</p>
+      </div>
+
+      <div class="field w-gtp gtp-sp" hidden>
         <label for="gtpTunnels">Tunnels during the throughput part</label>
         <div class="row"><input type="number" id="gtpTunnels" value="1000" min="1" max="16000000" style="width:130px"><span class="unit">tunnels (one UE each)</span></div>
         <p class="help" id="gtpRanges"></p>
       </div>
-      <div class="field w-gtp check" hidden>
+      <div class="field w-gtp gtp-sp check" hidden>
         <label><input type="checkbox" id="gtpTp" checked> 1. Throughput per packet size</label>
         <label><input type="checkbox" id="gtpScale" checked> 2. Tunnel scale</label>
       </div>
-      <div class="field w-gtp gtp-sc" hidden>
+      <div class="field w-gtp gtp-sp gtp-sc" hidden>
         <label for="gtpScaleMax">Tunnel scale: most tunnels to try</label>
         <div class="row"><input type="number" id="gtpScaleMax" value="1000000" min="1000" max="16000000" style="width:130px"><span class="unit">tunnels, at</span>
           <input type="number" id="gtpScaleRate" value="50" min="0.1" max="100" step="any" style="width:80px"><span class="unit">% of the line with</span>
@@ -558,7 +584,7 @@
           <input type="text" id="gtpServer" placeholder="port 1's address" style="width:200px">
           <p class="help">The far end of the UEs' traffic (on N6). By default port 1's own address.</p>
         </div>
-        <div class="field check">
+        <div class="field check gtp-sp">
           <label><input type="checkbox" id="gtpSpread"> Vary the outer UDP source port</label>
           <p class="help">Real gNBs often use one source port (2152) for every tunnel, so a device that spreads load by the outer addresses and ports puts all tunnels on one core.
             Tick this to see the difference.</p>

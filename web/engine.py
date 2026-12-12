@@ -47,6 +47,7 @@ import replay  # noqa: E402
 import diagcap  # noqa: E402
 import vlantest  # noqa: E402
 import gtpu  # noqa: E402
+import gtpmtu  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
                            ASTFTCPServerTemplate, ASTFTemplate)
@@ -54,7 +55,7 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 RPC_PORT = 4501
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -744,6 +745,8 @@ class Engine(ChecksMixin):
             return self._plan_vlan(params)
         if kind == "gtpu":
             return self._plan_gtpu(params)
+        if kind == "gtpmtu":
+            return self._plan_gtpmtu(params)
         if kind == "failover":
             return self._plan_failover(params)
         if kind == "rfc2544":
@@ -2103,6 +2106,221 @@ class Engine(ChecksMixin):
         gt["current"] = None
         return res
 
+    # ------------------------------------------------------------------ GTP-U MTU (see gtpmtu.py)
+    def _plan_gtpmtu(self, prm):
+        """Which user packets cross in one piece inside the tunnel, what happens to bigger ones, and (optionally) what
+        fragmenting costs in speed. One port pair; in the UPF setup downlink only (N6 -> UPF -> N3)."""
+        if str(prm.get("ip_version", 4)) == "6":
+            raise ValueError("The GTP-U MTU test uses IPv4 for now")
+        g = gtpu.settings(prm)
+        pairs = self._pairs_param(prm)[:1]
+        if g["setup"] == "upf":
+            direction, dirs = "ba", [(2 * pairs[0] + 1, 2 * pairs[0])]
+        else:
+            direction, dirs = self._directions(prm.get("direction", "both"), pairs)
+        tags = max(len(self._tags(p)) for d in dirs for p in d)
+        try:
+            lo, hi = int(prm.get("min_size", 1200)), int(prm.get("max_size", 1500))
+            trial, prec = int(prm.get("trial", 10)), float(prm.get("precision", 2))
+        except (TypeError, ValueError):
+            raise ValueError("The sizes and times must be numbers")
+        top = gtpmtu.max_inner(tags)
+        if not gtpmtu.MIN_INNER <= lo < hi <= top:
+            raise ValueError("User packet sizes must go from at least %d B up to at most %d B (the tunnel frame must fit %d B), smallest first"
+                             % (gtpmtu.MIN_INNER, top, gtpmtu.MAX_FRAME))
+        speed = prm.get("speed", True) is not False
+        if speed and not 2 <= trial <= 600:
+            raise ValueError("Each speed step must last between 2 and 600 seconds")
+        if speed and not 0.5 <= prec <= 20:
+            raise ValueError("Accuracy must be between 0.5 and 20 % of the line")
+        used = sorted({p for d in dirs for p in d})
+        for p in used:
+            if not self.port_cfg[p].get("ip"):
+                raise ValueError("Port %d has no IPv4 address. Add one under Change port settings." % p)
+        if g["setup"] == "upf":
+            l2 = [p for p in used if self.port_cfg[p]["mode"] != "L3"]
+            if l2:
+                raise ValueError("With a UPF, both ports must be set to Router (L3) under Change port settings, with the "
+                                 "UPF (or a router in front of it) as gateway: port %d is not" % l2[0])
+        try:
+            dscp = int(prm.get("dscp", 0) or 0)
+        except (TypeError, ValueError):
+            dscp = -1
+        if not 0 <= dscp <= 63:
+            raise ValueError("DSCP must be a number from 0 to 63")
+        n1 = len(gtpmtu.coarse_sizes(lo, hi))
+        secs = gtpmtu.COPIES / float(gtpmtu.PPS) + 1
+        probe_t = 2 * (DIAG_LISTEN + secs + DIAG_TAIL + 3)
+        steps = 1 + max(1, math.ceil(math.log2(100.0 / prec)))
+        est = int(probe_t + (len(dirs) * 2 * steps * (trial + SWEEP_GAP + 2) if speed else 0))
+        summary = {"setup": g["setup"], "upf": g["upf"], "ue": g["ue"], "teid": g["teid"], "server": g["server"],
+                   "direction": direction, "pairs": pairs, "min_size": lo, "max_size": hi, "df": bool(prm.get("df")),
+                   "speed": speed, "trial": trial, "precision": prec, "tunnels": g["tunnels"], "first_round": n1,
+                   "copies": gtpmtu.COPIES, "estimate": est}
+        if dscp:
+            summary["dscp"] = dscp
+        if g["setup"] == "transport":
+            summary["dl_teid"] = g["dl_teid"]
+        return {"dirs": dirs, "pairs": pairs, "gtp": g, "lo": lo, "hi": hi, "df": bool(prm.get("df")), "dscp": dscp,
+                "speed": speed, "trial": trial, "precision": prec, "secs": secs, "duration": est, "summary": summary}
+
+    def _mtu_probes(self, plan, rnd, sizes_by_dir):
+        """The probe frames of one round: [{"tx", "rx", "size", "id", "bytes"}]."""
+        g, out = plan["gtp"], []
+        for tx, rx in plan["dirs"]:
+            up, ran, core = self._gtp_ends(tx, rx)
+            server = g["server"] or self.port_cfg[core]["ip"]
+            plain = g["setup"] == "upf" and not up
+            ends = {"tunnel": not plain, "inner_src": g["ue"] if up else server, "inner_dst": server if up else g["ue"],
+                    "outer_src": self.port_cfg[tx]["ip"], "outer_dst": g["upf"] if g["setup"] == "upf" else self.port_cfg[rx]["ip"],
+                    "teid": g["teid"] if up else g["dl_teid"]}
+            for i, size in enumerate(sizes_by_dir.get((tx, rx), [])):
+                ident = gtpmtu.ident_of(rnd, tx, i)
+                out.append({"tx": tx, "rx": rx, "size": size, "id": ident,
+                            "bytes": gtpmtu.probe(size, ident, tx, ends, g, self._tags(tx), plan["df"], plan["dscp"] << 2)})
+        return out
+
+    def _probe_capture(self, plan, probes):
+        """Send every probe gtpmtu.COPIES times, slowly, in service mode, and capture what every used port receives.
+        TRex fills in the MAC addresses (the port's own, and the next hop's or the peer port's)."""
+        c = self.client
+        used = sorted({p for d in plan["dirs"] for p in d})
+        pkts, by_tx = [], {}
+        for i, f in enumerate(probes):
+            by_tx.setdefault(f["tx"], []).append(STLStream(packet=STLPktBuilder(pkt_buffer=f["bytes"]), name="mtu%d" % i,
+                                                           mode=STLTXSingleBurst(total_pkts=gtpmtu.COPIES, pps=gtpmtu.PPS)))
+        try:
+            with self.lock:
+                c.reset(ports=used)
+                self._apply_ports()
+                c.set_service_mode(ports=used, enabled=True)
+                for tx, ss in by_tx.items():
+                    c.add_streams(ss, ports=[tx])
+                cap = c.start_capture(rx_ports=used, limit=len(probes) * gtpmtu.COPIES * 8 + 2000)
+                started = time.time()
+            ok = self._diag_wait(DIAG_LISTEN)
+            if ok:
+                with self.lock:
+                    c.start(ports=list(by_tx), force=True)
+                ok = self._diag_wait(plan["secs"] + DIAG_TAIL)
+            with self.lock:
+                try:
+                    c.stop(ports=list(by_tx))
+                except Exception:
+                    pass
+                c.stop_capture(cap["id"], output=pkts)
+        finally:
+            with self.lock:
+                try:
+                    c.set_service_mode(ports=used, enabled=False)
+                    c.remove_all_streams(ports=used)
+                except Exception:
+                    traceback.print_exc()
+        if not ok:
+            raise _Stopped()
+        return pkts, started
+
+    def _run_gtpmtu(self, plan, t):
+        t["phase"] = "running"
+        mt = t["mtu"] = {"stage": "probe", "round": 1, "dirs": []}
+        rows = {d: {} for d in plan["dirs"]}
+        res = {"dirs": [], "copies": gtpmtu.COPIES}
+        allpkts, base = [], None
+
+        def show():
+            mt["dirs"] = [{"from": tx, "to": rx, "rows": [rows[(tx, rx)][k] for k in sorted(rows[(tx, rx)])]} for tx, rx in plan["dirs"]]
+
+        def round_(rnd, sizes_by_dir, what):
+            nonlocal base
+            mt["round"] = rnd
+            self._set("running", what)
+            probes = self._mtu_probes(plan, rnd, sizes_by_dir)
+            pkts, started = self._probe_capture(plan, probes)
+            base = base or started
+            allpkts.extend(pkts)
+            got = gtpmtu.analyze(probes, pkts, gtpmtu.COPIES)
+            for p in probes:
+                r = dict(got[(p["tx"], p["size"])], size=p["size"],
+                         frame=gtpmtu.frame_size(p["size"], len(self._tags(p["tx"])), tunnel=not (plan["gtp"]["setup"] == "upf")))
+                rows[(p["tx"], p["rx"])][p["size"]] = r
+            show()
+
+        try:
+            coarse = gtpmtu.coarse_sizes(plan["lo"], plan["hi"])
+            round_(1, {d: coarse for d in plan["dirs"]}, "Sending %d user packet sizes inside the tunnel, slowly, and capturing what arrives" % len(coarse))
+            fine = {}
+            for d in plan["dirs"]:
+                good, bad = gtpmtu.limits(list(rows[d].values()))
+                if good is not None and bad is not None:
+                    fine[d] = gtpmtu.fine_sizes(good, bad)
+            if any(fine.values()):
+                round_(2, fine, "Narrowing in on the largest size that crosses in one piece")
+            for tx, rx in plan["dirs"]:
+                rs = [rows[(tx, rx)][k] for k in sorted(rows[(tx, rx)])]
+                good, bad = gtpmtu.limits(rs)
+                above = next((r for r in rs if r["size"] == bad), None) if bad is not None else None
+                d = {"from": tx, "to": rx, "rows": rs, "largest_whole": good, "first_bad": bad,
+                     "above": above["outcome"] if above else None, "pieces": above["pieces"] if above else None,
+                     "icmp_mtu": max((r["icmp_mtu"] or 0 for r in rs), default=0) or None}
+                if good is not None:
+                    d["path_mtu"] = good + gtpu.OVERHEAD          # the outer IPv4 packet that still crossed whole
+                res["dirs"].append(d)
+            mt["stage"] = "speed" if plan["speed"] else "done"
+            if plan["speed"]:
+                for d in res["dirs"]:
+                    if d["largest_whole"] is None or d["above"] not in ("outer", "inner"):
+                        continue
+                    d["speed"] = {}
+                    for key, size, pieces in (("whole", d["largest_whole"], 1), ("frag", d["first_bad"], d["pieces"] or 2)):
+                        d["speed"][key] = self._mtu_speed(plan, t, (d["from"], d["to"]), size, pieces)
+                    w, f = d["speed"]["whole"], d["speed"]["frag"]
+                    if w.get("mpps") and f.get("mpps") is not None:
+                        d["speed"]["cost_pct"] = round(100.0 * (1 - f["mpps"] / w["mpps"]), 1)
+        except _Stopped:
+            t["stopped_by_user"] = True
+            res["stopped"] = True
+        if allpkts:
+            mine = {self.port_cfg[p].get("ip") for p in range(self.nports) if self.port_cfg[p].get("ip")}
+            res["capture"] = {"file": self.results.save_capture(t["id"], allpkts, base), "count": len(allpkts),
+                              "rows": diagcap.rows(allpkts, mine, 200)}
+        mt["stage"] = "done"
+        t["result"] = res
+        t["phase"] = "done"
+
+    def _mtu_speed(self, plan, t, d, inner, pieces):
+        """Highest speed without loss for user packets of `inner` bytes in one direction. A fragmented packet arrives
+        as `pieces` frames, so it counts as arrived only if all of them do."""
+        tx, rx = d
+        frame = gtpmtu.frame_size(inner, len(self._tags(tx)))       # the tunnel-side frame (the UPF case sends it 36 B smaller)
+        opts = {"ipv6": False, "dscp": plan["dscp"], "gtp": plan["gtp"]}
+        lo, hi, rate, best = 0.0, 100.0, 100.0, None
+        t0 = time.time()
+        while True:
+            if self._stop_req.is_set():
+                raise _Stopped()
+            time.sleep(self.step_gap)
+            streams, _ = self._stream_rates([d], [(frame, 1)], "percent", rate)
+            t["mtu"]["current"] = {"from": tx, "size": inner, "rate": round(rate, 2), "pieces": pieces}
+            self._set("running", "Speed with %d-byte user packets%s, port %d → %d: %.1f %% of the line"
+                      % (inner, " (fragmented into %d)" % pieces if pieces > 1 else "", tx, rx, rate))
+            r = self._stl_trial({"mix": [(frame, 1)], "streams": streams, "duration": plan["trial"], "flows": 1,
+                                 "latency": False, "pkt": opts}, t, t_offset=time.time() - t0)
+            if t.get("stopped_by_user"):
+                raise _Stopped()
+            x = r["directions"][0]
+            want = x["sent"] * pieces
+            loss = 100.0 * max(0, want - x["received"]) / want if want else 100.0
+            if x["sent"] and loss <= 1e-9:
+                lo, best = rate, {"rate": round(rate, 2), "mpps": x["sent"] / float(plan["trial"]) / 1e6,
+                                  "gbps": x["sent"] * inner * 8 / float(plan["trial"]) / 1e9}
+            else:
+                hi = rate
+            if hi - lo <= plan["precision"]:
+                break
+            rate = (lo + hi) / 2.0
+        t["mtu"]["current"] = None
+        return dict(best or {"rate": 0, "mpps": 0, "gbps": 0}, size=inner, pieces=pieces, frame=frame)
+
     def _plan_sweep(self, prm):
         pairs = self._pairs_param(prm)
         direction, dirs = self._directions(prm.get("direction", "both"), pairs)
@@ -2185,7 +2403,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):

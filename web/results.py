@@ -233,10 +233,16 @@ def _pkt_text(p):
 
 
 def title_of(kind, p, suite_name=None):
-    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan", "gtpu") else "")
+    return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan", "gtpu", "gtpmtu") else "")
 
 
 def _title(kind, p, suite_name=None):
+    if kind == "gtpmtu":
+        d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
+        way = {"ab": "uplink", "ba": "downlink"}.get(d, "uplink and downlink")
+        where = "into a UPF" if p.get("setup") == "upf" else "through the device"
+        return "GTP-U MTU %s: user packets %s–%s B, %s%s" % (where, p.get("min_size"), p.get("max_size"), way,
+                                                           ", DF set" if p.get("df") else "")
     if kind == "gtpu":
         parts = []
         sz = p.get("sizes") or []
@@ -441,6 +447,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h += " (stopped early: some parts are missing)"
     elif kind == "gtpu":
         st, h = _gtpu_summary(p, r, m, stopped)
+    elif kind == "gtpmtu":
+        st, h = _gtpmtu_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -862,6 +870,63 @@ def _gtpu_summary(p, r, m, stopped):
         if st == "pass":
             st = "warn"
     return st or "info", h
+
+
+MTU_ABOVE = {"outer": "the tunnel packet is fragmented", "inner": "the user packet is fragmented before it goes into the tunnel",
+             "icmp": "dropped with ICMP \"fragmentation needed\"", "dropped": "dropped without any message",
+             "partial": "only some get through"}
+
+
+def _gtpmtu_summary(p, r, m, stopped):
+    ds = r.get("dirs") or []
+    if not ds:
+        return ("stopped" if stopped else "error"), "The test did not finish"
+    two = len(ds) > 1
+    texts, st = [], "pass"
+    for d in ds:
+        way = (" (port %d → %d)" % (d["from"], d["to"])) if two else ""
+        good, sp = d.get("largest_whole"), d.get("speed") or {}
+        if good is not None:
+            m.append(["Largest user packet in one piece%s" % way, good, "B", "higher"])
+        if sp.get("cost_pct") is not None:
+            m.append(["Packets/s lost to fragmenting%s" % way, sp["cost_pct"], "%", "lower"])
+        texts.append(_mtu_text(d))
+        above = d.get("above")
+        if good is None or above == "dropped":       # big packets vanish without a word: a black hole for them
+            st = "fail"
+        elif above == "partial" and st != "fail":
+            st = "warn"
+        elif above and st == "pass":
+            st = "info"
+    if two and texts[0] == texts[1]:
+        h = "Both ways: " + texts[0]
+    elif two:
+        h = "; ".join("port %d → %d: %s" % (d["from"], d["to"], t) for d, t in zip(ds, texts))
+        h = h[0].upper() + h[1:]
+    else:
+        h = texts[0][0].upper() + texts[0][1:]
+    if stopped:
+        h += " (stopped early)"
+        if st == "pass":
+            st = "warn"
+    return st, h
+
+
+def _mtu_text(d):
+    good, bad, above, sp = d.get("largest_whole"), d.get("first_bad"), d.get("above"), d.get("speed") or {}
+    if good is None:
+        first = (d.get("rows") or [{}])[0]
+        return "even %s-byte user packets did not cross in one piece: %s" % (first.get("size"), MTU_ABOVE.get(first.get("outcome"), first.get("outcome")))
+    if bad is None:
+        return "every user packet up to %d B crosses in one piece (%d B with the tunnel)" % (good, good + 36)
+    t = "user packets up to %d B cross in one piece (%d B with the tunnel); bigger ones: %s" % (good, good + 36, MTU_ABOVE.get(above, above))
+    if above in ("outer", "inner") and (d.get("pieces") or 0) > 1:
+        t += " into %d pieces" % d["pieces"]
+    if d.get("icmp_mtu"):
+        t += " (the device reports MTU %d)" % d["icmp_mtu"]
+    if sp.get("cost_pct") is not None:
+        t += ", which costs %g %% of the packets per second" % sp["cost_pct"]
+    return t
 
 
 def _mac_summary(p, r, m, stopped):

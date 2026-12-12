@@ -22,6 +22,7 @@ What changed in each version: [release notes](CHANGELOG.md).
 | How many MAC addresses does a switch learn, and how fast? | **Switch MAC address table**: table size and learning rate (RFC 2889), with one port pair |
 | Are the VLANs on a switch kept apart? | **VLAN separation**: allowed VLANs get through in the same VLAN, blocked ones don't, nothing leaks; optional native-VLAN and VLAN-hopping checks |
 | How fast does a UPF or an N3 / S1-U path forward GTP-U? How many tunnels? | **Mobile user plane (GTP-U)**: highest speed per packet size inside GTP-U tunnels, and tunnel scale (1,000 tunnels up to millions) without loss; through a router/firewall or into a UPF |
+| Which user packets fit through the GTP-U tunnel? | **GTP-U MTU and fragmentation**: the largest user packet that crosses in one piece, exact to the byte; whether bigger ones are fragmented (outer or inner), dropped with ICMP or silently, and what fragmenting costs in packets per second |
 | Does voice and video survive a full link? | **Priority traffic (QoS)**: 2–4 DSCP classes, loss and delay per class |
 | How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
 | Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |

@@ -141,7 +141,10 @@ FAKE_APP_FAIL = {}                      # realistic traffic: application -> % of
 
 FAKE_DEVICE = {"police": True, "loss_pct": 0.0, "delay_us": 8.0, "outage_s": 0}
 # GTP-U runs: a device that forwards up to max_pct % of the line and keeps up to max_tunnels tunnels; block: nothing through
-FAKE_GTP = {"max_pct": 80.0, "max_tunnels": 200000, "block": False}
+FAKE_GTP = {"max_pct": 80.0, "max_tunnels": 200000, "block": False,
+            # MTU test: the path's IPv4 MTU and what the device does with bigger packets (outer / inner / icmp / dropped);
+            # fragmented traffic gets through up to frag_pct % of the line
+            "mtu": 1500, "too_big": "outer", "frag_pct": 40.0}
 FAKE_GTP_DEFAULT = dict(FAKE_GTP)
 
 
@@ -158,6 +161,8 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
         size = plan["mix"][0][0]
         pct = max(pps * 8 * (size + 20) / (self._line_gbps(tx) * 1e9) * 100 for tx, (_, pps) in plan["streams"].items())
         keep = 0.0 if FAKE_GTP["block"] else 0.9 if pct > FAKE_GTP["max_pct"] + 1e-9 or g["tunnels"] > FAKE_GTP["max_tunnels"] else 1.0
+        if size - 18 > FAKE_GTP["mtu"]:                       # the MTU test's speed part: fragmented into 2 pieces
+            keep = 0.0 if FAKE_GTP["too_big"] in ("icmp", "dropped") else 2.0 if pct <= FAKE_GTP["frag_pct"] + 1e-9 else 1.5
         self.fake_gtp_trials = getattr(self, "fake_gtp_trials", []) + [(size, round(pct, 3), g["tunnels"], g["setup"])]
     res = {"directions": [], "classes": [], "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
     for tx, (rx, pps) in plan["streams"].items():
@@ -190,6 +195,59 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
                     fs[pg] = {"tx_pkts": {"total": n[pg][0]}, "rx_pkts": {"total": n[pg][1]}}
             plan["pg_hook"]({"flow_stats": fs})
     return res
+
+
+def _frag(ip, mtu):
+    """Split an IPv4 packet (bytes) into fragments of at most mtu bytes, like a router does."""
+    import gtpmtu, struct, socket
+    hdr, data = ip[:20], ip[20:]
+    ident = struct.unpack("!H", hdr[4:6])[0]
+    src, dst = socket.inet_ntoa(hdr[12:16]), socket.inet_ntoa(hdr[16:20])
+    step = (mtu - 20) // 8 * 8
+    out = []
+    for off in range(0, len(data), step):
+        out.append(gtpmtu.ipv4(src, dst, data[off:off + step], ident, proto=hdr[9], frag=off // 8, mf=off + step < len(data)))
+    return out
+
+
+def fake_probe_capture(self, plan, probes):
+    """Stands in for Engine._probe_capture: a device whose path MTU is FAKE_GTP["mtu"] (IPv4 bytes). In the UPF setup it
+    puts the plain downlink packets into tunnels first. Bigger packets: FAKE_GTP["too_big"]."""
+    import gtpmtu, gtpu, socket
+    mtu, how, pkts = FAKE_GTP["mtu"], FAKE_GTP["too_big"], []
+    g = plan["gtp"]
+    for f in probes:
+        b = f["bytes"]
+        ip = b[14:]
+        upf = g["setup"] == "upf"
+        if upf:                                         # the UPF: tunnel towards port A's address
+            outer_src, outer_dst = g["upf"], self.port_cfg[f["rx"]]["ip"]
+            wrap = lambda inner: gtpmtu.ipv4(outer_src, outer_dst, gtpmtu.udp(2152, 2152, gtpu.header(9, len(inner)) + inner), 4242)
+        out = []
+        if len(ip) + (gtpu.OVERHEAD if upf else 0) <= mtu:
+            out = [wrap(ip) if upf else ip]
+        elif how == "outer":
+            out = _frag(wrap(ip) if upf else ip, mtu)
+        elif how == "inner":
+            inner = ip if upf else ip[gtpu.OVERHEAD:]
+            pieces = _frag(inner, mtu - gtpu.OVERHEAD)
+            if upf:
+                out = [wrap(x) for x in pieces]
+            else:
+                src, dst = socket.inet_ntoa(ip[12:16]), socket.inet_ntoa(ip[16:20])
+                out = [gtpmtu.ipv4(src, dst, gtpmtu.udp(2152, 2152, gtpu.header(1, len(x)) + x), 77) for x in pieces]
+        elif how == "icmp":
+            quote = ip[:28]
+            icmp = bytes([3, 4, 0, 0, 0, 0]) + (mtu).to_bytes(2, "big") + quote
+            icmp = icmp[:2] + gtpmtu.checksum(icmp).to_bytes(2, "big") + icmp[4:]
+            for _ in range(gtpmtu.COPIES):
+                pkts.append({"binary": b"\0" * 12 + b"\x08\x00" + gtpmtu.ipv4("10.9.9.9", self.port_cfg[f["tx"]]["ip"], icmp, 1, proto=1),
+                             "port": f["tx"], "origin": "RX", "ts": 0.0})
+        for _ in range(gtpmtu.COPIES):
+            for x in out:
+                pkts.append({"binary": b"\0" * 12 + b"\x08\x00" + x, "port": f["rx"], "origin": "RX", "ts": 0.0})
+    self.fake_probe_rounds = getattr(self, "fake_probe_rounds", 0) + 1
+    return pkts, 0.0
 
 
 FAKE_SWITCH = {"capacity": 30000, "rate": 200000, "floods": True, "forgets": True}
@@ -247,9 +305,10 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu"):    # the real runners, over a simulated device
             try:
-                {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu}[kind](plan, t)
+                {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
+                 "gtpmtu": self._run_gtpmtu}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -292,6 +351,7 @@ def make_engine(data=DATA):
     e._mac_probe = fake_mac_probe.__get__(e)
     e._mac_pause = fake_mac_pause.__get__(e)
     e._vlan_capture = fake_vlan_capture.__get__(e)
+    e._probe_capture = fake_probe_capture.__get__(e)
     return e
 
 

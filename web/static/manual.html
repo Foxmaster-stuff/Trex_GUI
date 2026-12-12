@@ -36,7 +36,7 @@
     <li><a href="#rfc2544">RFC 2544 report</a></li>
     <li><a href="#mac">Switch MAC address table</a></li>
     <li><a href="#vlan">VLAN separation</a></li>
-    <li><a href="#gtpu">Mobile user plane (GTP-U)</a></li>
+    <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -173,6 +173,7 @@
     <tr><td>How many MAC addresses does a switch learn, and how fast?</td><td><a href="#mac">Switch MAC address table</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Are the VLANs on a switch kept apart? Do the right ones get through?</td><td><a href="#vlan">VLAN separation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How fast does a UPF, or a router or firewall on N3 / S1-U, forward GTP-U tunnels? How many tunnels can it take?</td><td><a href="#gtpu">Mobile user plane (GTP-U)</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Which user packets fit through the GTP-U tunnel without fragmenting? What happens to bigger ones, and what does fragmenting cost?</td><td><a href="#gtpmtu">GTP-U MTU and fragmentation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
     <tr><td>Does a carrier or WAN service deliver what the contract says, per service?</td><td><a href="#y1564">Service test (Y.1564)</a></td><td>Traffic blast tab</td></tr>
@@ -400,6 +401,30 @@
 <p class="tip">With a UPF, turn GTP-U echo (path supervision) towards port 0 off for the test, or the UPF may declare the path down: the tester does not answer echo requests.
   Sessions for a million tunnels take time to set up on the core: set the most tunnels to try to what you have provisioned.</p>
 
+<h3 id="gtpmtu">MTU and fragmentation</h3>
+<p><b>Answers:</b> the tunnel adds 36 B (outer IPv4 20 B, UDP 8 B, GTP-U 8 B), so a full 1500-byte user packet is 1536 B on N3 / S1-U. Which user packets cross the path in one piece,
+  what happens to the bigger ones, and what does fragmenting cost in speed? Choose <i>Mobile user plane (GTP-U)</i>, then <i>MTU and fragmentation</i>.</p>
+<p><b>How it works:</b> user packets from the smallest to the largest size you give (default 1,200 to 1,500 B, the IPv4 packet as the phone sends it) go through one tunnel,
+  5 of each and slowly (20 per second), and every port captures what arrives. Each packet carries a mark with its size, so the first piece of a fragmented packet is recognised by it
+  and the other pieces by their IP identification. A first round tries up to 40 sizes spread over the range; a second tries every size between the largest one that crossed whole and the first one that did not,
+  so the limit is exact to the byte. Each size ends up as one of:</p>
+<table class="kv">
+  <tr><th>In one piece</th><td>All 5 arrived whole.</td></tr>
+  <tr><th>Tunnel packet fragmented</th><td>The outer IPv4 packet was split. The receiving end (UPF or gNB) must reassemble it before it can read the tunnel: many do that slowly, some not at all.</td></tr>
+  <tr><th>User packet fragmented</th><td>The user packet was split first and each piece sent in its own tunnel packet (what 3GPP recommends): the far end only forwards the pieces.</td></tr>
+  <tr><th>Dropped, ICMP "too big"</th><td>Nothing arrived, and the device answered with ICMP <i>fragmentation needed</i>, usually with its MTU. Expected with <i>Don't fragment</i> set.</td></tr>
+  <tr><th>Dropped, no message</th><td>Nothing arrived and nothing came back: a black hole for big packets. TCP sessions then hang once they send full-size packets. The test fails.</td></tr>
+  <tr><th>Only some arrived</th><td>Some copies were lost even though they were sent slowly.</td></tr>
+</table>
+<p><b>Settings:</b> <i>Don't fragment (DF)</i> sets the flag on both the tunnel and the user packet, as phones do for most TCP. <i>Measure what fragmenting costs</i> (on by default) then
+  finds the highest speed without loss for the largest size that crosses whole and for the first fragmented one, counting a fragmented packet as arrived only if all its pieces do,
+  and shows how many fewer packets per second get through. The step length and accuracy are the ones under the speed settings.
+  With a UPF the test runs downlink only: port 1 sends plain packets to the UE on N6 and the UPF adds the tunnel towards port 0, which is where the 36 B are added.
+  The UPF needs a session for the one UE (first UE address and TEID under <i>Tunnel details</i>). IPv4 only for now.</p>
+<p><b>Reading the result:</b> per direction, the largest user packet in one piece (plus 36 B: the path's IPv4 MTU), what happens above it, the MTU the device reports if it sends ICMP,
+  and the speed comparison. The table groups runs of sizes with the same outcome. Download the capture to see every piece in Wireshark.</p>
+<p class="tip">The usual fixes: raise the MTU on the transport (to at least 1536 B, or jumbo frames), or lower the MTU the core gives the phones (for example 1400 B in the PDU session), or have the UPF clamp TCP MSS.</p>
+
 <!-- ===================================================================== -->
 <!-- ===================================================================== -->
 <h2 id="astf">16. Realistic traffic</h2>
@@ -599,7 +624,7 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 

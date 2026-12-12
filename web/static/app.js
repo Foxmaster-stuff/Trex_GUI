@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -849,7 +849,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? '▶ Start GTP-U test' : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -1332,6 +1332,7 @@ function syncGtp() {
   if (!tp) ['#sweepSizes', '#sweepTrial', '#sweepPrec'].forEach((q) => { $(q).closest('.field').hidden = true; });   // only the throughput part uses them
   const n = Math.max(+$('#gtpTunnels').value || 1, sc ? +$('#gtpScaleMax').value || 0 : 0), ue = $('#gtpUe').value.trim();
   const last = ipPlus(ue, n - 1), t0 = teidNum($('#gtpTeid').value), d0 = teidNum($('#gtpDlTeid').value);
+  syncMtu(upf, ue, t0, d0);
   const hex = (x) => '0x' + x.toString(16).toUpperCase().padStart(8, '0');
   $('#gtpRanges').innerHTML = !last || !(t0 >= 1) ? '<span style="color:var(--bad)">Check the first UE address and TEID under <i>Tunnel details</i>.</span>'
     : `${sc && n > (+$('#gtpTunnels').value || 1) ? `Up to ${int(n)} tunnels with the scale part: ` : ''}UE addresses ${esc(ue)} – ${last}, uplink TEIDs ${t0} – ${t0 + n - 1} (${hex(t0)} – ${hex(t0 + n - 1)})`
@@ -1341,6 +1342,42 @@ function syncGtp() {
 ['#gtpTunnels', '#gtpUe', '#gtpTeid', '#gtpDlTeid', '#gtpScaleMax', '#gtpScaleRate', '#gtpScaleSize', '#gtpScaleTrial', '#gtpTp', '#gtpScale', '#gtpUpf']
   .forEach((q) => $(q).addEventListener('input', () => { syncSweepMode(); }));
 $$('[data-name="gtpsetup"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
+// GTP-U MTU: the same card, "MTU and fragmentation" chosen
+function mtuMode() { return segValue('sweepmode') === 'gtp' && segValue('gtptest') === 'mtu'; }
+function syncMtu(upf, ue, t0, d0) {
+  const m = segValue('gtptest') === 'mtu', speed = $('#mtuSpeed').checked;
+  $$('#sweepForm .gtp-mtu').forEach((e) => { e.hidden = !m; });
+  if (!m) return;
+  $$('#sweepForm .gtp-sp').forEach((e) => { e.hidden = true; });
+  ['#sweepSizes', '#sweepTol', '#sweepLatency'].forEach((q) => { $(q).closest('.field').hidden = true; });
+  ['#sweepTrial', '#sweepPrec'].forEach((q) => { $(q).closest('.field').hidden = !speed; });
+  $('[data-name="sdirection"]').closest('.field').hidden = upf;
+  const hex = (x) => '0x' + x.toString(16).toUpperCase().padStart(8, '0');
+  $('#mtuTunnel').innerHTML = !ipPlus(ue, 0) || !(t0 >= 1) ? '<span style="color:var(--bad)">Check the first UE address and TEID under <i>Tunnel details</i>.</span>'
+    : upf ? `One tunnel: UE ${esc(ue)}, TEID ${t0} (${hex(t0)}). With a UPF the test runs <b>downlink</b>: port 1 sends plain packets to the UE on N6, the UPF puts them into the tunnel towards port 0, which is where the 36 B are added. The UPF needs a session for this UE with its downlink tunnel towards port 0's address.`
+    : `One tunnel: UE ${esc(ue)}, uplink TEID ${t0} (${hex(t0)})${d0 >= 1 ? `, downlink TEID ${hex(d0)}` : ''}.`;
+}
+function mtuParams() {
+  const upf = segValue('gtpsetup') === 'upf';
+  return {pairs: selectedPairs('sweep').slice(0, 1), direction: upf ? 'ba' : segValue('sdirection'), setup: segValue('gtpsetup'), upf: upf ? $('#gtpUpf').value.trim() : '',
+    ue: $('#gtpUe').value.trim(), teid: $('#gtpTeid').value.trim(), dl_teid: $('#gtpDlTeid').value.trim(), server: $('#gtpServer').value.trim(), tunnels: 1,
+    min_size: +$('#mtuMin').value, max_size: +$('#mtuMax').value, df: $('#mtuDf').checked, speed: $('#mtuSpeed').checked,
+    trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, dscp: +$('#dscp_sweep').value || 0};
+}
+function mtuEstimate() {
+  const p = mtuParams(), dirs = p.setup === 'upf' || p.direction !== 'both' ? 1 : 2;
+  if (!(p.min_size >= 68) || !(p.max_size > p.min_size)) return '<span style="color:var(--bad)">The sizes go from at least 68 B, smallest first.</span>';
+  if (p.setup === 'upf' && !p.upf) return `<span style="color:var(--bad)">Fill in the UPF's N3 address.</span>`;
+  const probe = 2 * (1 + 5 / 20 + 1 + 1.5 + 3), steps = 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.5, p.precision || 2))));
+  const speed = p.speed ? dirs * 2 * steps * ((p.trial || 10) + 4) : 0;
+  return `${Math.min(40, p.max_size - p.min_size + 1)} sizes, then byte by byte around the limit · probing about ${secs(probe)}`
+    + (p.speed ? ` · speed comparison at most about ${secs(speed)} (only if the device fragments)` : '') + ` · <b>at most about ${secs(probe + speed)}</b>`;
+}
+$$('[data-name="gtptest"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
+['#mtuMin', '#mtuMax', '#mtuDf', '#mtuSpeed'].forEach((q) => $(q).addEventListener('input', () => { syncSweepMode(); }));
+$$('#sweepForm [data-mtu]').forEach((b) => b.addEventListener('click', () => {
+  const [a, z] = b.dataset.mtu.split('-'); $('#mtuMin').value = a; $('#mtuMax').value = z; syncSweepMode();
+}));
 function gtpEstimate() {
   const p = gtpParams(), dropped = sweepSizes.filter((x) => x.on && x.v < gtpMinSize()).map((x) => x.v);
   const steps = 1 + Math.max(1, Math.ceil(Math.log2(100 / Math.max(0.1, p.precision || 1))));
@@ -1390,7 +1427,7 @@ function vlanCount(txt) {
   return n;
 }
 function updateEstimate() {
-  if (segValue('sweepmode') === 'gtp') { $('#sweepEstimate').innerHTML = gtpEstimate(); return; }
+  if (segValue('sweepmode') === 'gtp') { $('#sweepEstimate').innerHTML = mtuMode() ? mtuEstimate() : gtpEstimate(); return; }
   if (segValue('sweepmode') === 'vlan') {
     const n = vlanCount($('#vlAllow').value) + vlanCount($('#vlBlock').value);
     $('#sweepEstimate').innerHTML = !n ? 'List at least one VLAN.' : n > 64 ? '<span style="color:var(--bad)">At most 64 VLANs in one test.</span>'
@@ -1457,7 +1494,7 @@ $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
   if (segValue('sweepmode') === 'mac') { await startTest('mac', macParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'vlan') { await startTest('vlan', vlanParams(), $('#sweepMsg')); return; }
-  if (segValue('sweepmode') === 'gtp') { await startTest('gtpu', gtpParams(), $('#sweepMsg')); return; }
+  if (segValue('sweepmode') === 'gtp') { await (mtuMode() ? startTest('gtpmtu', mtuParams(), $('#sweepMsg')) : startTest('gtpu', gtpParams(), $('#sweepMsg'))); return; }
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
       trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, flows: +$('#sweepFlows').value, loads: rfcLoads(),
@@ -1577,9 +1614,9 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu'}[segValue('sweepmode')] || 'sweep';
-  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac' || shown === 'vlan';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : mtuMode() ? 'gtpmtu' : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu'}[segValue('sweepmode')] || 'sweep';
+  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac' || shown === 'vlan' || shown === 'gtpmtu';
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {      // each mode relabels the tiles
     tl.className = 'tile';
     tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
@@ -1589,6 +1626,7 @@ function renderSweep() {
   if (shown === 'vlan') { renderVlan(S.test && S.test.kind === 'vlan' ? S.test : null); return; }
   if (shown === 'burst') { renderBurst(S.test && S.test.kind === 'burst' ? S.test : null); return; }
   if (shown === 'rfc2544') { renderRfc(S.test && S.test.kind === 'rfc2544' ? S.test : null); return; }
+  if (shown === 'gtpmtu') { renderMtu(S.test && S.test.kind === 'gtpmtu' ? S.test : null); return; }
   if (shown === 'gtpu') { renderGtp(S.test && S.test.kind === 'gtpu' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {
@@ -1972,7 +2010,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -2031,9 +2069,10 @@ async function poll() {
     if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
-    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu'].includes(st.test.kind)) {
-      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp'}[st.test.kind];
+    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu'].includes(st.test.kind)) {
+      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+      if (v === 'gtp') $$('[data-name="gtptest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (st.test.kind === 'gtpmtu' ? 'mtu' : 'speed')));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncTraffic(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
@@ -2595,6 +2634,58 @@ function renderGtp(T) {
       <li>Speeds are per sending port, as a share of the line on the tunnel side${pairs.length > 1 ? `; Gbit/s and packets/s are totals of all ${pairs.length} directions` : ''}.</li>
       ${p.setup === 'upf' ? '<li>Delay is not measured with a UPF: TRex times packets by their outermost header, which the UPF adds or removes.</li>' : ''}
       </ul>${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
+}
+
+// ------------------------------------------------------------------ GTP-U MTU test (live)
+// runs of sizes with the same outcome become one row: "1200 – 1360 B" (the limit stays visible as a run's end)
+function mtuRuns(rows) {
+  const out = [];
+  rows.forEach((x) => {
+    const l = out[out.length - 1];
+    if (l && l.outcome === x.outcome && l.pieces === x.pieces && l.arrived === x.arrived && l.icmp_mtu === x.icmp_mtu) { l.to = x.size; l.frameTo = x.frame; l.n++; }
+    else out.push(Object.assign({}, x, {to: x.size, frameTo: x.frame, n: 1}));
+  });
+  return out;
+}
+const MTU_BADGE = {whole: ['pass', '✓ In one piece'], outer: ['running', 'Tunnel packet fragmented'], inner: ['running', 'User packet fragmented'],
+  icmp: ['loss', 'Dropped, ICMP "too big"'], dropped: ['loss', 'Dropped, no message'], partial: ['loss', 'Only some arrived']};
+function renderMtu(T) {
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · at most about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left`;
+  const mt = (T && T.mtu) || {}, R = T && T.result, ds = (R && R.dirs) || mt.dirs || [], live = T && T.phase === 'running', cur = mt.current;
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const set = (i, label, val, sub, cls) => { tiles[i].querySelector('small').textContent = label; tiles[i].querySelector('b').textContent = val; tiles[i].querySelector('em').textContent = sub; tiles[i].className = 'tile ' + (cls || ''); };
+  const lim = (d) => { const w = (d.rows || []).filter((x) => x.outcome === 'whole').map((x) => x.size), b = (d.rows || []).filter((x) => x.outcome !== 'whole').map((x) => x.size);
+    const bad = b.length ? Math.min(...b) : null; return [d.largest_whole != null ? d.largest_whole : Math.max(-1, ...w.filter((x) => bad == null || x < bad)), bad]; };
+  const d0 = ds[0], [good, bad] = d0 ? lim(d0) : [null, null];
+  set(0, 'Now', !T ? '–' : live ? (mt.stage === 'speed' ? 'speed' : `round ${mt.round || 1}`) : 'done', mt.stage === 'speed' ? 'what fragmenting costs' : 'probing sizes');
+  set(1, 'Largest whole', good != null && good >= 0 ? `${good} B` : '–', `user packet${ds.length > 1 ? `, port ${d0.from} → ${d0.to}` : ''}`, good != null && good >= 0 ? 'good' : '');
+  set(2, 'First not whole', bad != null ? `${bad} B` : '–', bad != null && d0 ? (MTU_BADGE[(d0.rows.find((x) => x.size === bad) || {}).outcome] || ['', ''])[1] : 'user packet');
+  set(3, live && cur ? 'Speed step' : 'Fragmenting costs', live && cur ? `${cur.rate} %` : d0 && d0.speed && d0.speed.cost_pct != null ? `${d0.speed.cost_pct} %` : '–',
+    live && cur ? `${cur.size} B${cur.pieces > 1 ? `, ${cur.pieces} pieces` : ''}` : 'of the packets per second');
+  const st = $('#burstSteps');
+  st.hidden = !T;
+  if (T) st.innerHTML = `<ol class="rfcparts">${['Probe sizes, then byte by byte', ...(T.params.speed ? ['Cost of fragmenting'] : [])].map((k, i) => {
+    const at = mt.stage === 'speed' ? 1 : mt.stage === 'done' || T.phase === 'done' ? 9 : 0;
+    return `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${k}${i === at && live ? ` <small>${esc(S.message || '')}</small>` : ''}</li>`; }).join('')}</ol>`;
+  const el = $('#sweepResult');
+  if (!T || (!ds.length && !T.error && T.phase !== 'done')) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The GTP-U MTU test could not run', esc(T.error)); return; }
+  const done = T.phase === 'done', sm = T.summary || {};
+  const v = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i',
+    {pass: 'Every size crosses whole', fail: 'Big packets are lost', warn: 'Check the result'}[sm.status] || 'Tunnel MTU found', esc(sm.headline || '')) : '';
+  el.innerHTML = v + ds.map((d) => `<h3>Port ${d.from} → ${d.to}${d.path_mtu ? ` <span class="muted">(path MTU ${d.path_mtu} B)</span>` : ''}</h3><table>
+    <thead><tr><th>User packet</th><th>Frame with the tunnel</th><th>Arrived</th><th class="l">What happened</th></tr></thead>
+    <tbody>${mtuRuns(d.rows || []).map((x) => { const b = MTU_BADGE[x.outcome] || ['waiting', x.outcome];
+      return `<tr><th>${x.n > 1 ? `${x.size} – ${x.to} B <small class="muted">(${x.n} sizes)</small>` : `${x.size} B`}</th><td>${x.n > 1 ? `${x.frame} – ${x.frameTo}` : x.frame} B</td><td>${x.arrived} of ${(R && R.copies) || 5}${x.n > 1 ? ' each' : ''}</td>
+        <td class="l"><span class="badge ${b[0]}">${esc(b[1])}</span>${x.pieces > 1 ? ` <small>${x.pieces} pieces</small>` : ''}${x.icmp_mtu ? ` <small>MTU ${x.icmp_mtu}</small>` : ''}</td></tr>`; }).join('')}</tbody></table>
+    ${d.speed && d.speed.whole ? `<p class="help">Highest speed without loss: ${d.speed.whole.size} B whole ${d.speed.whole.rate} % of the line (${d.speed.whole.mpps.toFixed(3)} million packets/s),
+      ${d.speed.frag.size} B fragmented ${d.speed.frag.rate} % (${d.speed.frag.mpps.toFixed(3)} million packets/s)${d.speed.cost_pct != null ? ` — <b>${d.speed.cost_pct} % fewer packets per second</b>` : ''}.</p>` : ''}`).join('')
+    + `<div class="explain"><b>How it works:</b> ${(R && R.copies) || 5} marked packets of each size went through the tunnel slowly, and every port captured what arrived, so loss here is never for speed reasons.
+      The user packet is the IPv4 packet inside the tunnel; the frame adds 36 B of tunnel headers and Ethernet.
+      ${R && R.capture ? `<a href="/api/results/${encodeURIComponent(T.id)}/capture.pcap">Download the capture</a> (${int(R.capture.count)} frames, opens in Wireshark).` : ''}
+      ${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
 }
 
 // ------------------------------------------------------------------ is the tester the bottleneck?

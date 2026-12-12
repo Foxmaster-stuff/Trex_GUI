@@ -9,6 +9,23 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.35.0 (2026-12-12): GTP-U MTU and fragmentation
+
+**Added**
+- **GTP-U MTU and fragmentation**: on the GTP-U card, choose *MTU and fragmentation*. User packets of growing size
+  go through the tunnel, a few of each and slowly, and every port captures what arrives. The result is the largest
+  user packet that crosses in one piece, exact to the byte, and what happens to bigger ones:
+  - the tunnel packet is fragmented, or the user packet is fragmented before it goes into the tunnel
+    (with the number of pieces);
+  - it is dropped with ICMP "fragmentation needed" (with the MTU the device reports);
+  - it is dropped without a word. That is a black hole for full-size packets, and the test fails.
+  - Optional *Don't fragment*, as phones set it for TCP.
+  - If the device fragments, the test also measures **what fragmenting costs**: the highest speed without loss for
+    the largest whole size and the first fragmented one.
+  - Works through a router or firewall, or into a UPF (downlink, where the UPF adds the 36 B). The capture is kept
+    with the result. IPv4 only for now. *Not yet run with real traffic*: checked against simulated devices that
+    fragment either way, answer with ICMP, or drop.
+
 ## 1.34.0 (2026-12-12): mobile user plane (GTP-U)
 
 **Added**
