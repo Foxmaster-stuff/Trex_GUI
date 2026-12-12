@@ -484,6 +484,48 @@ class Pages(unittest.TestCase):
             self.H.branding.set_text({})
             self.engine.delete_result(r["id"])
 
+    def test_10_dark_mode(self):
+        bg = "getComputedStyle(document.body).backgroundColor"
+        self.open("/")
+        self.dt.js("localStorage.removeItem('trex-theme')")
+        self.open("/")
+        self.assertEqual(self.dt.js("document.documentElement.dataset.theme"), "light")      # follows the computer (light here)
+        light = self.dt.js(bg)
+        self.dt.js("document.querySelector('[data-theme-btn]').click()")
+        self.assertEqual(self.dt.js("document.documentElement.dataset.theme"), "dark")
+        self.assertEqual(self.dt.js("localStorage.getItem('trex-theme')"), "dark")
+        self.assertNotEqual(self.dt.js(bg), light)
+        self.assertEqual(self.dt.js("document.querySelector('[data-theme-btn]').textContent"), "☀️")
+        self.assertNoErrors("switching to dark")
+        try:
+            self.open("/")                                                            # remembered, and drawn dark from the start
+            self.assertEqual(self.dt.js("document.documentElement.dataset.theme"), "dark")
+            seen = self.dt.js(WALK)
+            self.assertIn("tab:results", seen)
+            self.assertNoErrors("the tester page in dark")
+            from test_compare import rec
+            r = rec(3, 9.2, device="FW-DARK")
+            self.engine.results.save(r)
+            rid = r["id"]
+            for page in ("/report?id=" + rid, "/manual", "/whatsnew", "/versions"):
+                with self.subTest(page=page):
+                    self.open(page)
+                    self.assertEqual(self.dt.js("document.documentElement.dataset.theme"), "dark")
+                    self.assertEqual(self.dt.js(bg), "rgb(15, 20, 32)")
+                    self.assertNoErrors(page + " in dark")
+            self.open("/report?id=" + rid)
+            self.dt.call("Emulation.setEmulatedMedia", media="print")                   # printing and the PDF stay light
+            try:
+                self.assertEqual(self.dt.js("getComputedStyle(document.querySelector('main')).backgroundColor"), "rgb(255, 255, 255)")
+                self.assertEqual(self.dt.js("getComputedStyle(document.body).color"), "rgb(29, 36, 51)")
+            finally:
+                self.dt.call("Emulation.setEmulatedMedia", media="")
+            self.dt.js("document.querySelector('[data-theme-btn]').click()")
+            self.assertEqual(self.dt.js("document.documentElement.dataset.theme"), "light")
+            self.engine.delete_result(rid)
+        finally:
+            self.dt.js("localStorage.removeItem('trex-theme')")
+
 
 if __name__ == "__main__":
     unittest.main()

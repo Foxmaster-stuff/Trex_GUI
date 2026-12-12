@@ -1,0 +1,99 @@
+/* The dark look for every page except the dashboard (which is always dark). theme.js sets <html data-theme="dark">.
+   Only on screen: printing and the PDF keep the light look. The light colours stay in app.css, report.css and friends;
+   this file only overrides them. */
+@media screen {
+html[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #0f1420; --card: #171e2d; --soft: #1c2435; --soft2: #232c40; --line: #2a3550; --line2: #3a4763;
+  --text: #e6eaf2; --muted: #9aa4b8; --faint: #6f7a90; --grid: #262f44;
+  --accent: #6b97ff; --accent-d: #5583f5; --accent-l: #1e2a48; --btn: #3d6ef0; --btn-h: #2f5fe0;
+  --ok: #3ccf6e; --ok-l: #12301f; --bad: #ff6b6b; --bad-l: #3b1c20; --warn: #f5a524; --warn-l: #33280f; --info-l: #1b2540;
+  --c0: #6b97ff; --c1: #f5a524; --chart-box: #1f2738; --chart-bad: #ff6b6b; --chart-run: #3c5594;
+}
+html[data-theme=dark] body { background: var(--bg); color: var(--text); }
+html[data-theme=dark] a { color: var(--accent); }
+
+/* buttons with white text keep a darker blue, so the text stays readable */
+html[data-theme=dark] .primary, html[data-theme=dark] button.primary, html[data-theme=dark] .seg button.on, html[data-theme=dark] #capPorts button.on,
+html[data-theme=dark] a.btnlink, html[data-theme=dark] .chips button.on {
+  background: var(--btn); border-color: var(--btn); color: #fff !important; }
+html[data-theme=dark] .primary:hover, html[data-theme=dark] button.primary:hover { background: var(--btn-h); }
+html[data-theme=dark] ol.steps li.running .ic, html[data-theme=dark] ol.steps li.info .ic, html[data-theme=dark] ul.findings li > span { background: var(--btn); }
+html[data-theme=dark] ol.steps li.pass .ic, html[data-theme=dark] .verdict.pass .ic { background: #1f8a46; }
+html[data-theme=dark] ol.steps li.fail .ic, html[data-theme=dark] ol.steps li.error .ic { background: #c62828; }
+html[data-theme=dark] ol.steps li.warn .ic { background: #a86400; }
+
+/* ---------------------------------------------------------------- the tester page (app.css) */
+html[data-theme=dark] input, html[data-theme=dark] select, html[data-theme=dark] textarea { background: var(--soft); color: var(--text); border-color: var(--line2); }
+html[data-theme=dark] .top, html[data-theme=dark] .card, html[data-theme=dark] dialog { background: var(--card); color: var(--text); }
+html[data-theme=dark] dialog { box-shadow: 0 20px 60px rgba(0, 0, 0, .6); }
+html[data-theme=dark] dialog::backdrop { background: rgba(0, 0, 0, .6); }
+html[data-theme=dark] .secondary, html[data-theme=dark] .tabs button, html[data-theme=dark] .seg button:not(.on), html[data-theme=dark] .chips button:not(.on),
+html[data-theme=dark] .cards button:not(.on), html[data-theme=dark] .unitsw button:not(.on), html[data-theme=dark] #capPorts button:not(.on),
+html[data-theme=dark] .pairchips button, html[data-theme=dark] .pairchips label, html[data-theme=dark] ol.steps li { background: var(--soft); color: var(--text); border-color: var(--line2); }
+html[data-theme=dark] .secondary:hover, html[data-theme=dark] .tabs button:hover { background: var(--soft2); }
+html[data-theme=dark] .tabs button.on { background: var(--accent-l); border-color: var(--accent); }
+html[data-theme=dark] .unitsw button.on { background: var(--accent-l); color: var(--text); }
+html[data-theme=dark] .port, html[data-theme=dark] .mixbox, html[data-theme=dark] .result thead th, html[data-theme=dark] table.res tr:hover td { background: var(--soft); }
+html[data-theme=dark] .port .led, html[data-theme=dark] .pairchips .led { background: #4a556c; box-shadow: 0 0 0 3px #232c40; }
+html[data-theme=dark] .port .led.up, html[data-theme=dark] .pairchips .led.up { background: #3ccf6e; box-shadow: 0 0 0 3px #12301f; }
+html[data-theme=dark] .wire { background: repeating-linear-gradient(90deg, #5c6780 0 8px, transparent 8px 12px); }
+html[data-theme=dark] .hw td code, html[data-theme=dark] .hw p code, html[data-theme=dark] code, html[data-theme=dark] pre,
+html[data-theme=dark] #dlgAuto pre { background: var(--soft2); color: var(--text); border-color: var(--line); }
+html[data-theme=dark] ol.steps li .ic, html[data-theme=dark] .badge.stopped, html[data-theme=dark] .badge.skipped, html[data-theme=dark] .badge.waiting,
+html[data-theme=dark] .ro-pill, html[data-theme=dark] .regress.same, html[data-theme=dark] .rfcparts li { background: var(--soft2); color: var(--muted); }
+html[data-theme=dark] .rfcparts li.done { background: var(--ok-l); color: var(--ok); }
+html[data-theme=dark] .rfcparts li.now { background: var(--accent-l); color: var(--accent); }
+html[data-theme=dark] .rfcparts li small, html[data-theme=dark] .cklist small, html[data-theme=dark] .testerbox small { color: var(--muted); }
+html[data-theme=dark] .modenote { color: #f5c97a; }
+html[data-theme=dark] ol.events li.bad, html[data-theme=dark] .testernote.limit, html[data-theme=dark] .testerbox.limit { background: var(--bad-l); }
+html[data-theme=dark] ol.events li.good { background: var(--ok-l); }
+html[data-theme=dark] .testernote, html[data-theme=dark] .testerbox { background: var(--warn-l); }
+html[data-theme=dark] .alerton { color: var(--ok); }
+html[data-theme=dark] .capnote, html[data-theme=dark] #dlgBackup .bkbox, html[data-theme=dark] .tform { background: var(--info-l); border-color: var(--line); }
+html[data-theme=dark] .regress.worse { border-color: #6b2a30; } html[data-theme=dark] .regress.better { border-color: #1f5434; }
+html[data-theme=dark] .cklist li, html[data-theme=dark] .captable { border-color: var(--line); }
+html[data-theme=dark] .cklist li > span { background: #5c6780; }
+html[data-theme=dark] .pill i { background: #5c6780; }
+html[data-theme=dark] .dut svg rect:first-child, html[data-theme=dark] svg [fill="#eef2f8"] { fill: var(--soft2); }
+
+/* ---------------------------------------------------------------- reports, manual, what's new, versions (report.css, manual.css) */
+html[data-theme=dark] .toolbar, html[data-theme=dark] main, html[data-theme=dark] .toc, html[data-theme=dark] .dlpop, html[data-theme=dark] .wn main { background: var(--card); }
+html[data-theme=dark] .manual main { background: var(--card); }
+html[data-theme=dark] main, html[data-theme=dark] .toc { box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+html[data-theme=dark] .dlpop { box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+html[data-theme=dark] .dlpop a:hover { background: var(--soft2); }
+html[data-theme=dark] .tcsv, html[data-theme=dark] button.secondary, html[data-theme=dark] .filebtn { border-color: var(--line2); }
+html[data-theme=dark] button.secondary { background: var(--soft); color: var(--text); }
+html[data-theme=dark] .dev input { background: transparent; border-color: transparent; }
+html[data-theme=dark] .dev input:hover, html[data-theme=dark] .dev input:focus,
+html[data-theme=dark] .tform select, html[data-theme=dark] .tform input.val, html[data-theme=dark] .toolbar .pick select { border-color: var(--line2); }
+html[data-theme=dark] .regress.worse, html[data-theme=dark] td.c-worse { background: var(--bad-l); color: #ff9a9a; }
+html[data-theme=dark] .regress.better, html[data-theme=dark] td.c-better { background: var(--ok-l); color: #7fe0a2; }
+html[data-theme=dark] tr.worse td { background: #2b171b; } html[data-theme=dark] tr.better td { background: #13261a; }
+html[data-theme=dark] .wtxt { color: var(--bad); } html[data-theme=dark] .btxt { color: var(--ok); }
+html[data-theme=dark] .tip, html[data-theme=dark] .wn .running { background: var(--info-l); }
+html[data-theme=dark] .diagram .dut { border-color: #8a94a6; }
+html[data-theme=dark] .diagram .wire { background: none; border-top-color: #5c6780; }
+html[data-theme=dark] dialog#dlgBrand { background: var(--card); color: var(--text); }
+html[data-theme=dark] .brlogo { background: #fff; }            /* logos are made for white paper: show them as they will print */
+html[data-theme=dark] header.rh .rlogo { background: #fff; padding: 6px 10px; border-radius: 6px; }
+/* the report charts are SVG with fixed colours: grid, text and boxes follow the theme */
+html[data-theme=dark] svg [fill="#5b6475"], html[data-theme=dark] svg [fill="#1d2433"] { fill: var(--muted); }
+html[data-theme=dark] svg [stroke="#e5e9f0"], html[data-theme=dark] svg [stroke="#e3e7ee"] { stroke: var(--grid); }
+html[data-theme=dark] svg [fill="#e3e7ee"] { fill: var(--soft2); }
+html[data-theme=dark] svg [stroke="#8a93a6"] { stroke: #6f7a90; }
+html[data-theme=dark] svg [stroke="#2b5fd9"] { stroke: var(--c0); } html[data-theme=dark] svg [fill="#2b5fd9"] { fill: var(--c0); }
+
+/* ---------------------------------------------------------------- sign-in page (login.css) */
+html[data-theme=dark] .login { background: var(--card); border-color: var(--line); box-shadow: 0 6px 24px rgba(0, 0, 0, .5); }
+html[data-theme=dark] .login p { color: var(--muted); }
+html[data-theme=dark] .login input { background: var(--soft); color: var(--text); border-color: var(--line2); }
+html[data-theme=dark] .login button { background: var(--btn); }
+html[data-theme=dark] .err { color: var(--bad); }
+
+/* the switch itself */
+.themebtn { background: none; border: 0; cursor: pointer; font-size: 16px; line-height: 1; padding: 6px 8px; border-radius: 6px; }
+.themebtn:hover { background: var(--soft2, #eef0f4); }
+}
+@media print { .themebtn { display: none !important; } }

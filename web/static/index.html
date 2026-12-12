@@ -6,6 +6,8 @@
 <title>TRex Traffic Tester</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/theme.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
 <header class="top">
@@ -24,6 +26,7 @@
     <a class="ghost dashlink" href="/manual" target="_blank" title="The full manual: every test explained, printable">📖 Manual</a>
     <button class="ghost" id="btnPw" title="Passwords, read-only access and https">🔒 Access</button>
     <span class="pill ro-pill" id="roPill" hidden title="You signed in with the read-only password">👁 Read-only</span>
+    <button type="button" class="themebtn" data-theme-btn>🌙</button>
     <button class="ghost" id="btnLogout">Sign out</button>
   </div>
 </header>

@@ -667,6 +667,16 @@ function setReadOnly() {
 }
 
 // ------------------------------------------------------------------ chart
+// chart colours follow the light / dark theme (theme.css sets the variables; theme.js says when it changes)
+const CC = {};
+function themeColors() {
+  const s = getComputedStyle(document.documentElement), v = (k, d) => s.getPropertyValue(k).trim() || d;
+  Object.assign(CC, {text: v('--text', '#1d2433'), muted: v('--muted', '#5b6475'), faint: v('--faint', '#8a94a6'), grid: v('--grid', '#e8ebf0'),
+    box: v('--chart-box', '#eef1f6'), boxLine: v('--line2', '#c9d0dc'), c0: v('--c0', '#2b5fd9'), c1: v('--c1', '#e07b00'),
+    ok: v('--ok', '#1f8a46'), bad: v('--chart-bad', '#d64545'), run: v('--chart-run', '#9db5ee')});
+}
+themeColors();
+const tc = (c) => ({'#2b5fd9': CC.c0, '#e07b00': CC.c1, '#1f8a46': CC.ok, '#d64545': CC.bad, '#9db5ee': CC.run, '#c9d0dc': CC.boxLine}[c] || c);
 function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
   const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
   if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
@@ -677,7 +687,7 @@ function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
   const step = niceStep((ymax || 1) * 1.1 / 4); const top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
   xmax = Math.max(xmax || 0, 10, ...series.flatMap((s) => s.pts.map(([x]) => x)));
   const X = (x) => L + x / xmax * w, Y = (y) => T + h - y / top * h;
-  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.lineWidth = 1;
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = CC.muted; g.strokeStyle = CC.grid; g.lineWidth = 1;
   g.textAlign = 'right'; g.textBaseline = 'middle';
   for (let v = 0; v <= top + 1e-9; v += step) {
     g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke();
@@ -689,13 +699,13 @@ function drawChart(canvas, series, xmax, ylabel = 'Gbit/s') {
   for (let v = 0; v <= xmax + 1e-9; v += xs) g.fillText(v >= 120 && xs % 60 === 0 ? `${v / 60} min` : `${v} s`, X(v), T + h + 8);
   series.forEach((s) => {
     if (!s.pts.length) return;
-    g.strokeStyle = s.color; g.lineWidth = s.ghost ? 5 : s.dash ? 2 : 2.4; g.setLineDash(s.dash ? [6, 4] : []);
+    g.strokeStyle = tc(s.color); g.lineWidth = s.ghost ? 5 : s.dash ? 2 : 2.4; g.setLineDash(s.dash ? [6, 4] : []);
     g.globalAlpha = s.ghost ? 0.22 : 1; g.lineJoin = 'round';
     g.beginPath(); s.pts.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))); g.stroke();
   });
   g.setLineDash([]); g.globalAlpha = 1;
   if (!series.some((s) => s.pts.length && !s.ghost)) {
-    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillStyle = CC.faint; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
     g.fillText('The graph fills in when a test is running', L + w / 2, T + h / 2);
   }
 }
@@ -734,7 +744,7 @@ const fmtAxis = (v) => v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replace(/\
 function legend(el, items) {
   el.innerHTML = items.map((i) => i.ghost
     ? `<span data-ghost class="ghostkey${i.off ? ' off' : ''}" title="${i.off ? 'Click to show the last run of this same test' : 'The last run of this same test, for comparison. Click to hide it'}"><i style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}${i.off ? ' (hidden)' : ''}</span></span>`
-    : `<span style="color:${i.color}"><i class="${i.dash ? 'dash' : ''}" style="background:${i.color}"></i><span style="color:var(--muted)">${i.label}</span></span>`).join('');
+    : `<span style="color:${tc(i.color)}"><i class="${i.dash ? 'dash' : ''}" style="background:${tc(i.color)}"></i><span style="color:var(--muted)">${i.label}</span></span>`).join('');
 }
 
 // ------------------------------------------------------------------ render
@@ -1103,7 +1113,7 @@ function drawMinutes(canvas, ms, duration, kind) {
   const step = niceStep((ymax || 1) * 1.1 / 4), top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
   const xmax = Math.max(duration || 0, 600, ...ms.map((m) => m.end || m.t + 60));
   const X = (x) => L + x / xmax * w, Y = (y) => T + h - y / top * h;
-  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.lineWidth = 1;
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = CC.muted; g.strokeStyle = CC.grid; g.lineWidth = 1;
   g.textAlign = 'right'; g.textBaseline = 'middle';
   for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
   g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(kind === 'astf' ? 'conn/s' : pl, 0, 0); g.restore();
@@ -1114,13 +1124,13 @@ function drawMinutes(canvas, ms, duration, kind) {
   const c0 = getComputedStyle(document.documentElement).getPropertyValue('--c0').trim() || '#2b5fd9';
   ms.forEach((m) => {
     const bad = m.bad && m.bad.length;
-    g.fillStyle = bad ? '#d64545' : c0;
+    g.fillStyle = bad ? CC.bad : c0;
     const y = Y(val(m)), x = X(m.t);
     if (bad) g.fillRect(x, T, bw, h);                       // problem minutes: full-height red band
     else g.fillRect(x, y, bw, T + h - y);
   });
   if (!ms.length) {
-    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillStyle = CC.faint; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
     g.fillText('A bar appears for every minute once the long test runs', L + w / 2, T + h / 2);
   }
 }
@@ -1384,16 +1394,16 @@ function drawBurstBars(canvas, rows) {
   const val = (x) => 'max_ms' in x ? x.max_ms : Math.max(0, ...x.trials.filter((y) => y.passed).map((y) => y.frames / x.line_pps * 1000));
   const ymax = Math.max(rows.length ? 0.001 : 1, ...rows.map(val)), step = niceStep(ymax * 1.1 / 4), top = Math.max(step * 4, step * Math.ceil(ymax * 1.05 / step));
   const Y = (y) => T + h - y / top * h;
-  g.font = '12px system-ui, sans-serif'; g.fillStyle = '#5b6475'; g.strokeStyle = '#e8ebf0'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  g.font = '12px system-ui, sans-serif'; g.fillStyle = CC.muted; g.strokeStyle = CC.grid; g.textAlign = 'right'; g.textBaseline = 'middle';
   for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
   g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('ms at line rate', 0, 0); g.restore();
-  if (!rows.length) { g.textAlign = 'center'; g.fillStyle = '#8a94a6'; g.font = '14px system-ui, sans-serif'; g.fillText('A bar appears for each packet size', L + w / 2, T + h / 2); return; }
+  if (!rows.length) { g.textAlign = 'center'; g.fillStyle = CC.faint; g.font = '14px system-ui, sans-serif'; g.fillText('A bar appears for each packet size', L + w / 2, T + h / 2); return; }
   const bw = w / Math.max(rows.length, 4);
   rows.forEach((x, i) => {
     const v = val(x), cx = L + bw * i + bw * 0.2;
-    g.fillStyle = x.cap_reached ? '#1f8a46' : '#2b5fd9'; g.fillRect(cx, Y(v), bw * 0.6, T + h - Y(v));
-    g.fillStyle = '#1d2433'; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillText(v ? ms(v) : '', cx + bw * 0.3, Y(v) - 3);
-    g.fillStyle = '#5b6475'; g.textBaseline = 'top'; g.fillText(`${x.size} B`, cx + bw * 0.3, T + h + 8);
+    g.fillStyle = tc(x.cap_reached ? '#1f8a46' : '#2b5fd9'); g.fillRect(cx, Y(v), bw * 0.6, T + h - Y(v));
+    g.fillStyle = CC.text; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillText(v ? ms(v) : '', cx + bw * 0.3, Y(v) - 3);
+    g.fillStyle = CC.muted; g.textBaseline = 'top'; g.fillText(`${x.size} B`, cx + bw * 0.3, T + h + 8);
   });
 }
 
@@ -1404,26 +1414,26 @@ function drawBars(canvas, rows) {
   const L = 52, R = 12, T = 22, B = 34, w = W - L - R, h = H - T - B;
   g.font = '12px system-ui, sans-serif';
   if (!rows.length) {
-    g.fillStyle = '#8a94a6'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
+    g.fillStyle = CC.faint; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '14px system-ui, sans-serif';
     g.fillText('A bar appears here for each packet size as the sweep runs', L + w / 2, T + h / 2); return;
   }
   const ymax = Math.max(...rows.map((r) => r.line_gbps)), step = niceStep(ymax * 1.05 / 4), top = step * Math.ceil(ymax * 1.05 / step);
   const Y = (v) => T + h - v / top * h;
-  g.strokeStyle = '#e8ebf0'; g.fillStyle = '#5b6475'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  g.strokeStyle = CC.grid; g.fillStyle = CC.muted; g.textAlign = 'right'; g.textBaseline = 'middle';
   for (let v = 0; v <= top + 1e-9; v += step) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(L + w, Y(v)); g.stroke(); g.fillText(fmtAxis(v), L - 8, Y(v)); }
   g.save(); g.translate(13, T + h / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText('Gbit/s', 0, 0); g.restore();
   const slot = w / rows.length, bw = Math.min(56, slot * 0.6);
   rows.forEach((r, i) => {
     const x = L + slot * i + (slot - bw) / 2;
-    g.fillStyle = '#eef1f6'; g.fillRect(x, Y(r.line_gbps), bw, Y(0) - Y(r.line_gbps));                 // what the line allows
-    g.strokeStyle = '#c9d0dc'; g.strokeRect(x + .5, Y(r.line_gbps) + .5, bw - 1, Y(0) - Y(r.line_gbps) - 1);
+    g.fillStyle = CC.box; g.fillRect(x, Y(r.line_gbps), bw, Y(0) - Y(r.line_gbps));                 // what the line allows
+    g.strokeStyle = CC.boxLine; g.strokeRect(x + .5, Y(r.line_gbps) + .5, bw - 1, Y(0) - Y(r.line_gbps) - 1);
     const val = r.best ? r.best.rate / 100 * r.line_gbps : 0;
-    g.fillStyle = r.status === 'pass' && r.best && r.best.rate >= 99.99 ? '#1f8a46' : r.status === 'running' ? '#9db5ee' : '#2b5fd9';
+    g.fillStyle = tc(r.status === 'pass' && r.best && r.best.rate >= 99.99 ? '#1f8a46' : r.status === 'running' ? '#9db5ee' : '#2b5fd9');
     if (val) g.fillRect(x, Y(val), bw, Y(0) - Y(val));
-    g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillStyle = '#1d2433';
+    g.textAlign = 'center'; g.textBaseline = 'bottom'; g.fillStyle = CC.text;
     const lab = r.status === 'blocked' ? 'blocked' : r.status === 'running' ? '…' : r.best ? `${+r.best.rate.toFixed(1)} %` : '0 %';
     g.fillText(lab, x + bw / 2, Math.min(Y(val), Y(r.line_gbps)) - 3);
-    g.textBaseline = 'top'; g.fillStyle = '#5b6475'; g.fillText(`${r.size} B`, x + bw / 2, T + h + 8);
+    g.textBaseline = 'top'; g.fillStyle = CC.muted; g.fillText(`${r.size} B`, x + bw / 2, T + h + 8);
   });
 }
 
@@ -1894,6 +1904,7 @@ async function poll() {
   } finally { polling = false; }
 }
 window.addEventListener('resize', render);
+document.addEventListener('themechange', () => { themeColors(); render(); });
 poll(); setInterval(poll, 1000);
 
 // ------------------------------------------------------------------ backup, restore, cleanup

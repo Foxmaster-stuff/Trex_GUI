@@ -7,11 +7,14 @@
 <link rel="icon" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/report.css">
 <link rel="stylesheet" href="/static/manual.css">
+<link rel="stylesheet" href="/static/theme.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
 <div class="toolbar noprint">
   <a href="/">← Back to the tester</a>
   <span class="grow"></span>
+  <button type="button" class="themebtn" data-theme-btn>🌙</button>
   <button id="btnPrint" class="primary" onclick="window.print()">Print / Save as PDF</button>
 </div>
 
@@ -90,6 +93,8 @@
   <li><b>Pick a test</b> from the tabs, press <i>Start</i>, watch the graph. When the test ends a clear verdict appears: ✔ passed, ! warning, ✖ failed.</li>
   <li><b>Open the report</b> to print it, save it as PDF, download the numbers for Excel or add notes. Every result is kept under <i>Saved results</i>.</li>
 </ol>
+<p class="tip"><b>Light or dark:</b> the 🌙 / ☀️ button at the top of every page switches between a light and a dark look. Until you press it, the page follows your computer's setting;
+  after that your choice is remembered in this browser, for every page and tab. Printouts and PDFs are always light. The <a href="/dashboard">dashboard</a> is always dark.</p>
 <p class="tip">Not sure where to start? Run the <b>Quick health check</b> on the <i>Test suites</i> tab: in 2–3 minutes it shows whether the device forwards small, large and mixed packets and real connections.</p>
 
 <!-- ===================================================================== -->

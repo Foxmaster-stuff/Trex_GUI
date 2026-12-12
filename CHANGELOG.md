@@ -9,6 +9,14 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.29.0 (2026-12-12): dark mode
+
+**Added**
+- **Dark mode.** A 🌙 / ☀️ button at the top of the tester page, reports, the manual, what's new and version
+  comparisons switches between a light and a dark look. Until you press it, the page follows your computer's setting;
+  then your choice is remembered in this browser and every open tab follows. The live graphs and report charts change
+  with it. Printouts and PDFs always stay light. The dashboard stays dark as before.
+
 ## 1.28.0 (2026-12-12): your logo on reports
 
 **Added**

@@ -373,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("index.html" if self._authed() else "login.html")
         if p.startswith("/static/"):
             name = p[len("/static/"):]
-            if name in ("login.css", "app.css", "favicon.svg") or self._authed():
+            if name in ("login.css", "app.css", "favicon.svg", "theme.css", "theme.js") or self._authed():
                 return self._static(name)
             return self._send(401, {"error": "login required"})
         if p == "/api/status":
