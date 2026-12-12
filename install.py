@@ -33,6 +33,10 @@ SYSCTL_FILE = "/etc/sysctl.d/80-trex-hugepages.conf"
 SUDOERS_FILE = "/etc/sudoers.d/trex-web"
 UNIT_DIR = "/etc/systemd/system"
 TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
+HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
+# Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
+# the web page then refuses to install that version and asks for sudo ./install.sh instead.
+SYSTEM_SETUP = 1
 
 # Lowest ConnectX firmware known to work with the DPDK in TRex 3.x (older CX-5 firmware fails with
 # "Failed to register unique umem for all SQs").
@@ -640,8 +644,18 @@ def main():
     write(os.path.join(UNIT_DIR, "trex-web.service"), web_unit_text(user, trex_dir, args.web_port))
     cmds = ", ".join("/usr/bin/systemctl %s trex-%s.service" % (a, m)
                      for a in ("start", "stop", "restart") for m in ("stl", "astf"))
+    os.makedirs(HELPER_DIR, exist_ok=True)
+    shutil.copy2(os.path.join(APP_SRC, "updater.py"), os.path.join(HELPER_DIR, "updater.py"))
+    write(os.path.join(HELPER_DIR, "SETUP"), "%d\n" % SYSTEM_SETUP)
+    run(["chown", "-R", "root:root", HELPER_DIR])
+    os.chmod(HELPER_DIR, 0o755)
+    os.chmod(os.path.join(HELPER_DIR, "updater.py"), 0o755)
+    helper = ", ".join("/usr/bin/systemd-run --unit=trex-web-update --collect --quiet /usr/bin/python3 %s/updater.py %s"
+                       % (HELPER_DIR, a) for a in ("apply", "rollback"))
     sudo = "# Lets the TRex web interface switch the traffic engine mode, and nothing else.\n" \
-           "%s ALL=(root) NOPASSWD: %s\n" % (user, cmds)
+           "%s ALL=(root) NOPASSWD: %s\n" % (user, cmds) + \
+           "# Lets it install a tested version of its own files from the web page (the fixed helper in %s).\n" \
+           "%s ALL=(root) NOPASSWD: %s\n" % (HELPER_DIR, user, helper)
     write(SUDOERS_FILE + ".new", sudo, 0o440)
     if run(["visudo", "-cf", SUDOERS_FILE + ".new"], check=False).returncode != 0:
         os.remove(SUDOERS_FILE + ".new")

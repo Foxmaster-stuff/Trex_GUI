@@ -9,6 +9,23 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.31.0 (2026-12-12): update from the web page
+
+**Added**
+- **Update the tester from the web page.** *What's new → ⬆ Update the tester…*: choose the package file made by
+  `make-package.sh`, see its version and what changes, confirm with the full access password. The new version's own
+  tests run on the tester first; only if they pass is it installed and the page restarted, and if the new version
+  does not start within a minute the old one is put back by itself. *Go back to …* returns to the previous version.
+  Settings, results and the password are kept. Not while tests run or wait in the queue; not for read-only users or
+  API tokens.
+- A small fixed update helper, set up by `install.sh` outside the web page's folder, does the installing as root; it
+  only copies the web page's own files and never runs code from the package as root. Versions that change the system
+  setup are refused by the page and must be installed with `sudo ./install.sh`.
+
+**Changed**
+- Install this version once with `sudo ./install.sh --keep-trex-cfg`: it sets up the update helper. After that,
+  updates work from the web page.
+
 ## 1.30.0 (2026-12-12): real application traffic
 
 **Added**

@@ -115,7 +115,7 @@ Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 1
 - **Which port is which:** on the web page, open *Hardware: which network port is which* under the test setup. It lists every TRex port with its PCI address, Linux name, card, MAC address, firmware and live link state, so you can plug a cable in and see which port lights up. The ports are changed only through the installer, never from the web page: a wrong pick could cut the server off the network.
 - **Other ports on the same server:** run `sudo ./install.sh` again. Saved port settings (L2/L3, IPs) and the password are kept.
 - **New server:** clone the repo (or copy a package, see below) and install it. To keep the password and the port settings, also copy `/opt/trex-web/data/` from the old server before installing.
-- **Update the web interface:** `git pull` (or unpack a new package) and run `sudo ./install.sh --keep-trex-cfg`.
+- **Update the web interface:** from the web page (1.31.0 and later): *What's new → ⬆ Update the tester*, choose the package from `./make-package.sh`; it runs the new version's tests on the tester, installs, restarts, and puts the old version back if the new one does not start. Or over SSH: `git pull` (or unpack a new package) and run `sudo ./install.sh --keep-trex-cfg` (needed once to set up the web update, and for versions that change the system setup).
 
 ### Uninstall
 

@@ -290,6 +290,7 @@ def start_server():
     import backup
     import access
     import branding
+    import selfupdate
     conf = server.load_conf()
     server.set_password(conf, PASSWORD)
     H = server.Handler
@@ -300,6 +301,9 @@ def start_server():
     H.sched = automation.Scheduler(H.engine, DATA, H.queue)
     H.templates = automation.TemplateStore(H.engine, DATA)
     H.branding = branding.Branding(DATA)
+    H.updater = selfupdate.Updater(DATA, server.APP_VERSION, H.engine, H.queue)
+    H.updater.helper = os.path.join(DATA, "no-helper", "updater.py")       # tests set up their own helper
+    H.updater.prev_dir = os.path.join(DATA, "no-prev")
     H.house = backup.Housekeeping(DATA, H.engine.results)
     H.tls = access.Tls(DATA)
     srv = server.QuietServer(("127.0.0.1", 0), H)

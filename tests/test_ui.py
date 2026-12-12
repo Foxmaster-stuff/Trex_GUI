@@ -593,6 +593,59 @@ class Pages(unittest.TestCase):
             for t in self.H.templates.list():
                 self.H.templates.delete(t["id"])
 
+    def test_12_update_the_tester(self):
+        import test_selfupdate as TS
+        u = self.H.updater
+        saved = (u.helper, u.setup_file, u.prev_dir, u.sudo, u.helper_args, u.version)
+        tmp = tempfile.mkdtemp(dir=harness.TMP)
+        try:
+            self.open("/whatsnew#update")
+            self.assertTrue(self.dt.js("document.getElementById('dlgUpd').open"), "#update opens the dialog")
+            self.assertIn("install this tester once", self.dt.js("document.getElementById('updWhyNot').textContent"))
+            self.assertTrue(self.dt.js("document.getElementById('updPick').hidden"))
+            self.assertNoErrors("the update dialog without the helper")
+            TS.fake_tester(u, tmp, data=os.path.dirname(u.dir))
+            u.version = "1.0.0"
+            pkg = base64.b64encode(TS.package()).decode()
+            self.open("/whatsnew")
+            self.dt.js("document.getElementById('btnUpd').click()")
+            time.sleep(0.5)
+            self.assertFalse(self.dt.js("document.getElementById('updPick').hidden"))
+            # choosing the file = this upload, then the dialog shows what it found
+            self.dt.js("""(async () => { const b = Uint8Array.from(atob('%s'), (c) => c.charCodeAt(0));
+              await fetch('/api/update/upload', {method: 'POST', headers: {'Content-Type': 'application/gzip'}, body: b});
+              U = await updGet(); updRender(); })()""" % pkg)
+            time.sleep(0.5)
+            self.assertIn("version 9.9.9, newer than 1.0.0", self.dt.js("document.getElementById('updVer').textContent"))
+            self.assertIn("Something new", self.dt.js("document.getElementById('updChanges').textContent"))
+            self.assertEqual(self.dt.js("document.getElementById('updGo').textContent"), "Check and install 9.9.9")
+            self.dt.js("document.getElementById('updGo').click()")
+            time.sleep(0.3)
+            self.assertIn("password", self.dt.js("document.getElementById('updMsg').textContent"))
+            self.dt.js("document.getElementById('updPw').value = %s; document.getElementById('updGo').click()" % json.dumps(harness.PASSWORD))
+            for _ in range(100):
+                if "installed and running" in self.dt.js("document.getElementById('updResult').textContent"):
+                    break
+                time.sleep(0.2)
+            self.assertIn("Version 9.9.9 is installed and running", self.dt.js("document.getElementById('updResult').textContent"))
+            self.assertEqual(self.dt.js("document.querySelectorAll('#updSteps li.ok').length"), 5)
+            self.assertIn("Tests passed: ALL PASSED", self.dt.js("document.getElementById('updSteps').textContent"))
+            self.assertFalse(self.dt.js("document.getElementById('updReload').hidden"))
+            self.assertIn("go back to 1.0.0", self.dt.js("document.getElementById('updNow').textContent"))
+            self.assertNoErrors("an update from the web page")
+            with open(os.path.join(tmp, "trex-web", "VERSION")) as f:
+                self.assertEqual(f.read().strip(), "9.9.9")
+        finally:
+            if u.thread:
+                u.thread.join(10)
+            u.helper, u.setup_file, u.prev_dir, u.sudo, u.helper_args, u.version = saved
+            u.discard()
+            for n in ("status.json", "helper.json"):
+                try:
+                    os.remove(os.path.join(u.dir, n))
+                except OSError:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()

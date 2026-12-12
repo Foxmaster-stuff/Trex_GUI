@@ -26,6 +26,7 @@ import backup  # noqa: E402  (same folder, no TRex needed)
 import replay  # noqa: E402
 import export  # noqa: E402
 import branding  # noqa: E402
+import selfupdate  # noqa: E402
 from access import Tls  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -358,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         p = url.path
-        if p in ("/api/backup", "/api/alerts", "/api/access") and self._role() == "viewer":
+        if p in ("/api/backup", "/api/alerts", "/api/access", "/api/update") and self._role() == "viewer":
             return self._send(403, {"error": "Read-only access cannot see this"})
         if p == "/api/me":
             r = self._role()
@@ -520,6 +521,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "login required"})
             return self._send(200, self.sched.list())
+        if p == "/api/update":
+            if not self._cookie_authed():
+                return self._send(401, {"error": "Sign in on the page to update the tester"})
+            return self._send(200, self.updater.info())
         if p == "/api/branding":
             if not self._authed():
                 return self._send(401, {"error": "login required"})
@@ -596,6 +601,22 @@ class Handler(BaseHTTPRequestHandler):
             if not self._cookie_authed():
                 return self._send(401, {"error": "Sign in on the page to restore a backup"})
             return self._restore_upload()
+        if p == "/api/update/upload":
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+                return self._send(403, {"error": "cross-origin request refused"})
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/gzip":
+                return self._send(415, {"error": "Send the package as application/gzip"})
+            if not self._cookie_authed() or self._role() != "admin":
+                return self._send(401, {"error": "Sign in on the page with full access to update the tester"})
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n > selfupdate.MAX_PACKAGE:
+                self.close_connection = True
+                return self._send(400, {"error": "The file is larger than %d MB" % (selfupdate.MAX_PACKAGE // 1024 ** 2)})
+            try:
+                return self._send(200, self.updater.upload(self.rfile, n))
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
         if p == "/api/branding/logo":
             # raw picture upload; image content types cannot be sent cross-site without CORS, which this server never allows
             origin = self.headers.get("Origin")
@@ -739,6 +760,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "not found"})
             if p == "/api/schedules":
                 return self._send(200, self.sched.save(body))
+            if p.startswith("/api/update/"):
+                if not self._cookie_authed():
+                    return self._send(403, {"error": "Sign in on the page for this; API tokens cannot update the tester"})
+                act = p[len("/api/update/"):]
+                if act == "discard":
+                    self.updater.discard()
+                    return self._send(200, self.updater.info())
+                if act in ("apply", "rollback"):
+                    if login_role(self.conf, str(body.get("password", ""))) != "admin":
+                        time.sleep(1)
+                        return self._send(403, {"error": "Wrong password: type the full access password to confirm"})
+                    if act == "apply":
+                        return self._send(200, self.updater.apply(bool(body.get("allow_older"))))
+                    return self._send(200, self.updater.rollback())
+                return self._send(404, {"error": "not found"})
             if p == "/api/branding":
                 return self._send(200, self.branding.set_text(body))
             if p == "/api/branding/logo/delete":
@@ -835,6 +871,8 @@ def main():
     Handler.sched = Scheduler(Handler.engine, DATA, Handler.queue)
     Handler.templates = TemplateStore(Handler.engine, DATA)
     Handler.branding = branding.Branding(DATA)
+    Handler.updater = selfupdate.Updater(DATA, APP_VERSION, Handler.engine, Handler.queue)
+    Handler.updater.started()
     Handler.house = backup.Housekeeping(DATA, Handler.engine.results)
     Handler.tls = Tls(DATA)
     port = int(os.environ.get("TREX_WEB_PORT") or conf["port"])

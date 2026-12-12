@@ -19,7 +19,7 @@ sys.path.insert(0, HERE)
 def main():
     quick = "--quick" in sys.argv
     import harness
-    names = ["test_results", "test_engine", "test_y1564", "test_mac", "test_vlan", "test_compare", "test_templates", "test_branding", "test_realtraffic", "test_replay", "test_storage", "test_api", "test_queue", "test_export", "test_capture", "test_manual"] + ([] if quick else ["test_ui"])
+    names = ["test_results", "test_engine", "test_y1564", "test_mac", "test_vlan", "test_compare", "test_templates", "test_branding", "test_realtraffic", "test_selfupdate", "test_replay", "test_storage", "test_api", "test_queue", "test_export", "test_capture", "test_manual"] + ([] if quick else ["test_ui"])
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     t0 = time.time()
     print("TRex Traffic Tester tests (%s, %s)" % ("real TRex libraries" if harness.REAL_TREX else "without TRex",

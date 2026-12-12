@@ -75,7 +75,8 @@ html[data-theme=dark] .wtxt { color: var(--bad); } html[data-theme=dark] .btxt {
 html[data-theme=dark] .tip, html[data-theme=dark] .wn .running { background: var(--info-l); }
 html[data-theme=dark] .diagram .dut { border-color: #8a94a6; }
 html[data-theme=dark] .diagram .wire { background: none; border-top-color: #5c6780; }
-html[data-theme=dark] dialog#dlgBrand { background: var(--card); color: var(--text); }
+html[data-theme=dark] dialog#dlgBrand, html[data-theme=dark] dialog#dlgUpd { background: var(--card); color: var(--text); }
+html[data-theme=dark] #dlgUpd input[type=password] { background: var(--soft); border-color: var(--line2); }
 html[data-theme=dark] .brlogo { background: #fff; }            /* logos are made for white paper: show them as they will print */
 html[data-theme=dark] header.rh .rlogo { background: #fff; padding: 6px 10px; border-radius: 6px; }
 /* the report charts are SVG with fixed colours: grid, text and boxes follow the theme */

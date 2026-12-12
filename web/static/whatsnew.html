@@ -27,10 +27,44 @@
 <div class="toolbar noprint">
   <a href="/">← Back to the tester</a>
   <span class="grow"></span>
+  <button type="button" class="link" id="btnUpd" hidden title="Install a new version of the tester from its package file">⬆ Update the tester…</button>
   <a href="/manual">📖 Manual</a>
   <button type="button" class="themebtn" data-theme-btn>🌙</button>
   <button class="primary" onclick="window.print()">Print / Save as PDF</button>
 </div>
+<dialog id="dlgUpd">
+  <form method="dialog">
+    <h2>Update the tester</h2>
+    <p class="sub" id="updNow"></p>
+    <div class="updwarn" id="updWhyNot" hidden></div>
+    <div id="updPick">
+      <h3>1. Choose the new version</h3>
+      <p class="note">The package file, <code>trex-traffic-tester-&lt;version&gt;.tar.gz</code>, made with <code>./make-package.sh</code>. Nothing changes yet: it is only checked.</p>
+      <label class="filebtn">Choose the package file…<input type="file" id="updFile" accept=".tar.gz,.tgz,application/gzip"></label>
+    </div>
+    <div id="updPkg" hidden>
+      <div class="updver" id="updVer"></div>
+      <div class="updwarn" id="updWarn" hidden></div>
+      <details id="updChangesBox"><summary>What changes</summary><div class="updchanges" id="updChanges"></div></details>
+      <h3>2. Install it</h3>
+      <p class="note">First the new version's own tests run on this tester (about a minute). Only when they pass is it installed and the web page restarted.
+        If the new version does not start, the old one is put back by itself, and you can always go back to the previous version here.
+        Tests that are running or waiting in the queue must finish first. Settings, results and the password are kept.</p>
+      <label class="check" id="updOlderRow" hidden><input type="checkbox" id="updOlder"> Yes, go back to this older version</label>
+      <label>Your full access password, to confirm <input type="password" id="updPw" autocomplete="current-password"></label>
+    </div>
+    <ol class="updsteps" id="updSteps" hidden></ol>
+    <div id="updResult"></div>
+    <p class="formmsg" id="updMsg" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="link danger" id="updDiscard" hidden>Forget this package</button>
+      <span class="grow"></span>
+      <button class="secondary" value="cancel" formnovalidate id="updClose" autofocus>Close</button>
+      <button type="button" class="primary" id="updGo" hidden>Check and install</button>
+      <button type="button" class="primary" id="updReload" hidden>Reload the page</button>
+    </div>
+  </form>
+</dialog>
 <div class="wn"><main id="page"><p class="loading">Loading the release notes…</p></main></div>
 <script src="/static/whatsnew.js"></script>
 </body>
