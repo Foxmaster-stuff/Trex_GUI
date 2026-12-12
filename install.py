@@ -33,6 +33,9 @@ APP_DIR = "/opt/trex-web"
 DATA_DIR = os.path.join(APP_DIR, "data")
 TREX_CFG = "/etc/trex_cfg.yaml"
 SYSCTL_FILE = "/etc/sysctl.d/80-trex-hugepages.conf"
+# Keeping Linux off TRex's CPUs (kernel options isolcpus/rcu_nocbs; active after a reboot):
+GRUB_D_FILE = "/etc/default/grub.d/90-trex-cpus.cfg"     # Debian/Ubuntu: update-grub reads /etc/default/grub.d
+GRUBBY_STATE = "/etc/trex-cpu-isolation"                 # Fedora/RHEL/Rocky (grubby): the options we added, for removal
 SUDOERS_FILE = "/etc/sudoers.d/trex-web"
 UNIT_DIR = "/etc/systemd/system"
 TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
@@ -360,6 +363,161 @@ def plan_hugepages(want):
     die("This machine has %.1f GB RAM. TRex needs at least 6 GB." % mem_gb)
 
 
+# ----------------------------------------------------------------------------- CPU isolation
+def cpus_text(cpus):
+    """[1,2,3,5] -> '1-3,5'"""
+    out, cpus = [], sorted(set(cpus))
+    i = 0
+    while i < len(cpus):
+        j = i
+        while j + 1 < len(cpus) and cpus[j + 1] == cpus[j] + 1:
+            j += 1
+        out.append(str(cpus[i]) if i == j else "%d-%d" % (cpus[i], cpus[j]))
+        i = j + 1
+    return ",".join(out)
+
+
+def cfg_busy_cpus(cfg):
+    """The CPUs TRex keeps busy (latency thread and traffic threads) in a trex_cfg.yaml text. The control
+    thread is left out: it is mostly idle and Linux needs somewhere to run."""
+    cpus = set()
+    m = re.search(r"latency_thread_id:\s*(\d+)", cfg)
+    if m:
+        cpus.add(int(m.group(1)))
+    for m in re.finditer(r"threads:\s*\[([^\]]*)\]", cfg):
+        cpus.update(int(x) for x in m.group(1).split(",") if x.strip().isdigit())
+    return sorted(cpus)
+
+
+def isolation_args(cpus):
+    c = cpus_text(cpus)
+    return "isolcpus=%s rcu_nocbs=%s" % (c, c)
+
+
+def boot_method():
+    """How this machine's kernel options can be changed: 'grub.d' (Debian, Ubuntu), 'grubby' (Fedora, RHEL,
+    Rocky, Alma) or None (another boot loader setup: the installer only says what to add)."""
+    if tool("update-grub") and os.path.isdir(os.path.dirname(GRUB_D_FILE)):
+        return "grub.d"
+    if tool("grubby"):
+        return "grubby"
+    return None
+
+
+def isolation_now():
+    """The isolation options this installer set before (None if none)."""
+    m = re.search(r'(isolcpus=\S+ rcu_nocbs=[^"\s]+)', read(GRUB_D_FILE))
+    if m:
+        return m.group(1)
+    return read(GRUBBY_STATE) or None
+
+
+def set_isolation(want):
+    """Sets (want = 'isolcpus=... rcu_nocbs=...') or removes (want = None) the kernel options. Returns a message."""
+    have, method = isolation_now(), boot_method()
+    if have == want:
+        return None
+    if method == "grub.d" or os.path.exists(GRUB_D_FILE):
+        if want:
+            write(GRUB_D_FILE, "# Written by the TRex Traffic Tester installer: keeps Linux off the CPUs TRex uses.\n"
+                               "# Remove with: sudo ./install.sh --no-isolate-cpus (or delete this file and run update-grub)\n"
+                               'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' % want)
+        else:
+            os.remove(GRUB_D_FILE)
+        if run([tool("update-grub")], check=False).returncode != 0:
+            warn("update-grub failed: check %s" % GRUB_D_FILE)
+    elif method == "grubby":
+        grubby = tool("grubby")
+        if have:
+            run([grubby, "--update-kernel=ALL", "--remove-args=" + have], check=False)
+        if want:
+            run([grubby, "--update-kernel=ALL", "--args=" + want])
+            write(GRUBBY_STATE, want + "\n")
+        elif os.path.exists(GRUBBY_STATE):
+            os.remove(GRUBBY_STATE)
+    else:
+        return None
+    return want or "removed"
+
+
+def other_isolation():
+    """isolcpus set by someone else in the boot configuration, which the installer leaves alone. (The running
+    kernel's options are not looked at: they still show our own old value until the next reboot.)"""
+    ours = isolation_now() or ""
+    texts = [read("/etc/default/grub")] + [read(f) for f in sorted(glob.glob(os.path.join(os.path.dirname(GRUB_D_FILE), "*.cfg")))
+                                            if f != GRUB_D_FILE]
+    if tool("grubby") and not tool("update-grub"):
+        texts.append(run([tool("grubby"), "--info=DEFAULT"], check=False).stdout)
+    for text in texts:
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            m = re.search(r"isolcpus=[^\s\"']+", line)
+            if m and m.group(0) not in ours:
+                return m.group(0)
+    return None
+
+
+def virtual_machine():
+    """The hypervisor's name when this runs in a virtual machine, else ''."""
+    t = tool("systemd-detect-virt")
+    if not t:
+        return ""
+    r = run([t, "--vm"], check=False)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() != "none" else ""
+
+
+def cpu_isolation_step(args):
+    step("Keeping Linux off the CPUs TRex uses")
+    busy = cfg_busy_cpus(read(TREX_CFG))
+    online = cpulist(read("/sys/devices/system/cpu/online"))
+    have = isolation_now()
+    if args.isolate_cpus is False:
+        if have and set_isolation(None):
+            info("Removed (%s). Back to normal after the next reboot." % have)
+        else:
+            info("Not used (--no-isolate-cpus).")
+        return
+    if not busy:
+        info("Skipped: no TRex CPUs found in " + TREX_CFG)
+        return
+    if len(online) - len(busy) < 2:
+        info("Skipped: TRex uses almost every CPU, so Linux needs to share them.")
+        return
+    other = other_isolation()
+    if other:
+        info("Skipped: the kernel already has %s, set outside this installer." % other)
+        return
+    want = isolation_args(busy)
+    method = boot_method()
+    if not have and not args.isolate_cpus:
+        if args.yes or not sys.stdin.isatty() or not method:
+            info("Tip: add --isolate-cpus for steadier results at high rates. It keeps Linux's own work off "
+                 "CPUs %s (takes effect after a reboot)." % cpus_text(busy))
+            return
+        print("    TRex keeps CPUs %s busy. Linux can be kept off them for steadier results at high rates" % cpus_text(busy))
+        print("    (kernel options %s; takes effect after a reboot)." % want)
+        if input("    Do this? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+            info("Not changed. Add --isolate-cpus later to do it.")
+            return
+    if not method:
+        warn("This machine's boot setup is not GRUB with update-grub or grubby. Add these kernel options yourself, "
+             "then reboot: " + want)
+        return
+    msg = set_isolation(want)
+    active = want in read("/proc/cmdline")
+    if msg is None and active:
+        info("Already active: " + want)
+    elif msg is None:
+        info("Already set: %s. %sReboot to make it active.%s" % (want, B, N))
+    elif active:
+        info("Set (%s): %s. The running kernel already has it." % (method, want))
+    else:
+        info("Set (%s): %s. %sReboot to make it active.%s" % (method, want, B, N))
+        if have:
+            info("It was %s before: the TRex CPUs changed." % have)
+
+
 # ----------------------------------------------------------------------------- steps
 def find_trex(args):
     """The TRex folder to use: --download-trex, --trex-dir, the one in use (/opt/trex/current), the newest in
@@ -642,6 +800,12 @@ def main():
     ap.add_argument("--allow-trex-upload", action="store_true",
                     help="let the web page install a TRex file uploaded to it (for testers without internet). "
                          "TRex runs as root, so anyone with the full access password can then run code as root")
+    iso = ap.add_mutually_exclusive_group()
+    iso.add_argument("--isolate-cpus", dest="isolate_cpus", action="store_true", default=None,
+                     help="keep Linux off the CPUs TRex uses (kernel options isolcpus/rcu_nocbs, active after a reboot). "
+                          "Asked when run without --yes; once set, it is kept in step with the TRex CPUs")
+    iso.add_argument("--no-isolate-cpus", dest="isolate_cpus", action="store_false",
+                     help="remove that again")
     args = ap.parse_args()
 
     if os.geteuid() != 0:
@@ -734,6 +898,8 @@ def main():
         info("Wrote " + TREX_CFG + " (old one backed up next to it)")
         if not fw_ok and not args.force:
             die("Fix the firmware first (or add --force to install anyway).")
+
+    cpu_isolation_step(args)
 
     step("Reserving memory for TRex (hugepages)")
     pages = plan_hugepages(args.hugepages)
@@ -851,6 +1017,10 @@ def main():
     fw = firewall_hint(args.web_port)
     if fw:
         warn(fw)
+    vm = virtual_machine()
+    if vm:
+        print("\n    This tester is a virtual machine (%s). For full speed its CPUs and memory must be on the same\n"
+              "    CPU socket as its network ports on the host. If not done yet: run tools/kvm-host-tune.py on the host (see README)." % vm)
     print("\n    Change ports later:  sudo ./install.sh            (asks again)")
     print("    Uninstall:           sudo ./uninstall.sh")
 

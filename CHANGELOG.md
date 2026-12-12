@@ -9,6 +9,19 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.33.0 (2026-12-12): full speed on two-socket servers
+
+**Added**
+- **Keep Linux off TRex's CPUs**: the installer offers to add the kernel options `isolcpus` and `rcu_nocbs` for the CPUs
+  TRex uses (active after a reboot), for steadier results at high rates. `--isolate-cpus` does it without asking,
+  `--no-isolate-cpus` removes it. Later runs keep it in step with TRex's CPUs. Works with Debian/Ubuntu (`update-grub`) and
+  Fedora/RHEL/Rocky (`grubby`); otherwise it shows what to add. `uninstall.sh` removes it.
+- **`tools/kvm-host-tune.py`** for a tester in a virtual machine, run on the KVM host. It puts the VM on the CPU socket
+  of its network ports: every vCPU pinned to its own CPU there (hyperthread pairs kept together), its memory only from
+  that socket, optionally as hugepages reserved there at every boot (`--hugepages`). Other VMs and the host's own
+  services are kept off those CPUs. Shows the plan first, saves the VM's settings, and `--undo` puts everything back.
+- The installer says so when the tester is a virtual machine, and points to the host tool.
+
 ## 1.32.1 (2026-12-12): easier to find the updates
 
 **Changed**

@@ -8,6 +8,14 @@ systemctl stop trex-stl.service trex-astf.service 2>/dev/null || true
 rm -f /etc/systemd/system/trex-web.service /etc/systemd/system/trex-stl.service /etc/systemd/system/trex-astf.service \
       /etc/sudoers.d/trex-web /etc/sysctl.d/80-trex-hugepages.conf
 rm -rf /usr/local/lib/trex-web /opt/trex-web.prev /opt/trex-web.swap
+# kernel options that kept Linux off TRex's CPUs (install.sh --isolate-cpus); normal again after a reboot
+if [ -f /etc/default/grub.d/90-trex-cpus.cfg ]; then
+  rm -f /etc/default/grub.d/90-trex-cpus.cfg
+  update-grub >/dev/null 2>&1 || echo "Run update-grub to finish removing the TRex CPU isolation."
+fi
+if [ -f /etc/trex-cpu-isolation ] && command -v grubby >/dev/null; then
+  grubby --update-kernel=ALL --remove-args="$(cat /etc/trex-cpu-isolation)" && rm -f /etc/trex-cpu-isolation
+fi
 systemctl daemon-reload
 if [ "$1" = "--purge" ]; then
   rm -rf /opt/trex-web

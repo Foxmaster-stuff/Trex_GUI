@@ -94,11 +94,12 @@ The installer:
    - the line speed
    - `port_mtu: 9600`, so frames up to 9216 B work
    - CPU cores: 1 control and 1 latency core, plus the same number of traffic cores for every pair (up to 16, TRex requires an equal count), taken from the NUMA node that pair's ports are on
-4. Reserves hugepages (2–8 GB, depending on RAM).
-5. Installs the web app in `/opt/trex-web`, which runs as the `trexweb` user, plus these services:
+4. Offers to keep Linux off the CPUs TRex uses (kernel options `isolcpus` and `rcu_nocbs`; active after a reboot). This gives steadier results at high rates. It asks when run without `--yes`; `--isolate-cpus` does it without asking and `--no-isolate-cpus` removes it again. Once set, later runs keep it in step with TRex's CPUs. It works on Debian/Ubuntu (`/etc/default/grub.d/90-trex-cpus.cfg` + `update-grub`) and Fedora/RHEL/Rocky (`grubby`); with another boot setup the installer prints the options to add yourself.
+5. Reserves hugepages (2–8 GB, depending on RAM).
+6. Installs the web app in `/opt/trex-web`, which runs as the `trexweb` user, plus these services:
    - `trex-web`: the web page, started at boot
    - `trex-stl` / `trex-astf`: TRex in each mode. The web page switches between them.
-6. Starts TRex once to check that it works. If it fails, it explains why.
+7. Starts TRex once to check that it works. If it fails, it explains why.
 
 Non-interactive example:
 
@@ -108,7 +109,7 @@ sudo ./install.sh --ports 0000:3b:00.0,0000:3b:00.1 --yes                       
 sudo ./install.sh --ports 41:00.0,41:00.1,c1:00.0,c1:00.1 --yes                     # two pairs
 ```
 
-Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 100` (if the speed can't be detected), `--web-port 8080`, `--keep-trex-cfg`, `--proxy URL`, `--allow-trex-upload`. See `./install.sh --help`.
+Other options: `--cores N` (traffic cores per pair), `--hugepages N`, `--speed 100` (if the speed can't be detected), `--web-port 8080`, `--keep-trex-cfg`, `--proxy URL`, `--allow-trex-upload`, `--isolate-cpus` / `--no-isolate-cpus`. See `./install.sh --help`.
 
 If firewalld or ufw is active, the installer prints the command that opens the web port (it does not change the firewall itself).
 
@@ -148,7 +149,24 @@ sudo ./uninstall.sh --purge    # removes everything except TRex and /etc/trex_cf
   - ConnectX-6 / ConnectX-7 use the same mlx5 path. Keep their firmware current too. At 100–400G, TRex needs many traffic cores per pair (`--cores`) to reach line rate with small packets, and the card should sit in a PCIe slot wide enough for its speed.
 - **Realistic traffic with several pairs:** each pair uses the client/server ranges shifted by 1 in the first number (pair 2: 17.x clients, 49.x servers by default). The page lists the exact ranges, so you can add routes on the device.
 - **Intel (ixgbe, i40e, ice) and others.** TRex takes these ports away from Linux while it runs. Turn on the IOMMU first: add `intel_iommu=on iommu=pt` (or `amd_iommu=on`) to the kernel command line.
-- **Virtual machines.** Pass the NICs through as PCI devices. Pinning the VM's CPUs and using 1 GB hugepages on the host helps reach full speed.
+- **Virtual machines.** Pass the NICs through as PCI devices. Then tune the host (see below).
+
+### Tester in a virtual machine: tune the host
+
+On a server with two CPU sockets, every network card belongs to one socket (NUMA node). If the tester VM's vCPUs or memory are on the other socket, every packet crosses between them, and TRex reaches only part of its speed. The installer runs inside the VM and cannot see or change this, so it prints a reminder; the fix is `tools/kvm-host-tune.py`, run **on the KVM host** (copy it there; it needs only Python 3 and `virsh`):
+
+```sh
+sudo python3 kvm-host-tune.py Trex                                # shows what it would change, changes nothing
+sudo python3 kvm-host-tune.py Trex --apply --hugepages --restart   # do it (restarts the VM once)
+sudo python3 kvm-host-tune.py Trex --undo --restart                # put everything back
+```
+
+It finds the node of the ports passed through to the VM and then:
+- pins every vCPU to its own host CPU on that node, hyperthread pairs kept together (the VM sees cores with 2 threads), and QEMU's own threads to the other nodes;
+- takes the VM's memory only from that node; with `--hugepages`, as 2 MB hugepages reserved there, again at every boot (`trex-hugepages.service`);
+- keeps other VMs off that node (CPUs and, while they run, memory; skip with `--leave-others`) and the host's own services and logins too (`systemctl set-property … AllowedCPUs`, no reboot; skip with `--no-host-limit`).
+
+The VM's settings are saved in `/var/lib/trex-host-tune` first. Afterwards run `sudo ./install.sh` in the VM again, so TRex's CPU list matches the new vCPU layout. Running the tool again is harmless: it says when the VM is already set up.
 
 ## Troubleshooting
 
@@ -175,6 +193,7 @@ docs/                     feature reference and screenshots
 CHANGELOG.md              release notes: what changed in each version
 VERSION                   the current version
 tools/demo_data.py        sample results for trying out reports and the dashboard
+tools/kvm-host-tune.py    run on a KVM host: puts a tester VM on its network card's CPU socket
 ```
 
 ## Tests of the tester itself

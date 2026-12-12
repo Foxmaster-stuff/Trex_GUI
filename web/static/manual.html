@@ -603,6 +603,16 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
 <p>On other Linux distributions (Debian, RHEL/Rocky/Alma, Fedora, SUSE, Arch) the installer finds the system tools wherever they are and names the right install command
   (<code>apt</code>, <code>dnf</code>, <code>zypper</code>, <code>pacman</code> ...) for anything missing. Without TRex it downloads the newest release from Cisco
   (<code>--proxy URL</code> behind a proxy). If firewalld or ufw is active it tells you how to open the web port.</p>
+<h3>Full speed: CPUs and memory</h3>
+<p>The installer takes TRex's CPUs from the same CPU socket (NUMA node) as the network ports. It also offers to keep Linux off those CPUs
+  (kernel options <code>isolcpus</code>, active after a reboot), for steadier results at high rates: answer <i>Y</i>, or use <code>--isolate-cpus</code>
+  (<code>--no-isolate-cpus</code> removes it).</p>
+<p>If the tester is a <b>virtual machine</b>, the host decides where its vCPUs and memory really are. On the KVM host, run <code>tools/kvm-host-tune.py</code>
+  from the package: <code>sudo python3 kvm-host-tune.py &lt;VM name&gt;</code> shows the plan; add <code>--apply --hugepages --restart</code> to do it.
+  It pins the VM to the socket of its network ports, backs its memory with hugepages there, and keeps other VMs and the host's own work off those CPUs.
+  <code>--undo</code> puts everything back. Then run <code>sudo ./install.sh</code> in the VM again so TRex's CPU list matches.</p>
+<p class="tip"><b>Why it matters:</b> when the CPUs that send the packets are on the other socket from the network card, every packet crosses between the sockets.
+  The page's <i>Tester limit</i> warning then appears long before the device under test is the limit.</p>
 <h3>TRex versions</h3>
 <p>Press <b>⬆ Update</b> at the top of the page and follow <i>⚙ TRex engine</i>, or use the link in the <i>Hardware</i> panel. It shows the TRex version in use, the versions on this tester,
   and Cisco's newer releases with their release notes. With the full access password:</p>

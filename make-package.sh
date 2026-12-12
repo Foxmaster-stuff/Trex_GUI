@@ -10,5 +10,5 @@ fi
 mkdir -p dist
 tar czf "dist/trex-traffic-tester-$V.tar.gz" --transform "s,^,trex-traffic-tester-$V/," \
     --exclude='__pycache__' --exclude='web/data' \
-    README.md CHANGELOG.md LICENSE docs/FEATURES.md VERSION install.sh install.py uninstall.sh make-package.sh web tests
+    README.md CHANGELOG.md LICENSE docs/FEATURES.md VERSION install.sh install.py uninstall.sh make-package.sh tools/kvm-host-tune.py web tests
 echo "dist/trex-traffic-tester-$V.tar.gz"
