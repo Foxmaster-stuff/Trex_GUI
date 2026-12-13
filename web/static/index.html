@@ -103,6 +103,9 @@
     <button role="tab" id="tab-soak" aria-selected="false" data-tab="soak">
       <b>Long test</b><small>Hours or overnight, with alerts</small>
     </button>
+    <button role="tab" id="tab-route" aria-selected="false" data-tab="route">
+      <b>Routing</b><small>BGP and OSPF: route scale, convergence</small>
+    </button>
     <button role="tab" id="tab-suite" aria-selected="false" data-tab="suite">
       <b>Test suites</b><small>Several tests in a row, one report</small>
     </button>
@@ -992,6 +995,130 @@
   </section>
 
   <!-- ============ LONG TEST ============ -->
+  <!-- ============ ROUTING ============ -->
+  <section class="panel" id="panel-route" role="tabpanel" hidden>
+    <form class="card settings" id="routeForm">
+      <h2>1. Choose the routing test</h2>
+      <p class="sub">The tester talks BGP or OSPF to the router under test, announces many prefixes and sends traffic to every one of them.
+        What arrives shows which routes the router really forwards, not only which it has learned, and how fast it changes them.</p>
+      <div class="field">
+        <label>What do you want to find out?</label>
+        <div class="cards stack" data-name="rtest">
+          <button type="button" data-v="scale" class="on"><b>Route scale</b><small>Announces 1,000, then 10,000, 50,000 … prefixes: how long until traffic reaches every one, how many routes per second the router installs, and how many it forwards at most</small></button>
+          <button type="button" data-v="converge"><b>Convergence</b><small>A primary and a backup peer announce the same prefixes. The primary withdraws its routes, closes its session or goes silent: how long until all traffic takes the backup, and what returning costs</small></button>
+        </div>
+      </div>
+      <div class="field">
+        <label>Protocol</label>
+        <div class="seg" data-name="rproto"><button type="button" data-v="bgp" class="on">BGP</button><button type="button" data-v="ospf">OSPF</button></div>
+      </div>
+      <p class="help" id="routeTopo"></p>
+
+      <div class="field pairfield" hidden>
+        <label>Port pair to use</label>
+        <div class="pairchips" data-form="route"></div>
+        <p class="help">The routing tests use one pair: the first selected.</p>
+      </div>
+
+      <div class="field r-bgp">
+        <label>AS numbers</label>
+        <div class="row"><span class="unit">tester</span><input type="number" id="rLocalAs" value="65001" min="1" max="4294967295" style="width:120px">
+          <span class="unit">router</span><input type="number" id="rPeerAs" value="65000" min="1" max="4294967295" style="width:120px"></div>
+        <p class="help">The same number on both sides makes it iBGP. The tester announces its routes with itself as next hop.</p>
+      </div>
+      <div class="field r-ospf" hidden>
+        <label>OSPF</label>
+        <div class="row"><span class="unit">area</span><input id="rArea" value="0" style="width:110px">
+          <span class="unit">hello</span><input type="number" id="rHello" value="10" min="1" max="65535" style="width:70px">
+          <span class="unit">dead</span><input type="number" id="rDead" value="40" min="2" max="65535" style="width:70px"><span class="unit">s</span></div>
+        <div class="seg" data-name="rnet" style="margin-top:8px"><button type="button" data-v="broadcast" class="on">Broadcast network</button><button type="button" data-v="ptp">Point-to-point</button></div>
+        <p class="help">Area, timers and network type must be the same as on the router's interface, or the neighbours never become full. The tester's routes are external (E2).</p>
+      </div>
+
+      <div class="field r-scale">
+        <label for="rMax">Most routes to announce</label>
+        <div class="row"><input type="number" id="rMax" value="100000" min="1000" max="2000000" style="width:130px"><span class="unit">routes</span>
+          <div class="chips"><button type="button" data-rmax="100000">100k</button><button type="button" data-rmax="500000">500k</button><button type="button" data-rmax="1000000">1M</button><button type="button" data-rmax="2000000">2M</button></div></div>
+        <p class="help" id="rSteps"></p>
+      </div>
+      <div class="field r-conv" hidden>
+        <label for="rRoutes">Routes</label>
+        <div class="row"><input type="number" id="rRoutes" value="10000" min="1" max="2000000" style="width:130px"><span class="unit">announced by both peers</span></div>
+      </div>
+      <div class="field r-conv check" hidden>
+        <label>Failures to test, one after the other</label>
+        <label><input type="checkbox" id="rEvWithdraw" checked> The primary withdraws its routes <span class="muted">(a policy change)</span></label>
+        <label><input type="checkbox" id="rEvClose" checked> The primary closes its session <span class="muted">(BGP notification / OSPF flushes its routes)</span></label>
+        <label><input type="checkbox" id="rEvSilent" checked> The primary goes silent <span class="muted">(a dead peer: only the hold or dead timer notices)</span></label>
+        <p class="help">Each failure: steady traffic, the failure, until every prefix arrives via the backup, then the primary comes back. As in RFC 7747, traffic still sent the old way counts as lost: in a real failure that way is gone.</p>
+      </div>
+
+      <details class="adv">
+        <summary>Addresses and traffic</summary>
+        <div class="field">
+          <label for="rPrefix">First prefix</label>
+          <input id="rPrefix" value="20.0.0.0/24" style="width:180px">
+          <p class="help">The prefixes follow on from it (20.0.0.0/24, 20.0.1.0/24, …). Traffic goes to the .1 address of each.</p>
+        </div>
+        <div class="field">
+          <label for="rNode">The tester's routing address <span class="muted">(optional)</span></label>
+          <div class="row"><input id="rNode" placeholder="automatic" style="width:160px"><span class="unit">/</span><input type="number" id="rSubnet" value="24" min="8" max="30" style="width:60px">
+            <span class="unit">router</span><input id="rNeighbor" placeholder="the port's gateway" style="width:160px"></div>
+          <p class="help">BIRD gets its own address next to the port's (by default the port's address + 1), with its own MAC address.</p>
+        </div>
+        <div class="field r-conv" hidden>
+          <label for="rBackup">The backup peer's address <span class="muted">(optional)</span></label>
+          <div class="row"><input id="rBackup" placeholder="automatic" style="width:160px"><span class="unit">router</span><input id="rBackupNb" placeholder="the port's gateway" style="width:160px"></div>
+        </div>
+        <div class="field r-bgp">
+          <label for="rHold">BGP hold time</label>
+          <div class="row"><input type="number" id="rHold" value="9" min="3" max="65535" style="width:80px"><span class="unit">s (keepalive a third of it)</span></div>
+          <p class="help">The router agrees on the shorter of its own and this one. It decides how long a silent peer takes to notice.</p>
+          <label for="rPassword" style="margin-top:8px">BGP password <span class="muted">(optional, TCP MD5)</span></label>
+          <input id="rPassword" type="password" autocomplete="off" style="width:200px">
+        </div>
+        <div class="field">
+          <label for="rPps">Traffic</label>
+          <div class="row"><input type="number" id="rPps" value="0" min="0" max="20000000" style="width:120px"><span class="unit">packets/s (0 = about one per prefix per second), of</span>
+            <input type="number" id="rSize" value="128" min="64" max="1518" style="width:80px"><span class="unit">B</span></div>
+          <p class="help">The routing mode counts packets in software, so keep this to a few million packets per second at most.</p>
+        </div>
+        <div class="field">
+          <label for="rWait">Wait at most</label>
+          <div class="row"><input type="number" id="rWait" value="120" min="10" max="3600" style="width:90px"><span class="unit">s per step for traffic to reach every prefix</span></div>
+        </div>
+        <div class="field r-conv" hidden>
+          <label for="rSteady">Steady traffic before each failure</label>
+          <div class="row"><input type="number" id="rSteady" value="10" min="3" max="600" style="width:90px"><span class="unit">s</span></div>
+        </div>
+      </details>
+
+      <p class="estimate" id="routeEstimate"></p>
+      <div class="go">
+        <button type="submit" class="primary big" id="routeStart">▶ Start routing test</button>
+        <button type="button" class="schedbtn" data-form="routeForm" title="Run these settings later or regularly">🕑 Schedule…</button>
+        <button type="button" class="schedbtn queuebtn" data-form="routeForm" title="Run these settings after the tests that are running or waiting">＋ Add to queue</button>
+        <button type="button" class="schedbtn tplbtn" data-form="routeForm" title="Keep these settings under a name, to run or fill in again later">📋 Save as template…</button>
+        <button type="button" class="danger big" id="routeStop" hidden>■ Stop</button>
+      </div>
+      <p class="formmsg" id="routeMsg" role="alert"></p>
+    </form>
+
+    <div class="card live">
+      <h2>2. Watch the results</h2>
+      <div class="progress" id="routeProg" hidden><div></div><span></span></div>
+      <div class="tiles">
+        <div class="tile"><small>Now</small><b id="rT0">–</b><em id="rT0s">&nbsp;</em></div>
+        <div class="tile"><small id="rT1l">Traffic arriving</small><b id="rT1">–</b><em id="rT1s">of the prefixes</em></div>
+        <div class="tile"><small id="rT2l">Routes forwarded</small><b id="rT2">–</b><em id="rT2s">&nbsp;</em></div>
+        <div class="tile"><small id="rT3l">Installed per second</small><b id="rT3">–</b><em id="rT3s">&nbsp;</em></div>
+      </div>
+      <div class="chart" id="routeChartBox"><svg id="routeChart" viewBox="0 0 600 160" preserveAspectRatio="none" aria-label="Share of the traffic arriving, over time"></svg></div>
+      <div class="legend" id="routeLegend"></div>
+      <div id="routeResult" class="result" hidden></div>
+    </div>
+  </section>
+
   <section class="panel" id="panel-soak" role="tabpanel" hidden>
     <form class="card settings" id="soakForm">
       <h2>1. Set up the long test</h2>

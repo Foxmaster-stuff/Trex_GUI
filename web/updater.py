@@ -357,7 +357,7 @@ def unit_log(unit, n=30):
 
 
 def stop_trex():
-    sysctl("stop", "trex-stl.service", "trex-astf.service")
+    sysctl("stop", "trex-stl.service", "trex-astf.service", "trex-route.service")
     end = time.time() + 40
     while rpc_open() and time.time() < end:
         time.sleep(0.5)

@@ -23,6 +23,7 @@ What changed in each version: [release notes](CHANGELOG.md).
 | Are the VLANs on a switch kept apart? | **VLAN separation**: allowed VLANs get through in the same VLAN, blocked ones don't, nothing leaks; optional native-VLAN and VLAN-hopping checks |
 | How fast does a UPF or an N3 / S1-U path forward GTP-U? How many tunnels? | **Mobile user plane (GTP-U)**: highest speed per packet size inside GTP-U tunnels, and tunnel scale (1,000 tunnels up to millions) without loss; through a router/firewall or into a UPF |
 | Which user packets fit through the GTP-U tunnel? | **GTP-U MTU and fragmentation**: the largest user packet that crosses in one piece, exact to the byte; whether bigger ones are fragmented (outer or inner), dropped with ICMP or silently, and what fragmenting costs in packets per second |
+| How many BGP / OSPF routes does a router really forward? How fast does it converge? | **Routing**: TRex's BIRD peers with the router and announces 1,000 up to 2,000,000 prefixes with traffic to every one: routes forwarded, routes installed per second, removal time; and convergence to a backup peer when the primary withdraws, closes its session or goes silent (RFC 7747 style) |
 | Does voice and video survive a full link? | **Priority traffic (QoS)**: 2–4 DSCP classes, loss and delay per class |
 | How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
 | Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |
@@ -70,7 +71,7 @@ and the results are shown per direction plus a total.
 ```
 
 The installer sets up TRex (`/etc/trex_cfg.yaml`, hugepages, CPU cores), and runs three systemd services: `trex-web` (this page)
-and `trex-stl` / `trex-astf` (TRex in packet or connection mode; the page switches between them as needed).
+and `trex-stl` / `trex-astf` / `trex-route` (TRex in packet, connection or routing mode; the page switches between them as needed).
 
 ## Install
 
@@ -100,7 +101,7 @@ The installer:
 5. Reserves hugepages (2–8 GB, depending on RAM).
 6. Installs the web app in `/opt/trex-web`, which runs as the `trexweb` user, plus these services:
    - `trex-web`: the web page, started at boot
-   - `trex-stl` / `trex-astf`: TRex in each mode. The web page switches between them.
+   - `trex-stl` / `trex-astf` / `trex-route`: TRex in each mode. The web page switches between them. The routing mode is TRex in software mode with BIRD and the Linux-based stack; its config `/etc/trex_cfg_route.yaml` is made from `/etc/trex_cfg.yaml` at every start.
 7. Starts TRex once to check that it works. If it fails, it explains why.
 
 Non-interactive example:
@@ -174,7 +175,7 @@ The VM's settings are saved in `/var/lib/trex-host-tune` first. Afterwards run `
 
 | Symptom | What to do |
 |---|---|
-| Page says "Engine problem" | `journalctl -u trex-stl -n 50` (or `trex-astf`) |
+| Page says "Engine problem" | `journalctl -u trex-stl -n 50` (or `trex-astf`, `trex-route`) |
 | "Ports 0 and 1 have no link" | Check the cables and SFP modules. The green dots on the page show link. |
 | L3: "Gateway did not answer" | Check the device's IP on that cable, and the TRex port IP / gateway in *Change port settings* |
 | Forgot the password | `sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password`, then `sudo systemctl restart trex-web` |

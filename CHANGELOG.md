@@ -9,6 +9,27 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.36.0 (2026-12-13): routing tests (BGP and OSPF)
+
+**Added**
+- **Routing** tab. The tester talks BGP or OSPF to the router under test through the BIRD daemon that comes with TRex.
+  It announces many prefixes and sends traffic to every one of them, so the results show which routes the router
+  really forwards, not only which it has learned.
+  - **Route scale:** 1,000, 10,000, 50,000 … up to 2,000,000 prefixes, step by step. For each step: how long until
+    traffic reaches every prefix, and how many routes per second the router installs. Also how many it forwards at
+    most, including when a maximum-prefix limit takes the session down, and how fast it removes them all again.
+  - **Convergence:** a primary and a backup peer announce the same prefixes. The primary withdraws its routes,
+    closes its session or goes silent (a dead peer, noticed only by the hold or dead timer). Measured: how long
+    until all traffic takes the backup, the average outage per prefix (counted as in RFC 7747), and whether the way
+    back loses anything.
+  - The page shows what to configure on the router: neighbours and AS numbers, or the OSPF area and timers.
+- A third traffic engine mode, **Routing**, which the page switches to by itself (about 20 seconds). It is TRex in
+  software mode with BIRD, so keep the traffic to a few million packets per second.
+
+**Note:** this version adds a service and a sudo rule, so install it with `sudo ./install.sh`, not from the web page.
+IPv4 only for now. *Not yet run against a real router*: the BIRD configurations were checked against a second BIRD
+acting as the router, the TRex calls on the tester, and the whole test against a simulated router.
+
 ## 1.35.0 (2026-12-12): GTP-U MTU and fragmentation
 
 **Added**

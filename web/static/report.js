@@ -10,12 +10,13 @@ const pct = (x) => (x == null ? '–' : x === 0 ? '0 %' : x < 0.001 ? (+x).toExp
 const us = (x) => (x == null ? '–' : num(x, 1) + ' µs');
 const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'});
 function secs(s) {
+  if (s > 0 && s < 10 && s % 1) return `${s.toFixed(1)} s`;
   s = Math.round(s || 0);
   if (s < 60) return `${s} s`;
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -196,6 +197,17 @@ function settings(kind, p) {
     if (p.throughput !== false) rows.push(['Throughput', `${(p.sizes || []).map((x) => x + ' B').join(', ')} with ${int(p.tunnels)} tunnels: ${p.method === 'fixed' ? `${p.rate} % of the line` : `search to within ${p.precision} % of the line`}, ${secs(p.trial)} per step`]);
     if (p.scale) rows.push(['Tunnel scale', `${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step, 1,000 tunnels and 4 times more each step up to ${int(p.scale_max)}, then narrowed in`]);
     rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None'], ['Delay measured', p.latency && !upf ? 'Yes' : upf ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
+  } else if (kind === 'routing') {
+    const bgp = p.protocol !== 'ospf', conv = p.test === 'converge';
+    rows.push(['Test', conv ? 'convergence: a primary and a backup peer, the primary fails' : 'route scale: more and more prefixes, until traffic does not reach every one'],
+      ['Protocol', bgp ? `BGP: tester AS ${p.local_as}, router AS ${p.peer_as}${p.local_as === p.peer_as ? ' (iBGP)' : ' (eBGP)'}, hold time ${p.hold} s${p.password ? ', TCP MD5 password' : ''}`
+        : `OSPF area ${esc(p.area)}, hello ${p.hello} s, dead ${p.dead} s, ${p.net_type === 'ptp' ? 'point-to-point' : 'broadcast'}; the routes are external (E2)`],
+      ['Ports', `port ${p.traffic_port} sends the traffic; BIRD on port ${p.routing_port} at ${esc(p.node)}/${p.subnet}, router ${esc(p.neighbor)}${conv ? `; backup peer on port ${p.traffic_port} at ${esc(p.backup)}, router ${esc(p.backup_neighbor)}` : ''}`],
+      ['Prefixes', `/${p.plen} from ${esc(p.prefix)}, traffic to the .1 address of each`],
+      [conv ? 'Routes' : 'Steps', conv ? int(p.routes) : (p.steps || []).map((x) => int(x)).join(', ')]);
+    if (conv) rows.push(['Failures', (p.events || []).map((e) => ({withdraw: 'the primary withdraws its routes', close: 'it closes its session', silent: 'it goes silent'})[e] || e).join('; ')],
+      ['Before each failure', `${secs(p.steady)} of steady traffic`]);
+    rows.push(['Traffic', `${int(p.pps)} packets/s of ${p.size} B`], ['Longest wait', `${secs(p.wait)} per step`]);
   } else if (kind === 'gtpmtu') {
     const upf = p.setup === 'upf', way = {ab: 'uplink only', ba: 'downlink only', '0to1': 'uplink only', '1to0': 'downlink only'}[p.direction] || 'uplink and downlink';
     rows.push(['Device under test', upf ? `the UPF (N3 address ${esc(p.upf)}): plain packets in on N6, tunnels out on N3` : 'on the path of the tunnels (both sides send and receive GTP-U)'],
@@ -349,6 +361,37 @@ function mtuSection(p, r) {
     Every probe is marked, so a fragmented packet is recognised by its first piece and the others by their IP identification. Probes are sent slowly, so loss here is never for speed reasons.
     ${ds.some((d) => d.above === 'outer') ? 'When the tunnel packet is fragmented, the receiving end must reassemble it before it can read the tunnel, which many UPFs and gNBs do slowly or not at all.' : ''}</p>`;
   if (r.capture) o += `<p class="noprint"><a href="/api/results/${encodeURIComponent(window.REC_ID || '')}/capture.pcap">Download the capture</a> (${int(r.capture.count)} frames, pcap for Wireshark).</p>`;
+  return o;
+}
+
+function routeSection(p, r) {
+  if (r.error) return `<p class="err" style="text-align:left;padding:0">${esc(r.error)}</p>`;
+  const tl = (x) => { const pts = (x || []).filter((y) => y[1] != null); if (pts.length < 2) return '';
+    const t1 = Math.max(1, pts[pts.length - 1][0]), X = (t) => 40 + t / t1 * 650, Y = (v) => 110 - v * 100;
+    const pl = (i, c) => `<polyline fill="none" stroke="${c}" stroke-width="1.5" points="${pts.filter((y) => y[i] != null).map((y) => `${X(y[0]).toFixed(1)},${Y(y[i]).toFixed(1)}`).join(' ')}"/>`;
+    return `<svg viewBox="0 0 700 130" style="width:100%;max-width:700px;height:auto"><text x="0" y="14" font-size="10">100 %</text><text x="0" y="112" font-size="10">0 %</text>
+      <line x1="40" x2="690" y1="${Y(1)}" y2="${Y(1)}" stroke="#ccc" stroke-dasharray="3 3"/><line x1="40" x2="690" y1="${Y(0)}" y2="${Y(0)}" stroke="#ccc"/>${pl(1, '#2b5fd9')}${pts.some((y) => y[3] != null) ? pl(3, '#1f8a46') : ''}
+      <text x="690" y="126" font-size="10" text-anchor="end">${secs(t1)}</text></svg>`; };
+  let o = r.connect ? `<p class="note">${p.protocol === 'ospf' ? 'OSPF' : 'BGP sessions up'}${r.connect.secs ? ` after ${secs(r.connect.secs)}` : ''}; traffic to the first prefix arrived after ${secs(r.connect.first_route_s)}.</p>` : '';
+  if (p.test !== 'converge') {
+    const st = r.steps || [];
+    o += `<table><thead><tr><th class="n">Routes</th><th class="n">Added</th><th class="n">Every prefix reached after</th><th class="n">Installed per second</th><th class="n">Best share</th><th>Result</th></tr></thead><tbody>
+      ${st.map((x) => `<tr><td class="n">${int(x.routes)}</td><td class="n">${int(x.added)}</td><td class="n">${x.secs != null ? secs(x.secs) : '–'}</td><td class="n">${x.rate && x.added >= 10000 ? int(x.rate) : '–'}</td><td class="n">${pct(100 * (x.best || 0))}</td>
+        <td>${x.full ? 'all forwarded' : x.dropped ? '<span class="worse">the session went down</span>' : `<span class="worse">about ${int(x.est)} forwarded</span>`}</td></tr>`).join('')}</tbody></table>`;
+    if (r.removal && r.removal.secs != null) o += `<p class="note">Withdrawing all ${int(r.removal.routes)} routes: no prefix had traffic any more after ${secs(r.removal.secs)}.</p>`;
+    o += `<p class="note">Traffic goes to the .1 address of every announced prefix, evenly, at ${int(p.pps)} packets/s, so the share that arrives is the share of prefixes the router forwards.
+      A step counts once that share stays at 100 % for 3 seconds, timed from when BIRD has the new routes. A step that never gets there shows about how many routes the router forwards: the best share × the routes.</p>`;
+  } else {
+    const ev = {withdraw: 'The primary withdraws its routes', close: 'The primary closes its session', silent: 'The primary goes silent'};
+    (r.events || []).forEach((e) => { const f = e.fail || {}, b = e.restore || {};
+      o += `<h3>${ev[e.event] || e.event}</h3><table class="kv"><tbody>
+        <tr><th>All traffic on the backup after</th><td><b>${f.moved != null ? secs(f.moved) : `not within ${secs(f.secs || 0)}`}</b></td></tr>
+        <tr><th>Outage per prefix (average)</th><td>${f.ms != null ? `${int(f.ms)} ms` : '–'} (${int(f.lost || 0)} packets not arriving the backup way)</td></tr>
+        <tr><th>The primary back</th><td>${b.back ? `all traffic the primary way after ${secs(b.moved)}, ${b.lost ? `<span class="worse">${int(b.lost)} packets lost</span>` : 'no loss'}` : b.note || 'not completely'}</td></tr>
+        </tbody></table>${tl(f.timeline)}`; });
+    o += `<p class="note">Blue: the traffic that counts as arriving (during the failure only the backup way); green: the traffic arriving the primary way. Traffic still sent the old way counts as lost, as in RFC 7747, because in a real failure that way would be gone.
+      The clock starts when BIRD has acted. A silent primary is only noticed when the router's hold or dead timer runs out.</p>`;
+  }
   return o;
 }
 
@@ -585,7 +628,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'routing' ? routeSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

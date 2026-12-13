@@ -305,10 +305,10 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing"):    # the real runners, over a simulated device
             try:
                 {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
-                 "gtpmtu": self._run_gtpmtu}[kind](plan, t)
+                 "gtpmtu": self._run_gtpmtu, "routing": self._run_routing}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -333,6 +333,128 @@ def fake_run(self, kind, plan):
         self._finish(t)
 
 
+# ----------------------------------------------------------------------------- a simulated router for the routing tests
+FAKE_ROUTER = {"rate": 20000.0,        # routes installed in the forwarding table per second
+               "fib": 150000,          # forwarding table size: routes beyond it are learned, never forwarded
+               "max_prefix": None,     # BGP: the session drops when more routes than this are announced
+               "react": 0.2,           # seconds until the router acts on a withdraw / closed session
+               "reconnect": 6.0,       # seconds until a silent primary's session is back once it reappears
+               "established": True,    # False: BGP never comes up
+               "accept": True}         # False: the session is up but the routes are not used
+FAKE_ROUTER_DEFAULT = dict(FAKE_ROUTER)
+
+
+class FakeRouter:
+    """The router under test, on a virtual clock. It moves prefixes to their best path one by one, in order, at
+    FAKE_ROUTER["rate"] per second (installing, removing and repointing alike). The traffic goes to every prefix
+    evenly, so the share arriving at a port is the share of prefixes pointing there. Like a real router it keeps
+    sending to the old next hop until it has moved a prefix, so the tester still receives that traffic."""
+
+    def __init__(self, plan):
+        self.plan, self.g, self.t = plan, plan["g"], 0.0
+        self.n_traffic, self.tx, self.rx = 0, 0.0, {plan["a"]: 0.0, plan["b"]: 0.0}
+        self.routes = {"primary": None, "backup": None}       # routes announced per peer (None: no session)
+        self.present = {"primary": True, "backup": self.g["test"] == "converge"}
+        self.cur = 0.0                                        # prefixes [0, cur) go the primary way
+        self.lost_at, self.back_at = None, None               # the primary stops / starts counting at these times
+        self.configs = []
+
+    def _usable(self, who):
+        n = self.routes[who]
+        if n is None or not FAKE_ROUTER["accept"] or not FAKE_ROUTER["established"]:
+            return 0
+        if FAKE_ROUTER["max_prefix"] is not None and n > FAKE_ROUTER["max_prefix"]:
+            return 0
+        if who == "primary" and ((self.lost_at is not None and self.t >= self.lost_at) or (self.back_at is not None and self.t < self.back_at)):
+            return 0
+        return min(n, FAKE_ROUTER["fib"])
+
+    def advance(self, dt):
+        while dt > 1e-9:
+            d = min(0.05, dt)
+            want = self._usable("primary")
+            mv = FAKE_ROUTER["rate"] * d
+            self.cur = min(want, self.cur + mv) if self.cur < want else max(want, self.cur - mv)
+            if self.n_traffic:
+                pk = self.g["pps"] * d
+                self.tx += pk
+                via_p = min(self.cur, self.n_traffic)
+                via_b = max(0.0, min(self._usable("backup"), self.n_traffic) - via_p)
+                self.rx[self.plan["b"]] += pk * via_p / self.n_traffic
+                self.rx[self.plan["a"]] += pk * via_b / self.n_traffic
+            self.t += d
+            dt -= d
+
+    def config(self, text):
+        import re
+        self.configs.append(text)
+        n = text.count("    route ")
+        for who in ("primary", "backup"):
+            m = re.search(r"protocol (?:bgp|ospf v2) trex_%s \{(.*?)\n\}" % who, text, re.S)
+            new = "closed" if not m else "withdrawn" if "export none" in m.group(1) else "up"
+            if who == "backup":
+                self.routes[who] = n if new == "up" else None
+                continue
+            prev, self.pstate = self.pstate, new
+            if new == "up":
+                self.routes[who] = n
+                if prev in ("withdrawn", "closed") and self.lost_at is not None:
+                    self.lost_at = None
+                    self.back_at = self.t + (0.0 if prev == "withdrawn" else 2.0)   # a closed session must reconnect
+            elif prev == "up" and self.routes[who] is not None:
+                self.lost_at = self.t + FAKE_ROUTER["react"]
+
+    pstate = None
+
+    def node(self, who, present):
+        self.present[who] = present
+        if who == "primary" and not present:                 # silent: noticed when the hold / dead timer runs out
+            self.lost_at = self.t + (self.g.get("hold") or self.g.get("dead"))
+        elif who == "primary":
+            self.lost_at, self.back_at = None, self.t + FAKE_ROUTER["reconnect"]
+
+    def states(self):
+        rows = ["Name       Proto      Table      State  Since         Info"]
+        for who in ("primary", "backup"):
+            if not self.present[who]:
+                continue
+            up = FAKE_ROUTER["established"] and not (FAKE_ROUTER["max_prefix"] is not None and (self.routes[who] or 0) > FAKE_ROUTER["max_prefix"])
+            rows.append("trex_%s BGP        ---        %s     10:00:00.000  %s" % (who, "up" if up else "start", "Established" if up else "Active"))
+        return "\n".join(rows)
+
+
+def _fake_rt(name):
+    def f(self, *a):
+        r = self.fake_router
+        if name == "open":
+            self.fake_router = r = FakeRouter(a[0])
+            return None
+        if name == "node":
+            return r.node(a[1], a[2])
+        if name == "config":
+            r.advance(0.3)                                   # BIRD takes a moment
+            return r.config(a[0])
+        if name == "states":
+            return r.states()
+        if name == "traffic":
+            r.n_traffic = a[1]
+            return None
+        if name == "stop":
+            r.n_traffic = 0
+            return None
+        if name == "counts":
+            return int(r.tx), int(sum(r.rx.values())), {k: int(v) for k, v in r.rx.items()}
+        if name == "now":
+            return r.t if r else 0.0
+        if name == "sleep":
+            if self._stop_req.is_set():
+                raise E._Stopped()
+            return r.advance(a[0])
+        if name == "close":
+            return None
+    return f
+
+
 def make_engine(data=DATA):
     """The real Engine, without its TRex threads, with two linked 25G ports."""
     boot, idle = E.Engine._boot, E.Engine._idle_poller
@@ -352,6 +474,11 @@ def make_engine(data=DATA):
     e._mac_pause = fake_mac_pause.__get__(e)
     e._vlan_capture = fake_vlan_capture.__get__(e)
     e._probe_capture = fake_probe_capture.__get__(e)
+    e.fake_router = None
+    for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
+                       ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
+                       ("sleep", "_rt_sleep"), ("close", "_rt_close")):
+        setattr(e, meth, _fake_rt(name).__get__(e))
     return e
 
 

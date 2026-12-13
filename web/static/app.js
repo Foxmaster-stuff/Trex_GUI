@@ -3,10 +3,10 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic'};
-const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf'};    // which engine mode each tab needs (suites switch by themselves)
-const PANELS = ['stl', 'sweep', 'astf', 'soak', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep'};   // test kind -> tab
+const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing'};
+const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf', route: 'route'};    // which engine mode each tab needs (suites switch by themselves)
+const PANELS = ['stl', 'sweep', 'astf', 'soak', 'route', 'suite', 'results'];
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', routing: 'route'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -29,7 +29,7 @@ const num = (n, d = 2) => (n == null || isNaN(n) ? '–' : (+n).toLocaleString('
 const gbps = (b) => ((b || 0) / 1e9).toFixed((b || 0) >= 1e10 ? 1 : 2);
 const pct = (p) => p === 0 ? '0 %' : p < 0.001 ? '< 0.001 %' : (p < 1 ? p.toFixed(3) : p.toFixed(2)) + ' %';
 const usec = (u) => u == null ? '–' : (u >= 1000 ? (u / 1000).toFixed(2) + ' ms' : Math.round(u) + ' µs');
-const secs = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 120 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+const secs = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 120 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : s > 0 && s < 10 && s % 1 ? `${s.toFixed(1)} s` : `${Math.round(s)} s`;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 async function api(path, body) {
@@ -596,7 +596,7 @@ async function startTest(kind, params, msg) {
   catch (x) { msg.textContent = x.message; }
 }
 const doStop = (pause) => api('/api/stop', pause ? {pause_queue: true} : {}).then(poll).catch((x) => alert(x.message));
-$('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => {
+$('#routeStop').onclick = $('#soakStop').onclick = $('#stlStop').onclick = $('#astfStop').onclick = $('#sweepStop').onclick = $('#suiteStop').onclick = () => {
   const q = S && S.queue, n = q && !q.paused ? q.items.length : 0;
   if (!n) return doStop(false);
   $('#stopText').textContent = `${n} more test${n === 1 ? ' is' : 's are'} waiting in the queue. The next one starts a few seconds after this test stops, unless you pause the queue.`;
@@ -846,23 +846,23 @@ function render() {
   } else note.hidden = true;
 
   const T = S.test, running = busy && T;
-  for (const k of ['stl', 'sweep', 'astf', 'soak', 'suite']) {
+  for (const k of ['stl', 'sweep', 'astf', 'soak', 'route', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? (segValue('rtest') === 'converge' ? '▶ Start convergence test' : '▶ Start route scale test') : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
     if (k === 'sweep') rfcLock();
     if (k === 'stl') updateMix();
   }
-  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); drawCheck(); renderQueue();
+  renderLive('stl'); renderLive('astf'); renderSweep(); renderSuite(); renderSoak(); renderRoute(); drawCheck(); renderQueue();
   for (const k of ['stl', 'sweep']) {                 // tester-limit note under the result (RFC 2544 has its own)
     const el = $(`#${k}Result`), T2 = S.test && PANEL_OF[S.test.kind] === k ? S.test : null;
     $$('.testernote.auto', el).forEach((x) => x.remove());
     if (T2 && T2.result && T2.kind !== 'rfc2544' && !el.hidden) el.insertAdjacentHTML('beforeend', testerNote(T2.result).replace('testernote', 'testernote auto'));
   }
-  for (const k of ['stl', 'astf', 'sweep']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
+  for (const k of ['stl', 'astf', 'sweep', 'route']) savedLine($(`#${k}Result`), S.test && PANEL_OF[S.test.kind] === k ? S.test : null);
   if (S.test && S.test.saved && S.test.id !== lastSavedId) { lastSavedId = S.test.id; if (resLoaded) loadResults(); }
 }
 
@@ -1764,7 +1764,7 @@ function renderVlan(T) {
 // ------------------------------------------------------------------ templates
 // A template keeps kind + params (what runs) and a snapshot of the form (to fill it in again): every field with an id,
 // every button group, and the lists kept in variables (packet sizes, mix, QoS classes, Y.1564 services, port pairs).
-const TPL_TAB = {stlForm: 'stl', sweepForm: 'sweep', astfForm: 'astf', suiteForm: 'suite', soakForm: 'soak'};
+const TPL_TAB = {stlForm: 'stl', sweepForm: 'sweep', astfForm: 'astf', suiteForm: 'suite', soakForm: 'soak', routeForm: 'route'};
 let TPLS = [];
 function formSnap(formId) {
   const f = $('#' + formId), t = TPL_TAB[formId], fields = {}, segs = {};
@@ -2010,7 +2010,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', routing: 'Routing (BGP / OSPF)'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -2073,6 +2073,11 @@ async function poll() {
       const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
       if (v === 'gtp') $$('[data-name="gtptest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (st.test.kind === 'gtpmtu' ? 'mtu' : 'speed')));
+    }
+    if (first && st.test && st.test.kind === 'routing') {
+      const q = st.test.params || {};
+      $$('[data-name="rtest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (q.test || 'scale')));
+      $$('[data-name="rproto"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (q.protocol || 'bgp')));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncTraffic(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
@@ -2686,6 +2691,118 @@ function renderMtu(T) {
       The user packet is the IPv4 packet inside the tunnel; the frame adds 36 B of tunnel headers and Ethernet.
       ${R && R.capture ? `<a href="/api/results/${encodeURIComponent(T.id)}/capture.pcap">Download the capture</a> (${int(R.capture.count)} frames, opens in Wireshark).` : ''}
       ${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
+}
+
+// ------------------------------------------------------------------ routing tests (BGP / OSPF)
+const R_STEPS = [1000, 10000, 50000, 100000, 200000, 500000, 1000000, 2000000];
+const R_EVENT = {withdraw: 'Primary withdraws its routes', close: 'Primary closes its session', silent: 'Primary goes silent'};
+function routeSteps(top) { return [...R_STEPS.filter((x) => x < top), top]; }
+function routeParams() {
+  const conv = segValue('rtest') === 'converge', bgp = segValue('rproto') === 'bgp', v = (q) => $(q).value.trim();
+  const p = {pairs: selectedPairs('route').slice(0, 1), test: segValue('rtest'), protocol: segValue('rproto'), prefix: v('#rPrefix'),
+    subnet: +$('#rSubnet').value, pps: +$('#rPps').value || 0, size: +$('#rSize').value, wait: +$('#rWait').value};
+  if (v('#rNode')) p.node = v('#rNode');
+  if (v('#rNeighbor')) p.neighbor = v('#rNeighbor');
+  if (conv) {
+    Object.assign(p, {routes: +$('#rRoutes').value, steady: +$('#rSteady').value,
+      events: [['withdraw', '#rEvWithdraw'], ['close', '#rEvClose'], ['silent', '#rEvSilent']].filter(([, q]) => $(q).checked).map(([e]) => e)});
+    if (v('#rBackup')) p.backup = v('#rBackup');
+    if (v('#rBackupNb')) p.backup_neighbor = v('#rBackupNb');
+  } else p.max_routes = +$('#rMax').value;
+  if (bgp) {
+    Object.assign(p, {local_as: +$('#rLocalAs').value, peer_as: +$('#rPeerAs').value, hold: +$('#rHold').value});
+    if ($('#rPassword').value) p.password = $('#rPassword').value;
+  } else Object.assign(p, {area: v('#rArea'), hello: +$('#rHello').value, dead: +$('#rDead').value, net_type: segValue('rnet')});
+  return p;
+}
+function syncRoute() {
+  const conv = segValue('rtest') === 'converge', bgp = segValue('rproto') === 'bgp';
+  $$('#routeForm .r-bgp').forEach((e) => { e.hidden = !bgp; });
+  $$('#routeForm .r-ospf').forEach((e) => { e.hidden = bgp; });
+  $$('#routeForm .r-scale').forEach((e) => { e.hidden = conv; });
+  $$('#routeForm .r-conv').forEach((e) => { e.hidden = !conv; });
+  const k = selectedPairs('route')[0] || 0, a = 2 * k, b = a + 1, cfg = (p) => ((S && S.ports[p]) || {}).cfg || {};
+  const ca = cfg(a), cb = cfg(b), plus = (ip) => ipPlus(ip || '', 1) || '?';
+  const l2 = [a, b].filter((p) => cfg(p).mode && cfg(p).mode !== 'L3');
+  const node = $('#rNode').value.trim() || plus(cb.ip), nb = $('#rNeighbor').value.trim() || cb.gw || '?';
+  const bk = $('#rBackup').value.trim() || plus(ca.ip), bnb = $('#rBackupNb').value.trim() || ca.gw || '?';
+  const rt = bgp ? `a BGP neighbour ${esc(node)} in AS ${int(+$('#rLocalAs').value)}${conv ? ` and a second one, ${esc(bk)}, on port ${a}'s network` : ''}`
+    : `OSPF in area ${esc($('#rArea').value.trim() || '0')} on the interface${conv ? 's' : ''} towards port ${b}${conv ? ` and port ${a}` : ''} (hello ${+$('#rHello').value} s, dead ${+$('#rDead').value} s)`;
+  $('#routeTopo').innerHTML = `<b>Port ${a}</b> sends the traffic, with the router as its gateway. On <b>port ${b}</b> the tester's BIRD peers with the router at ${esc(nb)} from its own address ${esc(node)}.`
+    + (conv ? ` The <b>backup</b> peer is on port ${a}'s network (${esc(bk)}, router ${esc(bnb)}): after a failure the router sends the traffic back out of port ${a}.` : '')
+    + ` <b>On the router:</b> ${rt}, accepting its routes${bgp ? ' (an import policy, if eBGP needs one)' : ''}.`
+    + (l2.length ? ` <span style="color:var(--bad)">Set port${l2.length > 1 ? 's' : ''} ${l2.join(' and ')} to Router (L3) under <i>Change port settings</i>.</span>` : '');
+  const top = +$('#rMax').value || 0;
+  $('#rSteps').textContent = top >= 1000 ? `Steps: ${routeSteps(top).map((x) => int(x)).join(', ')}. It stops at the first step that does not get traffic to every prefix.` : '';
+  $('#routeEstimate').innerHTML = routeEstimate();
+}
+function routeEstimate() {
+  const p = routeParams(), wait = p.wait || 120;
+  if (p.test === 'converge') {
+    if (!p.events.length) return '<span style="color:var(--bad)">Tick at least one failure.</span>';
+    const hold = p.protocol === 'bgp' ? p.hold : p.dead, per = p.steady + 2 * Math.min(wait, hold + 30) + 10;
+    return `${p.events.length} failure${p.events.length > 1 ? 's' : ''}, ${int(p.routes)} routes · <b>at most about ${secs(60 + Math.min(wait, 60) + per * p.events.length)}</b>, plus about 20 s to switch the traffic engine to routing`;
+  }
+  const st = routeSteps(p.max_routes || 1000);
+  return `${st.length} step${st.length > 1 ? 's' : ''} up to ${int(p.max_routes)} routes · <b>at most about ${secs(60 + st.reduce((a, n) => a + Math.min(wait, 10 + n / 2000) + 8, 0) + Math.min(wait, 30))}</b>, plus about 20 s to switch the traffic engine to routing`;
+}
+$$('[data-name="rtest"] button, [data-name="rproto"] button, [data-name="rnet"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncRoute)));
+$('#routeForm').addEventListener('input', () => syncRoute());
+$$('#routeForm [data-rmax]').forEach((b) => b.addEventListener('click', () => { $('#rMax').value = b.dataset.rmax; syncRoute(); }));
+$('#routeForm').onsubmit = async (e) => { e.preventDefault(); await startTest('routing', routeParams(), $('#routeMsg')); };
+function routeChart(tl, label) {
+  const svg = $('#routeChart'), pts = (tl || []).filter((x) => x[1] != null);
+  if (!pts.length) { svg.innerHTML = ''; $('#routeLegend').innerHTML = ''; return; }
+  const t1 = Math.max(1, pts[pts.length - 1][0]), X = (t) => 4 + t / t1 * 592, Y = (v) => 152 - v * 144;
+  const line = (i, color) => `<polyline fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" points="${pts.filter((x) => x[i] != null).map((x) => `${X(x[0]).toFixed(1)},${Y(x[i]).toFixed(1)}`).join(' ')}"/>`;
+  const via = pts.some((x) => x[3] != null);
+  svg.innerHTML = `<line x1="4" x2="596" y1="${Y(1)}" y2="${Y(1)}" stroke="var(--line,#ccc)" stroke-dasharray="4 4"/>` + line(1, '#2b5fd9') + (via ? line(3, '#1f8a46') : '');
+  $('#routeLegend').innerHTML = `<span><i style="background:#2b5fd9"></i>Traffic arriving (during a failure: the backup way only)</span>${via ? '<span><i style="background:#1f8a46"></i>… of it the primary way</span>' : ''} <span class="muted">${esc(label || '')}, ${secs(t1)}</span>`;
+}
+function renderRoute() {
+  syncRoute();                                       // the hint follows the port settings
+  const T = S.test && S.test.kind === 'routing' ? S.test : null;
+  progress($('#routeProg'), T);
+  const rt = (T && T.route) || {}, R = T && T.result, p = T ? T.params : routeParams(), conv = p.test === 'converge', live = T && T.phase === 'running';
+  const set = (i, label, val, sub, cls) => { if (label) $(`#rT${i}l`).textContent = label; $(`#rT${i}`).textContent = val; $(`#rT${i}s`).innerHTML = sub || '&nbsp;'; $(`#rT${i}`).parentElement.className = 'tile ' + (cls || ''); };
+  const tl = rt.timeline || [], last = [...tl].reverse().find((x) => x[1] != null);
+  set(0, null, !T ? '–' : live ? {connect: 'connecting', scale: 'announcing', withdraw: 'withdrawing', converge: 'failures'}[rt.stage] || rt.stage : 'done',
+    live ? esc(S.message || '') : (p.protocol || 'bgp').toUpperCase());
+  set(1, 'Traffic arriving', last ? pct(100 * last[1]) : '–', conv ? 'of what is sent' : 'of the prefixes');
+  const steps = (R && R.steps) || rt.steps || [], evs = (R && R.events) || rt.events || [];
+  if (!conv) {
+    const ok = steps.filter((x) => x.full), cur = steps[steps.length - 1];
+    set(2, 'Routes forwarded', ok.length ? int(ok[ok.length - 1].routes) : '–', cur && !cur.full && cur.secs === null && !live ? `about ${int(cur.est)} at ${int(cur.routes)}` : cur ? `now: ${int(cur.routes)} announced` : '&nbsp;', ok.length && R && !R.first_fail ? 'good' : '');
+    const rates = steps.filter((x) => x.rate && x.added >= 10000).map((x) => x.rate);
+    set(3, 'Installed per second', rates.length ? int(Math.min(...rates)) : '–', rates.length ? 'routes, slowest step of 10,000+' : '&nbsp;');
+  } else {
+    const done = evs.filter((e) => e.fail && e.fail.moved != null), worst = done.length ? Math.max(...done.map((e) => e.fail.moved)) : null;
+    set(2, 'Slowest convergence', worst != null ? secs(worst) : '–', done.length ? `${done.length} of ${(p.events || []).length} failures done` : '&nbsp;');
+    const ms = done.length ? Math.max(...done.map((e) => e.fail.ms || 0)) : null;
+    set(3, 'Outage per prefix', ms != null ? `${int(ms)} ms` : '–', 'average, worst failure');
+  }
+  routeChart(tl, last ? last[2] : '');
+  $('#routeChartBox').hidden = !T || !tl.length;
+  const el = $('#routeResult');
+  if (!T || (T.phase !== 'done' && T.phase !== 'failed' && !steps.length && !evs.length)) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error || (R && R.error)) { el.innerHTML = verdict('bad', '✖', 'The routing test could not run', esc(T.error || R.error)); return; }
+  const sm = T.summary || {}, done = T.phase === 'done';
+  const v = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i',
+    conv ? 'Convergence measured' : sm.status === 'pass' ? 'Every route forwarded' : 'Route limit found', esc(sm.headline || '')) : '';
+  let tb = '';
+  if (!conv && steps.length) tb = `<table><thead><tr><th>Routes</th><th>Traffic to every prefix after</th><th>Installed per second</th><th>Best share reached</th><th class="l">Result</th></tr></thead><tbody>
+    ${steps.map((x) => `<tr><th>${int(x.routes)}</th><td>${x.secs != null ? secs(x.secs) : x.full === undefined ? '…' : '–'}</td><td>${x.rate && x.added >= 10000 ? int(x.rate) : '–'}</td><td>${x.best != null ? pct(100 * x.best) : '–'}</td>
+      <td class="l">${x.full === undefined ? '<span class="badge running">Testing…</span>' : x.full ? '<span class="badge pass">✓ All forwarded</span>' : x.dropped ? '<span class="badge loss">Session went down</span>' : `<span class="badge loss">About ${int(x.est)} forwarded</span>`}</td></tr>`).join('')}</tbody></table>`
+    + (R && R.removal && R.removal.secs != null ? `<p class="help">Withdrawing all ${int(R.removal.routes)} routes: traffic to every prefix stopped after ${secs(R.removal.secs)}.</p>` : '');
+  if (conv && evs.length) tb = `<table><thead><tr><th>Failure</th><th>All traffic on the backup after</th><th>Outage per prefix</th><th>Primary back</th><th class="l">Result</th></tr></thead><tbody>
+    ${evs.map((e) => { const f = e.fail || {}, r = e.restore || {};
+      return `<tr><th>${R_EVENT[e.event] || e.event}</th><td>${f.moved != null ? secs(f.moved) : f.secs != null ? `not within ${secs(f.secs)}` : '…'}</td><td>${f.ms != null ? `${int(f.ms)} ms` : '–'}</td>
+        <td>${r.back ? `after ${secs(r.moved)}${r.lost ? `, ${int(r.lost)} packets lost` : ', no loss'}` : r.secs != null ? 'not completely' : '…'}</td>
+        <td class="l">${f.moved == null ? (f.secs != null ? '<span class="badge loss">Did not converge</span>' : '<span class="badge running">Testing…</span>') : r.lost ? '<span class="badge loss">Loss on return</span>' : '<span class="badge pass">✓ Converged</span>'}</td></tr>`; }).join('')}</tbody></table>`;
+  el.innerHTML = v + tb + `<div class="explain"><b>How it is measured:</b> traffic goes to one address in every prefix, evenly, so the share that arrives is the share of prefixes the router forwards.
+    ${conv ? 'During a failure only traffic arriving the backup way counts, as in RFC 7747; the outage per prefix is the traffic lost divided by the packet rate.' : 'A step counts once every prefix has had traffic for 3 seconds; the routes per second are the routes added in the step divided by that time.'}
+    ${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
 }
 
 // ------------------------------------------------------------------ is the tester the bottleneck?

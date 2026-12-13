@@ -42,6 +42,7 @@ from alerts import Alerter, Throttle  # noqa: E402
 from targets import TargetStore, summary_of, check_text, devices_and_versions, compare_versions  # noqa: E402
 from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
+from routetest import RoutingMixin  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
 import diagcap  # noqa: E402
@@ -53,9 +54,10 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
                            ASTFTCPServerTemplate, ASTFTemplate)
 
 RPC_PORT = 4501
-UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service"}
-MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
+UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service"}
+MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing"}
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -347,7 +349,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine(ChecksMixin):
+class Engine(ChecksMixin, RoutingMixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -503,10 +505,14 @@ class Engine(ChecksMixin):
             if not self._unit_active(UNITS[mode]):
                 # Stop the other mode first and wait until it has fully released the ports.
                 # (Relying on Conflicts= alone lets systemd stop and start in parallel.)
-                other = UNITS["astf" if mode == "stl" else "stl"]
-                self._systemctl("stop", other)
+                others = [u for m, u in UNITS.items() if m != mode]
+                if mode == "route" and not os.path.exists(ROUTE_UNIT_FILE):
+                    raise RuntimeError("the routing mode is not installed on this tester yet: run sudo ./install.sh once more")
+                for other in others:
+                    if self._unit_active(other):
+                        self._systemctl("stop", other)
                 deadline = time.time() + 40
-                while self._rpc_open() or self._unit_active(other):
+                while self._rpc_open() or any(self._unit_active(o) for o in others):
                     if time.time() > deadline:
                         raise RuntimeError("the previous traffic engine did not stop")
                     time.sleep(0.5)
@@ -536,7 +542,7 @@ class Engine(ChecksMixin):
 
     def _connect(self, mode):
         with self.lock:
-            cls = STLClient if mode == "stl" else ASTFClient
+            cls = ASTFClient if mode == "astf" else STLClient          # the routing mode is stateless TRex too
             last = None
             for _ in range(20):
                 try:
@@ -745,6 +751,8 @@ class Engine(ChecksMixin):
             return self._plan_vlan(params)
         if kind == "gtpu":
             return self._plan_gtpu(params)
+        if kind == "routing":
+            return self._plan_routing(params)
         if kind == "gtpmtu":
             return self._plan_gtpmtu(params)
         if kind == "failover":
@@ -2403,7 +2411,7 @@ class Engine(ChecksMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -2669,7 +2677,7 @@ class Engine(ChecksMixin):
                 smp["opk%d" % p] = st[p]["opackets"]
                 smp["ipk%d" % p] = st[p]["ipackets"]
             g = st.get("global") or {}
-            if self.mode == "stl":                        # is TRex keeping up? (see health.py)
+            if self.mode in ("stl", "route"):             # is TRex keeping up? (see health.py)
                 smp["cpu"] = round(g.get("cpu_util") or 0, 1)
                 smp["rxcpu"] = round(g.get("rx_cpu_util") or 0, 1)
                 smp["txe"] = g.get("tx_expected_pps") or 0

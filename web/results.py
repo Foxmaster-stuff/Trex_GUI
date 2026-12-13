@@ -237,6 +237,12 @@ def title_of(kind, p, suite_name=None):
 
 
 def _title(kind, p, suite_name=None):
+    if kind == "routing":
+        proto = (p.get("protocol") or "bgp").upper()
+        if p.get("test") == "converge":
+            return "%s convergence: %s routes, %s" % (proto, "{:,}".format(int(p.get("routes") or 0)),
+                                                      ", ".join(p.get("events") or []))
+        return "%s route scale: up to %s routes" % (proto, "{:,}".format(int(p.get("max_routes") or 0)))
     if kind == "gtpmtu":
         d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
         way = {"ab": "uplink", "ba": "downlink"}.get(d, "uplink and downlink")
@@ -449,6 +455,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _gtpu_summary(p, r, m, stopped)
     elif kind == "gtpmtu":
         st, h = _gtpmtu_summary(p, r, m, stopped)
+    elif kind == "routing":
+        st, h = _routing_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -909,6 +917,75 @@ def _gtpmtu_summary(p, r, m, stopped):
         h += " (stopped early)"
         if st == "pass":
             st = "warn"
+    return st, h
+
+
+ROUTE_EVENT = {"withdraw": "primary withdraws", "close": "primary closes the session", "silent": "primary goes silent"}
+
+
+def _n(v):
+    return "{:,}".format(int(v))
+
+
+def _routing_summary(p, r, m, stopped):
+    if r.get("error"):
+        return "fail", r["error"]
+    if r.get("test") == "converge":
+        evs = r.get("events") or []
+        if not evs:
+            return ("stopped" if stopped else "error"), "The test did not get to a failure"
+        parts, st = [], "info"
+        for e in evs:
+            f, rs = e.get("fail") or {}, e.get("restore") or {}
+            name = ROUTE_EVENT.get(e["event"], e["event"])
+            if f.get("moved") is not None:
+                m.append(["Convergence, %s" % name, f["moved"], "s", "lower"])
+                m.append(["Average outage per prefix, %s" % name, f.get("ms"), "ms", "lower"])
+                t = "%s: all traffic on the backup after %g s (%g ms per prefix on average)" % (name, f["moved"], f.get("ms") or 0)
+            else:
+                t = "%s: traffic did not all move to the backup within %g s" % (name, f.get("secs") or 0)
+                st = "fail"
+            if rs.get("lost"):
+                t += "; %s packets lost when the primary came back" % _n(rs["lost"])
+                st = "fail" if st == "fail" else "warn"
+            elif not rs.get("back"):
+                t += "; traffic did not all return to the primary"
+                st = "fail" if st == "fail" else "warn"
+            parts.append(t)
+        h = "; ".join(parts)
+        h = h[0].upper() + h[1:]
+        if stopped:
+            h, st = h + " (stopped early)", "warn" if st == "info" else st
+        return st, h
+    steps = r.get("steps") or []
+    if not steps:
+        return ("stopped" if stopped else "error"), "The test did not get to the first step"
+    ok, bad = r.get("max_ok") or 0, next((s for s in steps if not s.get("full")), None)
+    m.append(["Routes forwarded", ok, "", "higher"])
+    fast = [s["rate"] for s in steps if s.get("rate") and s["added"] >= 10000]
+    if fast:
+        m.append(["Routes installed per second", min(fast), "/s", "higher"])
+    if bad is None:
+        h = "The router forwards all %s routes" % _n(ok)
+        if fast:
+            h += ", installing at least %s per second" % _n(min(fast))
+        rm = r.get("removal") or {}
+        if rm.get("secs") is not None:
+            h += "; removing them took %g s" % rm["secs"]
+        st = "pass"
+    else:
+        h = "The router forwards up to %s routes" % _n(ok) if ok else "The router did not forward even %s routes" % _n(bad["routes"])
+        if bad.get("dropped"):
+            h += "; with %s the BGP session went down (a maximum-prefix limit?)" % _n(bad["routes"])
+            st = "fail"
+        else:
+            h += "; with %s only %d %% of the prefixes got traffic within %g s, so its forwarding table holds about %s" % (
+                _n(bad["routes"]), int(100 * bad.get("best", 0)), p.get("wait") or 0, _n(r.get("est_fib") or 0))
+            st = "info"
+        if fast:
+            h += "; it installed at least %s routes per second" % _n(min(fast))
+    if stopped:
+        h, st = h + " (stopped early)", "warn" if st == "pass" else st
     return st, h
 
 

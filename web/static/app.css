@@ -225,9 +225,9 @@ dialog label input { display: block; width: 100%; margin-top: 4px; }
 .dutname label { font-weight: 600; }
 .dutname input { flex: 0 1 380px; min-width: 220px; }
 .dutname .muted { font-size: 13px; }
-/* 5 tabs: let them wrap on narrow screens */
-.tabs { flex-wrap: wrap; }
-.tabs button { min-width: 170px; }
+/* 7 tabs: one row on a normal screen, wrapping on narrow ones */
+.tabs { flex-wrap: wrap; gap: 8px; }
+.tabs button { min-width: 150px; padding: 11px 14px; }
 .tabs .tab-results { flex: .8; }
 /* suites */
 .cards.stack { grid-template-columns: 1fr; }

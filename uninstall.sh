@@ -4,8 +4,9 @@
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run as root: sudo ./uninstall.sh"; exit 1; }
 systemctl disable --now trex-web.service 2>/dev/null || true
-systemctl stop trex-stl.service trex-astf.service 2>/dev/null || true
+systemctl stop trex-stl.service trex-astf.service trex-route.service 2>/dev/null || true
 rm -f /etc/systemd/system/trex-web.service /etc/systemd/system/trex-stl.service /etc/systemd/system/trex-astf.service \
+      /etc/systemd/system/trex-route.service /etc/trex_cfg_route.yaml \
       /etc/sudoers.d/trex-web /etc/sysctl.d/80-trex-hugepages.conf
 rm -rf /usr/local/lib/trex-web /opt/trex-web.prev /opt/trex-web.swap
 # kernel options that kept Linux off TRex's CPUs (install.sh --isolate-cpus); normal again after a reboot

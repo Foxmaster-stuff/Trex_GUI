@@ -40,6 +40,7 @@
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a></li>
     <li><a href="#soak">Long test</a></li>
+    <li><a href="#routing">Routing: BGP and OSPF</a></li>
     <li><a href="#suites">Test suites</a></li>
     <li><a href="#results">Results and reports</a></li>
     <li><a href="#tester">Is the tester the limit?</a></li>
@@ -181,6 +182,7 @@
     <tr><td>How does a firewall handle real users' connections?</td><td><a href="#astf">Realistic traffic</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>Does it stay stable overnight or over a weekend?</td><td><a href="#soak">Long test</a></td><td>Long test tab</td></tr>
+    <tr><td>How many BGP or OSPF routes does a router really forward, and how fast does it install them? How fast does it switch to a backup path when a peer fails?</td><td><a href="#routing">Routing: BGP and OSPF</a></td><td>Routing tab</td></tr>
     <tr><td>Quick yes/no after cabling or a change, or a standard acceptance run.</td><td><a href="#suites">Test suites</a></td><td>Test suites tab</td></tr>
     <tr><td>Several different tests in a row, for example overnight, with one message at the end.</td><td><a href="#queue">The queue</a></td><td>＋ Add to queue on any tab</td></tr>
     <tr><td>Did the new firmware make anything worse?</td><td><a href="#versions">Compare versions</a></td><td>Saved results tab</td></tr>
@@ -482,7 +484,40 @@
 <p><b>Reading the result:</b> one bar per minute, red for minutes with a problem, the list of what happened, and the number of problem minutes and link drops.</p>
 
 <!-- ===================================================================== -->
-<h2 id="suites">19. Test suites</h2>
+<h2 id="routing">19. Routing: BGP and OSPF</h2>
+<p><b>Answers:</b> how many routes does a router really forward (in its forwarding table, not only learned), how fast does it install and remove them,
+  and how long does traffic take to move to a backup path when a peer fails?</p>
+<p><b>How it works:</b> TRex includes the BIRD routing daemon. In the routing tests BIRD gets its own address and MAC address on the second port of the pair
+  (by default the port's address + 1) and talks BGP or OSPF to the router under test. It announces prefixes from the first prefix you give (default 20.0.0.0/24, 20.0.1.0/24, …),
+  with itself as next hop. The first port sends traffic to the .1 address of every announced prefix, evenly, with the router as its gateway, so the share of the traffic
+  that arrives is the share of prefixes the router forwards. The traffic engine switches to its <i>Routing</i> mode for this, which takes about 20 seconds: TRex in
+  software mode, which passes BGP and OSPF to BIRD while the traffic runs and counts the packets in software, so keep the traffic to a few million packets per second.</p>
+<table class="kv">
+  <tr><th>Route scale</th><td>Announces 1,000, 10,000, 50,000, 100,000, 200,000, 500,000, 1,000,000 and 2,000,000 prefixes, up to the most you choose, one step after the other.
+    For each step: how long until every prefix has traffic (for 3 seconds), and so how many routes per second the router installed. It stops at the first step that does not
+    get there within the longest wait; the best share reached × the routes is about the size of the router's forwarding table. A BGP session that goes down at a step
+    usually means a maximum-prefix limit. After a clean run it withdraws everything and measures how long removing takes.</td></tr>
+  <tr><th>Convergence</th><td>A primary peer (on the second port) and a backup peer (on the first port's network, so the router sends the traffic back out of the first port)
+    announce the same prefixes; the backup's AS path is 3 longer (BGP) or its external metric higher (OSPF), so the router prefers the primary. With steady traffic,
+    the primary then <b>withdraws its routes</b>, <b>closes its session</b> (a BGP notification; OSPF flushes its routes) or <b>goes silent</b> (a dead peer: the router only
+    notices when its hold or dead timer runs out). Measured: when all traffic arrives the backup way, and the average outage per prefix (packets not arriving the backup way ÷ the packet rate).
+    Then the primary comes back, and any loss on the way back is shown. As in RFC 7747, traffic the router still sends the old way during a failure counts as lost: in a real failure that way would be gone.</td></tr>
+</table>
+<p><b>Setting up the router:</b> both ports must be <i>Router (L3)</i> under <i>Change port settings</i>, with the router under test as gateway. The page shows what the router needs:</p>
+<ul>
+  <li><b>BGP:</b> a neighbour at BIRD's address with the tester's AS (default 65001; the same AS as the router makes it iBGP), and for the convergence test a second
+    neighbour at the backup's address on the first port's network. Many routers drop eBGP routes without an import policy: allow the test prefixes in. The hold time you set
+    (default 9 s, keepalive 3 s) is the most the router will agree to; a password sets TCP MD5.</li>
+  <li><b>OSPF:</b> OSPF on the interface(s) towards the tester, with the same area, hello and dead interval and network type (broadcast or point-to-point), or the neighbours never become full.
+    The tester's routes are external (type 2).</li>
+</ul>
+<p><b>Reading the result:</b> per step the time until every prefix had traffic, the routes installed per second and the best share reached; per failure the time until all
+  traffic moved, the outage per prefix, and the way back. The live chart shows the share of traffic arriving over time. Key numbers: routes forwarded, routes installed per second,
+  and the convergence time per failure.</p>
+<p class="tip">Use a prefix range the router does not otherwise know, and turn off any default route towards the tester's side, or traffic to prefixes the router has not installed yet
+  may still find its way and look like forwarding. IS-IS is not available: BIRD does not speak it.</p>
+
+<h2 id="suites">20. Test suites</h2>
 <p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
 <table class="kv">
   <tr><th>Quick health check</th><td>About 2–3 minutes: 64&nbsp;B at 10&nbsp;%, 1518&nbsp;B at 50&nbsp;%, IMIX at 50&nbsp;% of the line, and web connections at 100 per second.
@@ -493,7 +528,7 @@
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="results">20. Results and reports</h2>
+<h2 id="results">21. Results and reports</h2>
 <p>Every test is saved when it ends, also when it was stopped or could not run. The <i>Saved results</i> tab lists them with their verdict, device and version.</p>
 <h3>The report</h3>
 <p>Open a result to see its report: the verdict, what was tested, the test setup (ports, cards, addresses), all measured numbers with charts, the <b>key numbers</b> and your notes.
@@ -549,7 +584,7 @@
   with failed runs and targets marked. <i>Wall screen mode</i> hides the trends and makes everything bigger; open <code>/dashboard?tv=1</code> to start in that mode.</p>
 
 <!-- ===================================================================== -->
-<h2 id="tester">21. Is the tester the limit?</h2>
+<h2 id="tester">22. Is the tester the limit?</h2>
 <p>A traffic generator has limits too. Every packet test checks TRex itself while it runs:</p>
 <ul>
   <li>did TRex send all the packets it was asked to (or did its sending cores run out)?</li>
@@ -561,7 +596,7 @@
   Lower the speed, use fewer sizes at once, or use a tester with more cores.</p>
 
 <!-- ===================================================================== -->
-<h2 id="auto">22. Templates, queue, schedules, alerts and the API</h2>
+<h2 id="auto">23. Templates, queue, schedules, alerts and the API</h2>
 <h3 id="templates">Templates</h3>
 <p>A template is a test setup kept under a name, such as <i>Firewall acceptance, 64 B blast</i> or <i>VLAN check, office trunk</i>, so the same test is run
   the same way every time, by anyone. Set the test up on its tab and press <i>📋 Save as template…</i> next to the Start button; give it a name and, if you like, a note.
@@ -624,12 +659,12 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale and convergence),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->
-<h2 id="access">23. Access and security</h2>
+<h2 id="access">24. Access and security</h2>
 <table class="kv">
   <tr><th>Full-access password</th><td>Everything: start and stop tests, change settings, schedules, backups. Changing it signs everyone with full access out.</td></tr>
   <tr><th>Read-only password</th><td>For colleagues: they can watch running tests and open results, reports, the dashboard and version comparisons, but cannot start, stop or change anything.
@@ -641,7 +676,7 @@
 <p>After 10 wrong passwords from one address, signing in is blocked for 5 minutes.</p>
 
 <!-- ===================================================================== -->
-<h2 id="backup">24. Backup and cleanup</h2>
+<h2 id="backup">25. Backup and cleanup</h2>
 <p><i>💾 Backup</i> at the top of the page:</p>
 <ul>
   <li><b>Download a backup</b>: one file with all results, targets, schedules, templates, alert settings, API tokens, port settings and the report logo (never the login password). Keep it private: it contains the alert e-mail password.
@@ -651,7 +686,7 @@
 </ul>
 
 <!-- ===================================================================== -->
-<h2 id="admin">25. For administrators</h2>
+<h2 id="admin">26. For administrators</h2>
 <h3>Install</h3>
 <p>The tester needs Linux with systemd (Ubuntu 22.04/24.04 or similar), Python 3.8+, at least 6&nbsp;GB of RAM and 3 free CPU cores, and two free network ports per pair.
   Never use the port you log in through.</p>
@@ -660,7 +695,7 @@ cd trex-traffic-tester-&lt;version&gt;
 sudo ./install.sh --list      # see the network ports
 sudo ./install.sh             # asks how many pairs, which ports, and a password</pre>
 <p>The installer finds or downloads TRex, suggests the ports, writes <code>/etc/trex_cfg.yaml</code>, reserves memory, installs the web page in <code>/opt/trex-web</code> and starts the services
-  <code>trex-web</code> (the page), <code>trex-stl</code> and <code>trex-astf</code> (TRex in each mode; the page switches between them). See <code>./install.sh --help</code> and the README for all options.</p>
+  <code>trex-web</code> (the page), <code>trex-stl</code>, <code>trex-astf</code> and <code>trex-route</code> (TRex in each mode; the page switches between them). See <code>./install.sh --help</code> and the README for all options.</p>
 <p>On other Linux distributions (Debian, RHEL/Rocky/Alma, Fedora, SUSE, Arch) the installer finds the system tools wherever they are and names the right install command
   (<code>apt</code>, <code>dnf</code>, <code>zypper</code>, <code>pacman</code> ...) for anything missing. Without TRex it downloads the newest release from Cisco
   (<code>--proxy URL</code> behind a proxy). If firewalld or ufw is active it tells you how to open the web port.</p>
@@ -716,7 +751,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   and (with Chrome or Chromium installed) every page and dialog in a headless browser. <code>make-package.sh</code> runs it before building a package.</p>
 
 <!-- ===================================================================== -->
-<h2 id="trouble">26. Troubleshooting</h2>
+<h2 id="trouble">27. Troubleshooting</h2>
 <table>
   <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
   <tbody>
@@ -742,7 +777,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
     <tr><td>VLAN separation: frames arrive untagged</td><td>That VLAN is the native VLAN of the other switch port, or the port is an access port. Fine if intended; otherwise make the port a trunk or change its native VLAN.</td></tr>
     <tr><td>MAC table test: "the switch still knew … addresses"</td><td>The aging time entered is shorter than the switch's. Enter the switch's real aging time, or clear its MAC table and start again.</td></tr>
     <tr><td>"Tester limit: …"</td><td>TRex itself could not keep up; see <a href="#tester">Is the tester the limit?</a></td></tr>
-    <tr><td>The page says "Engine problem"</td><td>TRex did not start. An administrator can look at <code>journalctl -u trex-stl -n 50</code> (or <code>trex-astf</code>).</td></tr>
+    <tr><td>The page says "Engine problem"</td><td>TRex did not start. An administrator can look at <code>journalctl -u trex-stl -n 50</code> (or <code>trex-astf</code>, <code>trex-route</code>).</td></tr>
     <tr><td>Forgot the password</td><td>An administrator runs on the tester:
       <code>sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password</code>, then <code>sudo systemctl restart trex-web</code>.</td></tr>
     <tr><td>Browser warns about the certificate</td><td>Expected with the tester's self-signed certificate: check the address and continue, or install your own certificate under <i>Access</i>.</td></tr>
@@ -750,7 +785,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
 </table>
 
 <!-- ===================================================================== -->
-<h2 id="glossary">27. Words used</h2>
+<h2 id="glossary">28. Words used</h2>
 <table class="kv">
   <tr><th>Device under test (DUT)</th><td>The switch, router or firewall being tested.</td></tr>
   <tr><th>Line rate</th><td>The most a link carries. On the cable, every packet also takes 20 bytes of preamble and gap, so small packets give fewer Gbit/s of real data.</td></tr>

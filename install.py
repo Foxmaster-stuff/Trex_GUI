@@ -42,7 +42,7 @@ TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
 HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
 # Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
 # the web page then refuses to install that version and asks for sudo ./install.sh instead.
-SYSTEM_SETUP = 2
+SYSTEM_SETUP = 3          # 3: the routing mode (trex-route.service, its sudo rule)
 TREX_ROOT = "/opt/trex"
 TREX_LINK = os.path.join(TREX_ROOT, "current")      # the TRex version in use; the web page switches it (through the helper)
 TREX_RELEASES = "https://trex-tgn.cisco.com/trex/release/"
@@ -715,26 +715,40 @@ def write_trex_cfg(trex_dir, ports, master, latency, pair_threads, gbps):
     write(TREX_CFG, "\n".join(lines))
 
 
+ROUTE_CFG = "/etc/trex_cfg_route.yaml"
+TREX_MODES = ("stl", "astf", "route")
+
+
 def unit_text(mode, trex_dir, cores, extra):
-    other = "astf" if mode == "stl" else "stl"
-    desc = "stateless: traffic blast" if mode == "stl" else "advanced stateful: realistic traffic"
-    args = "-i --no-scapy-server" if mode == "stl" else "--astf -i"
+    others = " ".join("trex-%s.service" % m for m in TREX_MODES if m != mode)
+    desc = {"stl": "stateless: traffic blast", "astf": "advanced stateful: realistic traffic",
+            "route": "stateless with BIRD: routing tests"}[mode]
+    args = {"stl": "-i --no-scapy-server", "astf": "--astf -i", "route": "-i --no-scapy-server --bird-server --software"}[mode]
+    cfg = TREX_CFG
+    pre = post = ""
+    if mode == "route":
+        # the routing mode's config is the main one plus the Linux-based stack (which BIRD needs), made fresh at every
+        # start so port changes carry over
+        cfg = ROUTE_CFG
+        pre = "ExecStartPre=/bin/sh -c \"awk '{print} /^  interfaces:/{print \\\"  stack: linux_based\\\"}' %s > %s\"\n" % (TREX_CFG, ROUTE_CFG)
+        # TRex leaves the Linux-based stack's namespaces behind when it stops (it only clears them at its next start)
+        post = "ExecStopPost=/bin/sh -c \"for n in $$(ip netns list | awk '/^trex-a-/{print $$1}'); do ip netns del $$n; done; true\"\n"
     return """[Unit]
 Description=TRex traffic engine ({desc})
-Conflicts=trex-{other}.service
+Conflicts={others}
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory={dir}
-ExecStart={dir}/t-rex-64 {args} -c {cores} {extra}--no-key --iom 0 --cfg {cfg}
-LimitMEMLOCK=infinity
+{pre}ExecStart={dir}/t-rex-64 {args} -c {cores} {extra}--no-key --iom 0 --cfg {cfg}
+{post}LimitMEMLOCK=infinity
 TimeoutStopSec=30
 Restart=no
 
 [Install]
 WantedBy=multi-user.target
-""".format(desc=desc, other=other, dir=trex_dir, args=args, cores=cores, extra=extra, cfg=TREX_CFG)
+""".format(desc=desc, others=others, dir=trex_dir, args=args, cores=cores, extra=extra, cfg=cfg, pre=pre, post=post)
 
 
 def web_unit_text(user, trex_dir, port, python="/usr/bin/python3"):
@@ -936,11 +950,11 @@ def main():
 
     step("Setting up the services")
     extra = "--no-ofed-check " if mlx else ""
-    for mode in ("stl", "astf"):
+    for mode in TREX_MODES:
         write(os.path.join(UNIT_DIR, "trex-%s.service" % mode), unit_text(mode, TREX_LINK, n_threads, extra))
     write(os.path.join(UNIT_DIR, "trex-web.service"), web_unit_text(user, TREX_LINK, args.web_port, paths["python"]))
     cmds = ", ".join("%s %s trex-%s.service" % (paths["systemctl"], a, m)
-                     for a in ("start", "stop", "restart") for m in ("stl", "astf"))
+                     for a in ("start", "stop", "restart") for m in TREX_MODES)
     os.makedirs(HELPER_DIR, exist_ok=True)
     shutil.copy2(os.path.join(APP_SRC, "updater.py"), os.path.join(HELPER_DIR, "updater.py"))
     write(os.path.join(HELPER_DIR, "SETUP"), "%d\n" % SYSTEM_SETUP)
@@ -961,9 +975,9 @@ def main():
         os.remove(SUDOERS_FILE + ".new")
         die("The generated sudoers rule did not validate.")
     os.replace(SUDOERS_FILE + ".new", SUDOERS_FILE)
-    run(["systemctl", "stop", "trex-stl.service", "trex-astf.service"], check=False)
+    run(["systemctl", "stop"] + ["trex-%s.service" % m for m in TREX_MODES], check=False)
     run(["systemctl", "daemon-reload"])
-    run(["systemctl", "disable", "trex-stl.service", "trex-astf.service"], check=False)
+    run(["systemctl", "disable"] + ["trex-%s.service" % m for m in TREX_MODES], check=False)
     run(["systemctl", "enable", "trex-web.service"], check=False)
 
     if not os.path.exists(os.path.join(DATA_DIR, "config.json")):

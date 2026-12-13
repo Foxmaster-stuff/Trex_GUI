@@ -23,7 +23,7 @@ from targets import check_text
 
 WAIT_MAX = 3600
 KEEP_RUNS = 20
-KINDS = ("stl", "qos", "failover", "replay", "y1564", "sweep", "burst", "rfc2544", "mac", "vlan", "gtpu", "gtpmtu", "astf", "cpsmax", "concmax", "soak", "suite")
+KINDS = ("stl", "qos", "failover", "replay", "y1564", "sweep", "burst", "rfc2544", "mac", "vlan", "gtpu", "gtpmtu", "routing", "astf", "cpsmax", "concmax", "soak", "suite")
 QUEUE_MAX = 50
 TICK = 2                                         # seconds between checks: the next queued test starts quickly
 
