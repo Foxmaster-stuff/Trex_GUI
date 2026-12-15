@@ -3,10 +3,10 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing'};
+const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing', emu: 'Emulated clients'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf', route: 'route'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'route', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', nat64: 'sweep', overlay: 'sweep', routing: 'route'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', nat64: 'sweep', overlay: 'sweep', emu: 'sweep', routing: 'route'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -211,7 +211,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code>, <code>nat64</code>, <code>overlay</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code>, <code>nat64</code>, <code>overlay</code>, <code>emu</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -890,7 +890,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'route', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? ({converge: '▶ Start convergence test', flap: '▶ Start flapping test'}[segValue('rtest')] || '▶ Start route scale test') : k === 'astf' && segValue('astfmode') === 'rfc9411' ? '▶ Start benchmark' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : segValue('sweepmode') === 'emu' ? '▶ Start test' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? ({converge: '▶ Start convergence test', flap: '▶ Start flapping test'}[segValue('rtest')] || '▶ Start route scale test') : k === 'astf' && segValue('astfmode') === 'rfc9411' ? '▶ Start benchmark' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -1196,7 +1196,7 @@ function renderConcResult(T) {
 }
 
 // ------------------------------------------------------------------ long test
-const tabMode = () => tab === 'soak' ? (segValue('soaktraffic') === 'connections' ? 'astf' : 'stl') : TAB_MODE[tab];
+const tabMode = () => tab === 'soak' ? (segValue('soaktraffic') === 'connections' ? 'astf' : 'stl') : tab === 'sweep' && segValue('sweepmode') === 'emu' ? 'emu' : TAB_MODE[tab];
 let SOAK = {minutes: [], events: []}, soakFetched = 0, soakKey = '';
 const clock = (t) => new Date(t * 1000).toLocaleString('en-GB', {weekday: 'short', hour: '2-digit', minute: '2-digit'});
 const hm = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min` : secs(s);
@@ -1366,12 +1366,13 @@ const RFC_STRICT = {'#sweepTrial': 60, '#rfcLatTrial': 120, '#bRepeats': 50, '#b
 let rfcSaved = null;
 function syncSweepMode() {
   const m = segValue('sweepmode');
-  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac, #sweepForm .w-vlan, #sweepForm .w-gtp, #sweepForm .w-nat64, #sweepForm .w-overlay').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac, #sweepForm .w-vlan, #sweepForm .w-gtp, #sweepForm .w-nat64, #sweepForm .w-overlay, #sweepForm .w-emu').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
   $$('#sweepForm .n-gtp').forEach((e) => { e.hidden = m === 'gtp' || m === 'nat64' || m === 'overlay'; });
   $$('#sweepForm .n-n64').forEach((e) => { e.hidden = m === 'nat64'; });
   if (m === 'nat64') syncNat64();
   if (m === 'overlay') syncOverlay();
-  $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac' || m === 'vlan'; });
+  if (m === 'emu') syncEmu();
+  $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac' || m === 'vlan' || m === 'emu'; });
   $$('#sweepForm .vl-hop').forEach((e) => { e.hidden = m !== 'vlan' || !$('#vlHop').checked; });
   if (m === 'gtp') syncGtp();
   if (m === 'mac') { const r = segValue('macwhat') === 'rate'; $$('#sweepForm .mac-cap').forEach((e) => { e.hidden = r; }); $$('#sweepForm .mac-rate').forEach((e) => { e.hidden = !r; }); }
@@ -1513,6 +1514,7 @@ function updateEstimate() {
   if (segValue('sweepmode') === 'gtp') { $('#sweepEstimate').innerHTML = mtuMode() ? mtuEstimate() : gtpEstimate(); return; }
   if (segValue('sweepmode') === 'nat64') { $('#sweepEstimate').innerHTML = n64Estimate(); return; }
   if (segValue('sweepmode') === 'overlay') { $('#sweepEstimate').innerHTML = ovEstimate(); return; }
+  if (segValue('sweepmode') === 'emu') { $('#sweepEstimate').innerHTML = emEstimate(); return; }
   if (segValue('sweepmode') === 'vlan') {
     const n = vlanCount($('#vlAllow').value) + vlanCount($('#vlBlock').value);
     $('#sweepEstimate').innerHTML = !n ? 'List at least one VLAN.' : n > 64 ? '<span style="color:var(--bad)">At most 64 VLANs in one test.</span>'
@@ -1581,6 +1583,7 @@ $('#sweepForm').onsubmit = async (e) => {
   if (segValue('sweepmode') === 'vlan') { await startTest('vlan', vlanParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'nat64') { await startTest('nat64', n64Params(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'overlay') { await startTest('overlay', ovParams(), $('#sweepMsg')); return; }
+  if (segValue('sweepmode') === 'emu') { await startTest('emu', emParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'gtp') { await (mtuMode() ? startTest('gtpmtu', mtuParams(), $('#sweepMsg')) : startTest('gtpu', gtpParams(), $('#sweepMsg'))); return; }
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
@@ -1701,8 +1704,8 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64', 'overlay'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : mtuMode() ? 'gtpmtu' : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu', nat64: 'nat64', overlay: 'overlay'}[segValue('sweepmode')] || 'sweep';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64', 'overlay', 'emu'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : mtuMode() ? 'gtpmtu' : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu', nat64: 'nat64', overlay: 'overlay', emu: 'emu'}[segValue('sweepmode')] || 'sweep';
   $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac' || shown === 'vlan' || shown === 'gtpmtu';
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {      // each mode relabels the tiles
     tl.className = 'tile';
@@ -1717,6 +1720,7 @@ function renderSweep() {
   if (shown === 'gtpu') { renderGtp(S.test && S.test.kind === 'gtpu' ? S.test : null); return; }
   if (shown === 'nat64') { renderNat64(S.test && S.test.kind === 'nat64' ? S.test : null); return; }
   if (shown === 'overlay') { renderOverlay(S.test && S.test.kind === 'overlay' ? S.test : null); return; }
+  if (shown === 'emu') { renderEmu(S.test && S.test.kind === 'emu' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {
     tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
@@ -2099,7 +2103,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', rfc9411: 'Firewall benchmark (RFC 9411)', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', nat64: 'NAT64 / 464XLAT', overlay: 'Overlay tunnels', routing: 'Routing (BGP / OSPF)'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', rfc9411: 'Firewall benchmark (RFC 9411)', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', nat64: 'NAT64 / 464XLAT', overlay: 'Overlay tunnels', emu: 'Emulated clients', routing: 'Routing (BGP / OSPF)'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -2158,8 +2162,8 @@ async function poll() {
     if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
-    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64', 'overlay'].includes(st.test.kind)) {
-      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp', nat64: 'nat64', overlay: 'overlay'}[st.test.kind];
+    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64', 'overlay', 'emu'].includes(st.test.kind)) {
+      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp', nat64: 'nat64', overlay: 'overlay', emu: 'emu'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
       if (v === 'gtp') $$('[data-name="gtptest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (st.test.kind === 'gtpmtu' ? 'mtu' : 'speed')));
     }
@@ -2792,6 +2796,114 @@ function renderNat64(T) {
     <div class="explain">RFC 6146 asks a NAT64 to keep idle UDP mappings for at least 2 minutes (5 by default). Each check uses its own mapping, so an answer never refreshes the next one.</div>`}`;
   el.innerHTML = o || '<p class="muted">Starting…</p>';
 }
+// ------------------------------------------------------------------ emulated clients (TRex EMU)
+const EM_NAME = {dhcp: 'DHCP clients', neigh: 'Neighbour table (ARP / ND)', mcast: 'Multicast joins (IGMP / MLD)'};
+function emVersion(v6) { return segValue('emver') === 'old' ? (v6 ? 1 : 2) : (v6 ? 2 : 3); }
+function emParams() {
+  const test = segValue('emutest'), v6 = test !== 'dhcp' && segValue('emuipv') === '6';
+  const p = {pairs: selectedPairs('sweep').slice(0, 1), test, ipver: v6 ? 6 : 4};
+  if (test === 'dhcp') Object.assign(p, {clients: +$('#emClients').value, rate: +$('#emRate').value, wait: +$('#emWait').value, reach: $('#emReach').checked,
+    pps: +$('#emPps').value, trial: +$('#emTrial').value});
+  else if (test === 'neigh') Object.assign(p, {hosts: +$('#emHosts').value, first: $('#emFirst').value.trim(), warm: +$('#emWarm').value,
+    pps: +$('#emPps').value, trial: +$('#emTrial').value});
+  else Object.assign(p, {groups: +$('#emGroups').value, first: $('#emGroup').value.trim(), version: emVersion(v6), leave: $('#emLeave').checked,
+    leave_wait: +$('#emLeaveWait').value});
+  return p;
+}
+function emCounts(top) { const out = []; let n = Math.min(500, top); for (;;) { out.push(n); if (n >= top) return out; n = Math.min(top, n * 2); } }
+function syncEmu() {
+  const t = segValue('emutest'), v6 = segValue('emuipv') === '6';
+  ['dhcp', 'neigh', 'mcast'].forEach((k) => $$('#sweepForm .em-' + k).forEach((e) => { e.hidden = t !== k; }));
+  $$('#sweepForm .em-v').forEach((e) => { e.hidden = t === 'dhcp'; });
+  $$('#sweepForm .em-tr').forEach((e) => { e.hidden = !(t === 'neigh' || (t === 'dhcp' && $('#emReach').checked)); });
+  $$('#sweepForm .em-v4').forEach((e) => { e.textContent = t === 'mcast' ? 'IGMP' : 'ARP'; });
+  $$('#sweepForm .em-v6').forEach((e) => { e.textContent = t === 'mcast' ? 'MLD' : 'ND'; });
+  $('#emVerOld').textContent = v6 ? 'MLDv1' : 'IGMPv2';
+  $('#emVerNew').textContent = v6 ? 'MLDv2' : 'IGMPv3';
+  $('#emGroup').placeholder = v6 ? 'ff3e::1:1' : '239.1.1.1';
+  const n = Math.max(1, +$('#emHosts').value || 1);
+  $('#emSteps').textContent = `Steps: ${emCounts(n).map(int).join(', ')} hosts. The traffic stops at the first step with loss.`;
+  const g = Math.max(1, +$('#emGroups').value || 1);
+  $('#emGroupsHelp').textContent = `Also sends to the ${int(Math.min(g, 100))} groups right after them, which nobody joins: they must not arrive.`;
+}
+function emEstimate() {
+  const p = emParams();
+  let t;
+  if (p.test === 'dhcp') t = 20 + (p.rate ? p.clients / p.rate : 2) + p.wait / 2 + (p.reach ? p.trial + 5 : 0);
+  else if (p.test === 'neigh') t = 20 + emCounts(Math.max(1, p.hosts)).reduce((a, n) => a + p.warm + p.trial + 4 + n / 2000, 0);
+  else t = 25 + 2 * (p.groups + Math.min(p.groups, 100)) * 3 / 2000 + (p.leave ? p.leave_wait + 6 : 0);
+  return `${EM_NAME[p.test]} · switches TRex to its emulated-clients mode (about 15 s) · <b>at most about ${secs(t + 15)}</b>.`;
+}
+['#emClients', '#emRate', '#emWait', '#emHosts', '#emWarm', '#emPps', '#emTrial', '#emGroups', '#emLeaveWait'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
+['#emReach', '#emLeave'].forEach((q) => $(q).addEventListener('change', syncSweepMode));
+$$('[data-name="emutest"] button, [data-name="emuipv"] button, [data-name="emver"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
+const EM_STAGES = {dhcp: [['dhcp', 'Clients ask for addresses'], ['reach', 'Traffic to every address']], neigh: [['neigh', 'More and more hosts']],
+  mcast: [['join', 'Join and send'], ['leave', 'Leave and send again']]};
+function renderEmu(T) {
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · at most about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left`;
+  const em = (T && T.emu) || {}, live = T && T.phase === 'running', p = T ? T.params : emParams();
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const cur = em.current;
+  tiles[0].querySelector('small').textContent = p.test === 'dhcp' ? 'Addresses given' : p.test === 'neigh' ? 'Hosts now' : 'Groups';
+  $('#swSize').textContent = live ? (p.test === 'dhcp' ? int(em.leased || 0) : p.test === 'neigh' ? (cur ? int(cur.hosts) : '–') : int(p.groups)) : '–';
+  $('#swSize').nextElementSibling.textContent = p.test === 'dhcp' ? `of ${int(p.clients)} clients` : p.test === 'neigh' ? `step ${cur ? cur.step : '–'}` : 'joined';
+  $('#swRate').textContent = live && p.test !== 'mcast' && em.stage !== 'dhcp' ? int(p.pps) : '–';
+  $('#swStep').textContent = 'packets/s';
+  $('#swSent').textContent = $('#swRecv').textContent = '–';
+  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = true;
+  const st = $('#burstSteps');
+  st.hidden = !T;
+  if (T) {
+    const order = (EM_STAGES[p.test] || []).filter(([k]) => !(k === 'reach' && !p.reach) && !(k === 'leave' && !p.leave)), at = order.findIndex(([k]) => k === em.stage);
+    st.innerHTML = `<ol class="rfcparts">${order.map(([, txt], i) => `<li class="${T.phase === 'done' || (at >= 0 && i < at) ? 'done' : i === at ? 'now' : ''}">${txt}${i === at && live ? ` <small>${esc(S.message || '')}</small>` : ''}</li>`).join('')}</ol>`;
+  }
+  const el = $('#sweepResult');
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The emulated-client test could not run', esc(T.error)); return; }
+  const R = T.result || {}, done = T.phase === 'done', sm = T.summary || {};
+  if (R.error) { el.innerHTML = verdict('bad', '✖', 'The emulated-client test stopped', esc(R.error)) + emTables(R, p, em); return; }
+  let o = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i',
+    sm.status === 'pass' ? 'All clients served' : sm.status === 'fail' ? 'Problems found' : 'Test finished', esc(sm.headline || '')) : '';
+  o += emTables(R, p, em);
+  el.innerHTML = o || '<p class="muted">Starting the emulated clients…</p>';
+}
+function emTables(R, p, em = {}) {
+  let o = '';
+  const d = R.dhcp;
+  if (d) {
+    o += `<h3>DHCP</h3><table><tbody>
+      <tr><th>Clients with an address</th><td>${int(d.leased)} of ${int(d.clients)}${d.missing ? ` <span class="badge loss">${int(d.missing)} without</span>` : ' <span class="badge pass">✓ all</span>'}</td></tr>
+      <tr><th>Time until all had one</th><td>${d.t_all != null ? secs(d.t_all) : '–'}${d.t_half != null ? ` <small class="muted">(half: ${secs(d.t_half)})</small>` : ''}</td></tr>
+      <tr><th>Addresses per second</th><td>${d.rate}</td></tr>
+      <tr><th>Addresses given</th><td>${d.first ? `${esc(d.first)} – ${esc(d.last)}` : '–'}${d.duplicates && d.duplicates.length ? ` <span class="badge loss">${d.duplicates.length} given twice</span>` : ''}</td></tr>
+      <tr><th>Default gateway</th><td>${d.gateways && d.gateways.length ? d.gateways.map(esc).join(', ') : '<span class="badge loss">none</span>'}</td></tr>
+      ${d.counters && Object.keys(d.counters).length ? `<tr><th>DHCP messages <small class="muted">(first 20 clients)</small></th><td><small>${Object.entries(d.counters).map(([k, v]) => `${esc(k)} ${int(v)}`).join(' · ')}</small></td></tr>` : ''}
+      ${d.reach ? `<tr><th>Traffic to the ${int(d.reach.hosts)} addresses</th><td>${int(d.reach.sent)} sent, ${int(d.reach.received)} arrived (${pct(d.reach.loss_pct)} lost) <span class="badge ${d.reach.passed ? 'pass' : 'loss'}">${d.reach.passed ? '✓ no loss' : 'loss'}</span></td></tr>` : ''}
+      </tbody></table>`;
+    if (d.timeline && d.timeline.length > 1) o += `<p class="help">Addresses over time: ${d.timeline.filter((x, i, a) => i === 0 || i === a.length - 1 || i % Math.ceil(a.length / 8) === 0).map(([t, n]) => `${secs(t)}: ${int(n)}`).join(' · ')}</p>`;
+  }
+  const n = R.neigh || (em.steps && em.steps.length ? {steps: em.steps} : null);
+  if (n && n.steps && n.steps.length) {
+    const what = (R.ipver || p.ipver) === 6 ? 'neighbour solicitations' : 'ARP requests';
+    o += `<h3>Neighbour table <span class="muted">(IPv${R.ipver || p.ipver})</span></h3><table><thead><tr><th>Hosts</th><th>Sent</th><th>Arrived</th><th>Lost</th><th>${what} from the device</th><th class="l">Result</th></tr></thead><tbody>
+      ${n.steps.map((x) => `<tr><th>${int(x.hosts)}</th><td>${int(x.sent)}</td><td>${int(x.received)}</td><td>${pct(x.loss_pct)}</td><td>${int(x.asked)}</td><td class="l"><span class="badge ${x.passed ? 'pass' : 'loss'}">${x.passed ? '✓ no loss' : x.received ? 'loss' : 'nothing arrived'}</span></td></tr>`).join('')}</tbody></table>`;
+    if (n.max_ok != null || n.first_fail != null) o += `<p class="help">${n.max_ok ? `Every host reached with <b>${int(n.max_ok)}</b> hosts` : 'No step without loss'}${n.first_fail ? `; with ${int(n.first_fail)} packets were lost: the device's neighbour table (or its rate of asking) ends in between.` : '.'}</p>`;
+  }
+  const m = R.mcast;
+  if (m) {
+    const row = (x, title) => `<tr><th>${title}</th><td>${int(x.joined_got)} of ${int(x.joined)}</td><td>${int(x.unjoined_got)} of ${int(x.unjoined)}</td><td>${int(x.packets)}</td></tr>`;
+    o += `<h3>Multicast <span class="muted">(${(R.ipver || p.ipver) === 6 ? 'MLDv' : 'IGMPv'}${p.version})</span></h3><table><thead><tr><th></th><th>Joined groups that arrived</th><th>Unjoined groups that arrived</th><th>Packets</th></tr></thead><tbody>
+      ${row(m.join, 'After joining')}${m.leave ? row(m.leave, `${p.leave_wait} s after leaving`) : ''}</tbody></table>`;
+    if (m.join.joined_missing && m.join.joined_missing.length) o += `<p class="help">Missing, for example: ${m.join.joined_missing.slice(0, 6).map(esc).join(', ')}</p>`;
+    if (m.join.unjoined_leaked && m.join.unjoined_leaked.length) o += `<p class="help">Flooded, for example: ${m.join.unjoined_leaked.slice(0, 6).map(esc).join(', ')}</p>`;
+    if (m.problems && m.problems.length) o += `<div class="explain"><b>Problems:</b><ul>${m.problems.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  }
+  if (d && d.problems && d.problems.length) o += `<div class="explain"><b>Problems:</b><ul>${d.problems.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  return o;
+}
+
 // ------------------------------------------------------------------ overlay tunnels
 const OV_NAME = {vxlan: 'VXLAN', geneve: 'Geneve', gre: 'GRE', ipip: 'IP-in-IP', esp: 'IPsec ESP', natt: 'ESP in UDP 4500 (NAT-T)'};
 const OV_OVERHEAD = {vxlan: 50, geneve: 50, gre: 28, ipip: 20, esp: 28, natt: 36};   // overlay.py OVERHEAD

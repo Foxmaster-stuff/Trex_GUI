@@ -37,6 +37,7 @@
     <li><a href="#mac">Switch MAC address table</a></li>
     <li><a href="#vlan">VLAN separation</a></li>
     <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a>, <a href="#nat64">NAT64 / 464XLAT</a>, <a href="#overlay">overlay tunnels</a></li>
+    <li><a href="#emu">Emulated clients</a>: DHCP, neighbour table (ARP / ND), multicast joins (IGMP / MLD)</li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a>: <a href="#rfc9411">firewall benchmark (RFC 9411)</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -176,6 +177,7 @@
     <tr><td>How fast does a UPF, or a router or firewall on N3 / S1-U, forward GTP-U tunnels? How many tunnels can it take?</td><td><a href="#gtpu">Mobile user plane (GTP-U)</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Which user packets fit through the GTP-U tunnel without fragmenting? What happens to bigger ones, and what does fragmenting cost?</td><td><a href="#gtpmtu">GTP-U MTU and fragmentation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Do VXLAN, Geneve, GRE or IPsec tunnels get through whole and at speed? Is the underlay MTU big enough? How many tunnels can a VTEP take?</td><td><a href="#overlay">Overlay tunnels</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Does the DHCP server (or relay) give thousands of clients an address, and how fast? How many ARP / IPv6 neighbours can a router keep? Does IGMP / MLD snooping send each group only where it was joined?</td><td><a href="#emu">Emulated clients</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does the NAT64 (or 464XLAT PLAT / CLAT) translate right, how fast, how many sessions does it hold, how long do idle mappings last?</td><td><a href="#nat64">NAT64 / 464XLAT</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
@@ -468,6 +470,24 @@
 </ol>
 <p class="tip">VXLAN, Geneve and NAT-T tunnel ends vary the outer UDP source port so that routers spread the load over several links; the test does the same unless you untick it.</p>
 
+<h3 id="emu">Emulated clients (DHCP, ARP / ND, multicast)</h3>
+<p><b>Answers:</b> does the device serve many hosts the way it should? Choose <i>Emulated clients</i> on the <i>Packet size sweep</i> tab. TRex's EMU server simulates hosts behind
+  the first port of the pair, each with its own MAC address (02:45:4d:00:00:00 and up) that answers ARP, IPv6 neighbour discovery and ping like a real one. The second port is the far side.
+  TRex switches to its <i>emulated clients</i> mode for these tests (software mode, about 15 seconds): fine for up to about a million packets/s, not for top speed.</p>
+<table class="kv">
+  <tr><th>DHCP</th><td>Up to 65,536 clients ask for an IPv4 address, started at the rate you choose. Cable port 0 where the device hands out addresses (its DHCP server, or a relay).
+    The result: how many got an address and how fast (the time until all had one, addresses per second), whether any address was given twice, and the default gateway.
+    Then, if ticked, port 1 (Router mode, the device as gateway) sends to every leased address: the device must find each client.</td></tr>
+  <tr><th>Neighbour table (ARP / ND)</th><td>Hosts with fixed addresses on port 0's network (right after port 0's address, or from the one you give), more and more of them: 500, then twice as many each step.
+    Port 1 (Router mode, the device as gateway) sends to all of them; after a warm-up, in which the device asks for every address, the loss is counted.
+    The first step with loss is where the device's neighbour table ends (or where it cannot ask fast enough). The device's ARP requests or neighbour solicitations are counted too.
+    A Linux router, for example, keeps 1,024 neighbours unless <code>gc_thresh3</code> is raised.</td></tr>
+  <tr><th>Multicast joins</th><td>Port 0's clients join groups (IGMPv2 / v3, or MLDv1 / v2 for IPv6); port 1 sends to every group and to as many groups after them that nobody joined (up to 100).
+    Every joined group must arrive, no other may (a switch without snooping floods them all). Then, if ticked, the clients leave and port 1 sends again: nothing may arrive.
+    Snooping switches only forward by group when there is an IGMP / MLD querier on the network (the switch itself or a router); without one, they flood. Give port 0 an address: the joining client takes the next one.</td></tr>
+</table>
+<p class="tip">Port 0 stays in TRex's filtered service mode during the test: ARP, neighbour discovery, ICMP, IGMP / MLD and DHCP go to the EMU server, the test traffic is counted at full speed.</p>
+
 <h2 id="astf">16. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. TRex replays real application sessions, recorded from real
@@ -722,7 +742,7 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>nat64</code> (NAT64 / 464XLAT), <code>overlay</code> (overlay tunnels), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>nat64</code> (NAT64 / 464XLAT), <code>overlay</code> (overlay tunnels), <code>emu</code> (emulated clients), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code> (firewall benchmark), <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 

@@ -16,7 +16,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF', rfc9411: 'Security device benchmark (RFC 9411)', nat64: 'NAT64 / 464XLAT translation (RFC 8219)', overlay: 'Overlay tunnels (VXLAN, Geneve, GRE, IPsec)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF', rfc9411: 'Security device benchmark (RFC 9411)', nat64: 'NAT64 / 464XLAT translation (RFC 8219)', overlay: 'Overlay tunnels (VXLAN, Geneve, GRE, IPsec)', emu: 'Emulated clients (DHCP, ARP / ND, multicast)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -197,6 +197,14 @@ function settings(kind, p) {
     if ((p.parts || []).includes('throughput')) rows.push(['Packet sizes', `${(p.sizes || []).join(', ')} B (frames with the tunnel headers)`], ['Search', `${secs(p.trial)} per step, to within ${p.precision} % of the line; no loss allowed`]);
     if ((p.parts || []).includes('scale')) rows.push(['Tunnel scale', `up to ${int(p.scale_max)}, ${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step`]);
     if (p.spread) rows.push(['Outer UDP source port', 'varied (load sharing)']);
+  } else if (kind === 'emu') {
+    const nm = {dhcp: 'DHCP clients', neigh: 'Neighbour table (' + (p.ipver === 6 ? 'IPv6 neighbour discovery' : 'ARP') + ')', mcast: 'Multicast joins (' + (p.ipver === 6 ? 'MLDv' : 'IGMPv') + p.version + ')'};
+    rows.push(['Test', nm[p.test] || esc(p.test)], ['Ports', `clients on port ${p.client_port}, far side port ${p.traffic_port}${(p.tags || []).length ? `, VLAN ${p.tags.join(' / ')}` : ''}`]);
+    if (p.test === 'dhcp') rows.push(['Clients', `${int(p.clients)}, started at ${p.rate ? int(p.rate) + ' per second' : 'once'}; up to ${secs(p.wait)} for the addresses`]);
+    if (p.test === 'neigh') rows.push(['Hosts', `${(p.steps || []).map(int).join(', ')} from ${esc(p.first)}`], ['Each step', `${secs(p.warm)} warm-up, ${secs(p.trial)} measured, ${int(p.pps)} packets/s in all`]);
+    if (p.test === 'dhcp' && p.reach) rows.push(['Traffic to the clients', `${int(p.pps)} packets/s for ${secs(p.trial)}`]);
+    if (p.test === 'mcast') rows.push(['Groups', `${int(p.groups)} from ${esc(p.first)}, and ${int(p.unjoined)} that nobody joins`], ['Leave', p.leave ? `checked ${secs(p.leave_wait)} after leaving` : 'not checked']);
+    rows.push(['Client MAC addresses', '02:45:4d:00:00:00 and up']);
   } else if (kind === 'nat64') {
     const nm = {check: 'translation check', throughput: 'throughput per frame size', sessions: 'most sessions at once', timeout: 'idle UDP mapping timeout'};
     rows.push(['Translator', p.setup === 'stateless' ? 'stateless (SIIT / CLAT)' : 'stateful NAT64 (PLAT)'], ['Parts', (p.parts || []).map((x) => nm[x] || x).join('; ')],
@@ -414,6 +422,36 @@ function ovlSection(p, r) {
     ${[...ss.steps].sort((x, y) => x.tunnels - y.tunnels).map((x) => `<tr><td class="n">${int(x.tunnels)}</td><td class="n">${num(x.loss_pct, 3)} %</td><td>${x.passed ? 'no loss' : '<span class="worse">loss</span>'}</td></tr>`).join('')}</tbody></table>`;
   o += `<p class="note">Packet sizes are frames on the wire with the tunnel headers; the check's sizes are the inner IP packets (1500 B = a full standard packet). Each tunnel has its own tunnel number and inner host address, counted up together.
     ${p.type === 'esp' || p.type === 'natt' ? 'The ESP packets are shaped like IPsec but not encrypted: this shows whether IPsec gets through, and at what speed, not how an IPsec end performs.' : ''}</p>`;
+  return o;
+}
+
+function emuSection(p, r) {
+  let o = '';
+  const d = r.dhcp;
+  if (d) {
+    o += `<h3>DHCP ${d.passed ? '' : '<span class="worse">(problems)</span>'}</h3><table><tbody>
+      <tr><td>Clients with an address</td><td class="n">${int(d.leased)} of ${int(d.clients)}${d.missing ? ` <span class="worse">(${int(d.missing)} without)</span>` : ''}</td></tr>
+      <tr><td>Time until all had one</td><td class="n">${d.t_all != null ? secs(d.t_all) : '–'}</td></tr>
+      <tr><td>Addresses per second</td><td class="n">${d.rate}</td></tr>
+      <tr><td>Addresses given</td><td class="n">${d.first ? esc(d.first) + ' – ' + esc(d.last) : '–'}${(d.duplicates || []).length ? ` <span class="worse">(${d.duplicates.length} given twice)</span>` : ''}</td></tr>
+      <tr><td>Default gateway</td><td class="n">${(d.gateways || []).length ? d.gateways.map(esc).join(', ') : '<span class="worse">none</span>'}</td></tr>
+      ${d.reach ? `<tr><td>Traffic to the ${int(d.reach.hosts)} addresses</td><td class="n">${num(d.reach.loss_pct, 3)} % lost${d.reach.passed ? '' : ' <span class="worse">(loss)</span>'}</td></tr>` : ''}
+      </tbody></table>`;
+    (d.problems || []).forEach((x) => { o += `<p class="note"><span class="worse">${esc(x)}</span></p>`; });
+  }
+  const n = r.neigh;
+  if (n && n.steps && n.steps.length) {
+    o += `<h3>Neighbour table: ${n.max_ok ? int(n.max_ok) + ' hosts without loss' : 'loss from the first step'}</h3><table><thead><tr><th class="n">Hosts</th><th class="n">Sent</th><th class="n">Arrived</th><th class="n">Loss</th><th class="n">${r.ipver === 6 ? 'Solicitations' : 'ARP requests'}</th></tr></thead><tbody>
+      ${n.steps.map((x) => `<tr><td class="n">${int(x.hosts)}</td><td class="n">${int(x.sent)}</td><td class="n">${int(x.received)}</td><td class="n">${x.passed ? num(x.loss_pct, 3) : `<span class="worse">${num(x.loss_pct, 3)}</span>`} %</td><td class="n">${int(x.asked)}</td></tr>`).join('')}</tbody></table>`;
+  }
+  const m = r.mcast;
+  if (m) {
+    const row = (x, t) => `<tr><td>${t}</td><td class="n">${int(x.joined_got)} of ${int(x.joined)}</td><td class="n">${x.unjoined_got ? `<span class="worse">${int(x.unjoined_got)}</span>` : 0} of ${int(x.unjoined)}</td></tr>`;
+    o += `<h3>Multicast ${m.passed ? '' : '<span class="worse">(problems)</span>'}</h3><table><thead><tr><th></th><th class="n">Joined groups that arrived</th><th class="n">Unjoined groups that arrived</th></tr></thead><tbody>
+      ${row(m.join, 'After joining')}${m.leave ? row(m.leave, `${secs(p.leave_wait)} after leaving`) : ''}</tbody></table>`;
+    (m.problems || []).forEach((x) => { o += `<p class="note"><span class="worse">${esc(x)}</span></p>`; });
+  }
+  o += `<p class="note">The clients are simulated by TRex's EMU server: each has its own MAC address and answers ARP, neighbour discovery and ping like a real host.</p>`;
   return o;
 }
 
@@ -747,7 +785,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'nat64' ? natSection(p, r) : kind === 'overlay' ? ovlSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'routing' ? routeSection(p, r) : kind === 'rfc9411' ? sbSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'nat64' ? natSection(p, r) : kind === 'overlay' ? ovlSection(p, r) : kind === 'emu' ? emuSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'routing' ? routeSection(p, r) : kind === 'rfc9411' ? sbSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

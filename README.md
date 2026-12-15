@@ -27,6 +27,7 @@ What changed in each version: [release notes](CHANGELOG.md).
 | What are the firewall's data sheet numbers, measured to a standard? | **Firewall benchmark (RFC 9411)** on the Realistic traffic tab: throughput with an application mix, TCP/HTTP connections per second and HTTP throughput by object size, delay under load, concurrent connections; each a search with a confirmation run |
 | Does the NAT64 / 464XLAT translator work, and how much can it take? | **IPv6 to IPv4 translation** on the Packet size sweep tab: field-by-field translation check both ways (UDP, TCP, ICMP), throughput per RFC 8219 frame size, most sessions, idle mapping timeout |
 | Do VXLAN, Geneve, GRE or IPsec tunnels get through whole and at speed? | **Overlay tunnels** on the Packet size sweep tab: device on the path or the tunnel end; MTU check with full-size inner packets, throughput per size, tunnel scale |
+| Does the DHCP server give every client an address? How many ARP / IPv6 neighbours can a router hold? Does IGMP / MLD snooping work? | **Emulated clients** on the Packet size sweep tab (TRex EMU): up to 65,536 simulated hosts with their own MAC addresses; DHCP leases and speed, the neighbour table limit, multicast to exactly the joined groups and nothing after leaving |
 | Does voice and video survive a full link? | **Priority traffic (QoS)**: 2–4 DSCP classes, loss and delay per class |
 | How long does traffic stop when a link or unit fails? | **Failover**: the outage in milliseconds, per direction |
 | Does a carrier or WAN service deliver what was agreed? | **Service test (ITU-T Y.1564)**: per-service CIR/EIR steps, policing, 15 min–24 h performance test with availability |
@@ -74,7 +75,7 @@ and the results are shown per direction plus a total.
 ```
 
 The installer sets up TRex (`/etc/trex_cfg.yaml`, hugepages, CPU cores), and runs three systemd services: `trex-web` (this page)
-and `trex-stl` / `trex-astf` / `trex-route` (TRex in packet, connection or routing mode; the page switches between them as needed).
+and `trex-stl` / `trex-astf` / `trex-route` / `trex-emu` (TRex in packet, connection, routing or emulated-clients mode; the page switches between them as needed).
 
 ## Install
 
@@ -104,7 +105,7 @@ The installer:
 5. Reserves hugepages (2–8 GB, depending on RAM).
 6. Installs the web app in `/opt/trex-web`, which runs as the `trexweb` user, plus these services:
    - `trex-web`: the web page, started at boot
-   - `trex-stl` / `trex-astf` / `trex-route`: TRex in each mode. The web page switches between them. The routing mode is TRex in software mode with BIRD and the Linux-based stack; its config `/etc/trex_cfg_route.yaml` is made from `/etc/trex_cfg.yaml` at every start.
+   - `trex-stl` / `trex-astf` / `trex-route`: TRex in each mode. The web page switches between them. The routing mode is TRex in software mode with BIRD and the Linux-based stack; its config `/etc/trex_cfg_route.yaml` is made from `/etc/trex_cfg.yaml` at every start. The emulated-clients mode is TRex in software mode with TRex's EMU server (`trex_emu/trex-emu`) started next to it, in the same service.
 7. Starts TRex once to check that it works. If it fails, it explains why.
 
 Non-interactive example:
@@ -178,7 +179,7 @@ The VM's settings are saved in `/var/lib/trex-host-tune` first. Afterwards run `
 
 | Symptom | What to do |
 |---|---|
-| Page says "Engine problem" | `journalctl -u trex-stl -n 50` (or `trex-astf`, `trex-route`) |
+| Page says "Engine problem" | `journalctl -u trex-stl -n 50` (or `trex-astf`, `trex-route`, `trex-emu`) |
 | "Ports 0 and 1 have no link" | Check the cables and SFP modules. The green dots on the page show link. |
 | L3: "Gateway did not answer" | Check the device's IP on that cable, and the TRex port IP / gateway in *Change port settings* |
 | Forgot the password | `sudo -u trexweb TREX_WEB_DATA=/opt/trex-web/data python3 /opt/trex-web/server.py --set-password`, then `sudo systemctl restart trex-web` |

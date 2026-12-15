@@ -9,6 +9,27 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.41.0 (2026-12-15): emulated clients
+
+**Added**
+- **Emulated clients** on the Packet size sweep tab, using TRex's EMU server. Up to 65,536 simulated hosts sit
+  behind one port, each with its own MAC address, and answer ARP, IPv6 neighbour discovery and ping like real ones.
+  Three tests:
+  - **DHCP:** every client asks for an IPv4 address. It reports how many got one, how fast, whether any address was
+    given twice, and the gateway. Then, if ticked, traffic goes to every leased address through the device.
+  - **Neighbour table (ARP / ND):** more and more hosts with fixed addresses behind a router (500, then twice as
+    many each step), with traffic to all of them. Finds how many neighbours the device keeps, and counts its ARP
+    requests or neighbour solicitations.
+  - **Multicast joins (IGMPv2/v3, MLDv1/v2):** the clients join groups. Every joined group must arrive, groups
+    nobody joined must not, and nothing may arrive after the clients leave.
+- A fourth TRex mode, **emulated clients** (`trex-emu.service`: TRex in software mode with the EMU server next to
+  it). The page switches to it by itself. Run `sudo ./install.sh` once more to add it; updating from the web page
+  asks for that.
+
+**Note:** tried on a virtual lab with TRex 3.08's EMU server: 500 DHCP leases in about a second, the 1,024-entry
+limit of a Linux router's neighbour table found, IPv6 neighbour discovery for 300 hosts, and IGMP joins honoured by
+a snooping bridge (joined groups arrived, the others did not). *Not yet run against real devices.*
+
 ## 1.40.0 (2026-12-15): overlay tunnels
 
 **Added**

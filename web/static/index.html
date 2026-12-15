@@ -408,6 +408,7 @@
           <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, how many tunnels the device handles, and which user packets fit through the tunnel</small></button>
           <button type="button" data-v="nat64"><b>IPv6 to IPv4 translation (NAT64 / 464XLAT)</b><small>For the translator that lets IPv6-only phones reach IPv4 servers: are packets translated right both ways, the throughput per packet size, how many sessions it holds and how long idle mappings last (RFC 8219)</small></button>
           <button type="button" data-v="overlay"><b>Overlay tunnels (VXLAN, Geneve, GRE, IPsec)</b><small>Traffic inside VXLAN, Geneve, GRE or IP-in-IP tunnels, or IPsec passing through: do full-size packets cross whole, the highest speed per packet size, and how many tunnels the device handles</small></button>
+          <button type="button" data-v="emu"><b>Emulated clients (DHCP, ARP / ND, multicast)</b><small>Many simulated hosts, each with its own MAC address, behind one port: does the device give them all an address by DHCP, how many neighbours (ARP / IPv6 ND) it can hold, and does multicast reach exactly the groups they join (IGMP / MLD)</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -570,6 +571,51 @@
           <input type="number" id="ovScaleSize" value="512" min="100" max="9216" style="width:80px"><span class="unit">B packets, each step</span>
           <input type="number" id="ovScaleTrial" value="20" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
         <p class="help">1,000 tunnels, then 4 times more each step, until packets are lost; then it narrows in.</p>
+      </div>
+      <p class="help w-emu" hidden>The first port of a pair has the <b>clients</b>: simulated hosts with MAC addresses 02:45:4d:00:00:00 and up, run by TRex's EMU server.
+          The second port is the far side. TRex switches to its <i>emulated clients</i> mode for this (software mode: fine for these tests, not for top speed).</p>
+      <div class="field w-emu" hidden>
+        <label>What to test</label>
+        <div class="cards" data-name="emutest">
+          <button type="button" data-v="dhcp" class="on"><b>DHCP: addresses for many clients</b><small>Every client asks for an IPv4 address. Do they all get one, how fast, all different, with a gateway? Then traffic to every address through the device.</small></button>
+          <button type="button" data-v="neigh"><b>Neighbour table (ARP / ND)</b><small>More and more hosts with fixed addresses behind the device; port 1 sends to all of them. How many can the device find and keep?</small></button>
+          <button type="button" data-v="mcast"><b>Multicast joins (IGMP / MLD)</b><small>The clients join groups; port 1 sends to them and to as many groups nobody joined. The joined ones must arrive, the others not, and nothing after leaving.</small></button>
+        </div>
+      </div>
+      <p class="help w-emu em-dhcp" hidden>Cable port 0 to the network where the device hands out addresses (its DHCP server, or a relay to one). For the traffic check, set port 1 to <i>Router (L3)</i> with the device as gateway.</p>
+      <p class="help w-emu em-neigh" hidden>Set port 1 to <i>Router (L3)</i> with the device as gateway. The hosts are on port 0's network (they start right after port 0's address unless you give the first one); the device must route to them.
+          Each step adds hosts, warms up (the device asks for every address) and then counts the loss. The first step with loss is where the device's table ends.</p>
+      <p class="help w-emu em-mcast" hidden>A switch with IGMP / MLD snooping (and a querier on the network) or a multicast router between the ports. Port 0's clients join the groups;
+          port 1 sends to the multicast addresses directly. Give port 0 an address: the joining client takes the next one.</p>
+      <div class="field w-emu em-v" hidden>
+        <label>IP version</label>
+        <div class="seg" data-name="emuipv"><button type="button" data-v="4" class="on">IPv4 (<span class="em-v4">ARP</span>)</button><button type="button" data-v="6">IPv6 (<span class="em-v6">ND</span>)</button></div>
+      </div>
+      <div class="field w-emu em-dhcp" hidden>
+        <div class="row"><input type="number" id="emClients" value="100" min="1" max="65536" style="width:110px"><span class="unit">clients, started at</span>
+          <input type="number" id="emRate" value="200" min="0" max="100000" style="width:100px"><span class="unit">per second (0: all at once); wait up to</span>
+          <input type="number" id="emWait" value="60" min="5" max="3600" style="width:80px"><span class="unit">s for the addresses</span></div>
+        <label style="margin-top:8px;font-weight:400"><input type="checkbox" id="emReach" checked> Then send traffic from port 1 to every leased address</label>
+      </div>
+      <div class="field w-emu em-neigh" hidden>
+        <div class="row"><span class="unit">Up to</span><input type="number" id="emHosts" value="4000" min="1" max="65536" style="width:110px"><span class="unit">hosts, from</span>
+          <input type="text" id="emFirst" placeholder="after port 0's address" style="width:190px"><span class="unit">warm-up</span>
+          <input type="number" id="emWarm" value="5" min="1" max="120" style="width:70px"><span class="unit">s</span></div>
+        <p class="help" id="emSteps"></p>
+      </div>
+      <div class="field w-emu em-tr" hidden>
+        <div class="row"><span class="unit">Traffic</span><input type="number" id="emPps" value="10000" min="10" max="1000000" style="width:110px"><span class="unit">packets/s in all, measured for</span>
+          <input type="number" id="emTrial" value="10" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
+        <p class="help">128-byte UDP packets, spread evenly over all clients. TRex runs in software mode here: keep the rate moderate (up to about a million packets/s).</p>
+      </div>
+      <div class="field w-emu em-mcast" hidden>
+        <div class="row"><input type="number" id="emGroups" value="50" min="1" max="4000" style="width:100px"><span class="unit">groups from</span>
+          <input type="text" id="emGroup" placeholder="239.1.1.1" style="width:170px"></div>
+        <div class="row" style="margin-top:8px"><span class="unit">Version</span>
+          <div class="seg" data-name="emver"><button type="button" data-v="old"><span id="emVerOld">IGMPv2</span></button><button type="button" data-v="new" class="on"><span id="emVerNew">IGMPv3</span></button></div></div>
+        <label style="margin-top:8px;font-weight:400"><input type="checkbox" id="emLeave" checked> Then leave the groups and check that the traffic stops within
+          <input type="number" id="emLeaveWait" value="5" min="1" max="300" style="width:70px"> s</label>
+        <p class="help" id="emGroupsHelp"></p>
       </div>
       <div class="field w-nat64" hidden>
         <label>What kind of translator?</label>

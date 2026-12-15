@@ -335,6 +335,13 @@ def _title(kind, p, suite_name=None):
         where = "on the path" if p.get("setup") != "endpoint" else "the device is the tunnel end"
         n = p.get("tunnels", 1)
         return "Overlay tunnels: %s, %s, %s tunnel%s" % (overlay.NAME.get(p.get("type"), p.get("type")), where, format(int(n), ","), "" if n == 1 else "s")
+    if kind == "emu":
+        t = p.get("test")
+        if t == "dhcp":
+            return "Emulated clients: DHCP, %s clients" % format(int(p.get("clients", 0)), ",")
+        if t == "neigh":
+            return "Emulated clients: neighbour table (%s), up to %s hosts" % ("IPv6 ND" if p.get("ipver") == 6 else "ARP", format(int(p.get("hosts", 0)), ","))
+        return "Emulated clients: multicast (%sv%s), %s groups" % ("MLD" if p.get("ipver") == 6 else "IGMP", p.get("version", ""), format(int(p.get("groups", 0)), ","))
     if kind == "nat64":
         names = {"check": "translation check", "throughput": "throughput", "sessions": "sessions", "timeout": "mapping timeout"}
         what = "stateful NAT64" if p.get("setup") != "stateless" else "stateless SIIT / CLAT"
@@ -480,6 +487,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _nat64_summary(p, r, m, stopped)
     elif kind == "overlay":
         st, h = _overlay_summary(p, r, m, stopped)
+    elif kind == "emu":
+        st, h = _emu_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -1079,6 +1088,61 @@ def _overlay_summary(p, r, m, stopped):
     st = "fail" if fail else "pass" if ck else "info"
     if stopped:
         h += " (stopped early: some parts are missing)"
+        st = st if st == "fail" else "warn"
+    return st, h
+
+
+def _emu_summary(p, r, m, stopped):
+    err = r.get("error")
+    if err and not (r.get("dhcp") or (r.get("neigh") or {}).get("steps") or r.get("mcast")):
+        return "error", err
+    fail, h = False, None
+    d, n, mc = r.get("dhcp"), r.get("neigh"), r.get("mcast")
+    if d:
+        m.append(["Clients with an address", d["leased"], "clients", "higher"])
+        m.append(["Addresses per second", d["rate"], "per s", "higher"])
+        if d.get("t_all") is not None:
+            m.append(["Time until all had an address", d["t_all"], "s", "lower"])
+        if d.get("reach"):
+            m.append(["Loss to the clients", round(d["reach"]["loss_pct"], 3), "%", "lower"])
+        fail = not d["passed"]
+        if d["passed"]:
+            h = "All %s clients got an address in %s s (%s per second), gateway %s%s" % (
+                format(d["clients"], ","), d["t_all"], d["rate"], ", ".join(d["gateways"]),
+                ", and traffic reached them all" if d.get("reach") else "")
+        else:
+            h = "DHCP: " + "; ".join(d["problems"])
+    elif n:
+        ok, bad = n.get("max_ok"), n.get("first_fail")
+        if ok:
+            m.append(["Most hosts without loss", ok, "hosts", "higher"])
+        if not n.get("steps"):
+            return ("stopped" if stopped else "error"), "No step finished"
+        what = "IPv6 neighbours" if r.get("ipver") == 6 else "ARP entries"
+        if bad is None and ok == n.get("max"):
+            h = "All %s hosts reached without loss (%s)" % (format(ok, ","), what)
+        elif not ok:
+            fail, h = True, "Loss already with %s hosts" % format(bad, ",")
+        elif bad:
+            fail, h = True, "Up to %s hosts without loss; loss with %s (%s)" % (format(ok, ","), format(bad, ","), what)
+        else:
+            h = "Up to %s hosts without loss" % format(ok, ",")
+    elif mc:
+        j = mc["join"]
+        m.append(["Joined groups that arrived", j["joined_got"], "groups", "higher"])
+        m.append(["Unjoined groups that arrived", j["unjoined_got"], "groups", "lower"])
+        fail = not mc["passed"]
+        h = ("All %d joined groups arrived, none of the %d others%s" % (j["joined"], j["unjoined"], ", and they stopped after leaving" if mc.get("leave") else "")
+             if mc["passed"] else "; ".join(mc["problems"]))
+        h = h[0].upper() + h[1:]
+    else:
+        return ("stopped" if stopped else "error"), "No part finished"
+    st = "fail" if fail else "pass"
+    if err:
+        h += ". Then: " + err
+        st = st if st == "fail" else "warn"
+    if stopped:
+        h += " (stopped early)"
         st = st if st == "fail" else "warn"
     return st, h
 

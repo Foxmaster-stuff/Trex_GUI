@@ -42,7 +42,7 @@ TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
 HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
 # Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
 # the web page then refuses to install that version and asks for sudo ./install.sh instead.
-SYSTEM_SETUP = 3          # 3: the routing mode (trex-route.service, its sudo rule)
+SYSTEM_SETUP = 4          # 3: the routing mode (trex-route.service, its sudo rule); 4: the emulated-clients mode (trex-emu.service)
 TREX_ROOT = "/opt/trex"
 TREX_LINK = os.path.join(TREX_ROOT, "current")      # the TRex version in use; the web page switches it (through the helper)
 TREX_RELEASES = "https://trex-tgn.cisco.com/trex/release/"
@@ -716,14 +716,15 @@ def write_trex_cfg(trex_dir, ports, master, latency, pair_threads, gbps):
 
 
 ROUTE_CFG = "/etc/trex_cfg_route.yaml"
-TREX_MODES = ("stl", "astf", "route")
+TREX_MODES = ("stl", "astf", "route", "emu")
 
 
 def unit_text(mode, trex_dir, cores, extra):
     others = " ".join("trex-%s.service" % m for m in TREX_MODES if m != mode)
     desc = {"stl": "stateless: traffic blast", "astf": "advanced stateful: realistic traffic",
-            "route": "stateless with BIRD: routing tests"}[mode]
-    args = {"stl": "-i --no-scapy-server", "astf": "--astf -i", "route": "-i --no-scapy-server --bird-server --software"}[mode]
+            "route": "stateless with BIRD: routing tests", "emu": "stateless with the EMU server: emulated clients"}[mode]
+    args = {"stl": "-i --no-scapy-server", "astf": "--astf -i", "route": "-i --no-scapy-server --bird-server --software",
+            "emu": "-i --no-scapy-server --software --emu-zmq"}[mode]
     cfg = TREX_CFG
     pre = post = ""
     if mode == "route":
@@ -733,6 +734,10 @@ def unit_text(mode, trex_dir, cores, extra):
         pre = "ExecStartPre=/bin/sh -c \"awk '{print} /^  interfaces:/{print \\\"  stack: linux_based\\\"}' %s > %s\"\n" % (TREX_CFG, ROUTE_CFG)
         # TRex leaves the Linux-based stack's namespaces behind when it stops (it only clears them at its next start)
         post = "ExecStopPost=/bin/sh -c \"for n in $$(ip netns list | awk '/^trex-a-/{print $$1}'); do ip netns del $$n; done; true\"\n"
+    start = "{dir}/t-rex-64 {args} -c {cores} {extra}--no-key --iom 0 --cfg {cfg}".format(dir=trex_dir, args=args, cores=cores, extra=extra, cfg=cfg)
+    if mode == "emu":
+        # the EMU server (emulated clients) runs next to TRex and talks to it over ZMQ; it stops with the service
+        start = "/bin/sh -c 'LD_LIBRARY_PATH={dir}/so/x86_64 {dir}/trex_emu/trex-emu & exec {start}'".format(dir=trex_dir, start=start)
     return """[Unit]
 Description=TRex traffic engine ({desc})
 Conflicts={others}
@@ -741,14 +746,14 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory={dir}
-{pre}ExecStart={dir}/t-rex-64 {args} -c {cores} {extra}--no-key --iom 0 --cfg {cfg}
+{pre}ExecStart={start}
 {post}LimitMEMLOCK=infinity
 TimeoutStopSec=30
 Restart=no
 
 [Install]
 WantedBy=multi-user.target
-""".format(desc=desc, others=others, dir=trex_dir, args=args, cores=cores, extra=extra, cfg=cfg, pre=pre, post=post)
+""".format(desc=desc, others=others, dir=trex_dir, start=start, pre=pre, post=post)
 
 
 def web_unit_text(user, trex_dir, port, python="/usr/bin/python3"):

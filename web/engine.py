@@ -46,6 +46,7 @@ from routetest import RoutingMixin  # noqa: E402
 from secbench import SecBenchMixin  # noqa: E402
 from nat64test import Nat64Mixin  # noqa: E402
 from overlaytest import OverlayMixin  # noqa: E402
+from emutest import EmuMixin  # noqa: E402
 import overlay  # noqa: E402
 import nat64  # noqa: E402
 import health  # noqa: E402
@@ -60,9 +61,10 @@ from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  #
 
 RPC_PORT = 4501
 ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
-UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service"}
-MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "overlay": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+EMU_UNIT_FILE = "/etc/systemd/system/trex-emu.service"
+UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service", "emu": "trex-emu.service"}
+MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing", "emu": "Emulated clients"}
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "overlay": "stl", "emu": "emu", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf", "rfc9411": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -354,7 +356,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin):
+class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin, EmuMixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -513,6 +515,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin)
                 others = [u for m, u in UNITS.items() if m != mode]
                 if mode == "route" and not os.path.exists(ROUTE_UNIT_FILE):
                     raise RuntimeError("the routing mode is not installed on this tester yet: run sudo ./install.sh once more")
+                if mode == "emu" and not os.path.exists(EMU_UNIT_FILE):
+                    raise RuntimeError("the emulated-clients mode is not installed on this tester yet: run sudo ./install.sh once more")
                 for other in others:
                     if self._unit_active(other):
                         self._systemctl("stop", other)
@@ -778,6 +782,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin)
             return self._plan_nat64(params)
         if kind == "overlay":
             return self._plan_overlay(params)
+        if kind == "emu":
+            return self._plan_emu(params)
         if kind == "concmax":
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
@@ -2438,7 +2444,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin)
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "nat64": self._run_nat64, "overlay": self._run_overlay, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "nat64": self._run_nat64, "overlay": self._run_overlay, "emu": self._run_emu, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "rfc9411": self._run_rfc9411, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -2704,7 +2710,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin)
                 smp["opk%d" % p] = st[p]["opackets"]
                 smp["ipk%d" % p] = st[p]["ipackets"]
             g = st.get("global") or {}
-            if self.mode in ("stl", "route"):             # is TRex keeping up? (see health.py)
+            if self.mode in ("stl", "route", "emu"):             # is TRex keeping up? (see health.py)
                 smp["cpu"] = round(g.get("cpu_util") or 0, 1)
                 smp["rxcpu"] = round(g.get("rx_cpu_util") or 0, 1)
                 smp["txe"] = g.get("tx_expected_pps") or 0

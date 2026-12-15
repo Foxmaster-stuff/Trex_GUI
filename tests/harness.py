@@ -320,11 +320,11 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411", "nat64", "overlay"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411", "nat64", "overlay", "emu"):    # the real runners, over a simulated device
             try:
                 {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
                  "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "rfc9411": self._run_rfc9411,
-                 "nat64": self._run_nat64, "overlay": self._run_overlay}[kind](plan, t)
+                 "nat64": self._run_nat64, "overlay": self._run_overlay, "emu": self._run_emu}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -700,6 +700,74 @@ def _fake_rt(name):
     return f
 
 
+# ------------------------------------------------------------------ emulated clients: a simulated device
+# pool: DHCP addresses it has; lease_rate: addresses per second; dup: gives client 5 the address of client 4; gateway: the
+# DHCP gateway ("" = none); neigh_max: neighbour table size; snoop: multicast only to joined groups; leave: stops after leaving
+FAKE_EMU = {"pool": 1000, "lease_rate": 400.0, "dup": False, "gateway": "10.1.0.1", "neigh_max": 3000, "snoop": True, "leave": True}
+FAKE_EMU_DEFAULT = dict(FAKE_EMU)
+
+
+def _emu_state(e):
+    if not hasattr(e, "fake_emu_st"):
+        e.fake_emu_st = {"now": 1000.0, "clients": {}, "joined": False, "asked": 0}
+    return e.fake_emu_st
+
+
+def fake_emu_open(self, plan):
+    self.fake_emu_st = {"now": 1000.0, "clients": {}, "joined": False, "asked": 0}
+
+
+def fake_emu_sleep(self, secs):
+    if self._stop_req.is_set():
+        raise E._Stopped()
+    _emu_state(self)["now"] += secs
+
+
+def fake_emu_add(self, plan, cl, rate=None):
+    st = _emu_state(self)
+    for x in cl:
+        st["clients"][x["mac"]] = {"k": x["k"], "t": st["now"]}
+    st["now"] += len(cl) / float(rate) if rate else 0.01
+
+
+def fake_emu_info(self, plan, macs):
+    import ipaddress as ia
+    st = _emu_state(self)
+    out = []
+    for m in macs:
+        c = st["clients"][m]
+        k = c["k"] - (1 if FAKE_EMU["dup"] and c["k"] == 5 else 0)
+        ok = c["k"] < FAKE_EMU["pool"] and st["now"] >= c["t"] + 0.5 + c["k"] / FAKE_EMU["lease_rate"]
+        out.append({"mac": m, "ipv4": str(ia.IPv4Address("10.1.0.10") + k) if ok else "0.0.0.0", "dg": FAKE_EMU["gateway"] if ok and FAKE_EMU["gateway"] else "0.0.0.0"})
+    return out
+
+
+def fake_emu_traffic(self, plan, dst, secs):
+    st = _emu_state(self)
+    n = len(dst) if isinstance(dst, list) else dst[1]
+    sent = int(plan["g"].get("pps", 10000) * secs)
+    held = min(n, FAKE_EMU["neigh_max"])
+    st["asked"] += held
+    st["now"] += secs
+    return sent, int(sent * held / float(n))
+
+
+def fake_emu_capture(self, plan):
+    import emu as EM
+    g = plan["g"]
+    src = self.port_cfg[plan["b"]]["ipv6" if g["ipver"] == 6 else "ip"]
+    frames = [EM.mc_frame(g["ipver"], src, x, (), k) for k, x in enumerate(EM.groups(g, True) + EM.groups(g, False))] * EM.MC_PER_GROUP
+    st = _emu_state(self)
+    joined = set(EM.groups(plan["g"], True)) if st["joined"] else set()
+    st["now"] += len(frames) / float(EM.MC_PPS) + 2.5
+    return [f for f in frames if (EM.dst_of(f) or ("",))[0] in joined or not FAKE_EMU["snoop"]]
+
+
+def fake_emu_groups(self, plan, join):
+    st = _emu_state(self)
+    st["joined"] = join or not FAKE_EMU["leave"]
+
+
 def make_engine(data=DATA):
     """The real Engine, without its TRex threads, with two linked 25G ports."""
     boot, idle = E.Engine._boot, E.Engine._idle_poller
@@ -730,6 +798,17 @@ def make_engine(data=DATA):
     e._nat_wait = fake_nat_wait.__get__(e)
     e._nat_now = lambda: _fake_nat(e).now
     e._ovl_exchange = fake_ovl_exchange.__get__(e)
+    e._emu_open = fake_emu_open.__get__(e)
+    e._emu_close = lambda plan: None
+    e._emu_now = lambda: _emu_state(e)["now"]
+    e._emu_sleep = fake_emu_sleep.__get__(e)
+    e._emu_add = fake_emu_add.__get__(e)
+    e._emu_info = fake_emu_info.__get__(e)
+    e._emu_traffic = fake_emu_traffic.__get__(e)
+    e._emu_capture = fake_emu_capture.__get__(e)
+    e._emu_groups = fake_emu_groups.__get__(e)
+    e._emu_counters = lambda plan, plug: {"pktRxArpQuery": _emu_state(e)["asked"], "pktRxNeighborSolicitation": _emu_state(e)["asked"]}
+    e._emu_client_counters = lambda plan, macs, plug: {"pktTxDiscover": len(macs), "pktRxAck": len(macs)}
     for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
                        ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
                        ("sleep", "_rt_sleep"), ("close", "_rt_close")):
