@@ -16,7 +16,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF', rfc9411: 'Security device benchmark (RFC 9411)', nat64: 'NAT64 / 464XLAT translation (RFC 8219)', overlay: 'Overlay tunnels (VXLAN, Geneve, GRE, IPsec)', emu: 'Emulated clients (DHCP, ARP / ND, multicast)'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF', rfc9411: 'Security device benchmark (RFC 9411)', nat64: 'NAT64 / 464XLAT translation (RFC 8219)', overlay: 'Overlay tunnels (VXLAN, Geneve, GRE, IPsec)', emu: 'Emulated clients (DHCP, DHCPv6, SLAAC, ARP / ND, multicast)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -198,9 +198,12 @@ function settings(kind, p) {
     if ((p.parts || []).includes('scale')) rows.push(['Tunnel scale', `up to ${int(p.scale_max)}, ${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step`]);
     if (p.spread) rows.push(['Outer UDP source port', 'varied (load sharing)']);
   } else if (kind === 'emu') {
-    const nm = {dhcp: 'DHCP clients', neigh: 'Neighbour table (' + (p.ipver === 6 ? 'IPv6 neighbour discovery' : 'ARP') + ')', mcast: 'Multicast joins (' + (p.ipver === 6 ? 'MLDv' : 'IGMPv') + p.version + ')'};
+    const nm = {dhcp: {'6': 'DHCPv6 clients', slaac: 'SLAAC clients', dual: 'Dual-stack clients (DHCP and DHCPv6)'}[p.addr] || 'DHCP clients', neigh: 'Neighbour table (' + (p.ipver === 6 ? 'IPv6 neighbour discovery' : 'ARP') + ')', mcast: 'Multicast joins (' + (p.ipver === 6 ? 'MLDv' : 'IGMPv') + p.version + ')'};
     rows.push(['Test', nm[p.test] || esc(p.test)], ['Ports', `clients on port ${p.client_port}, far side port ${p.traffic_port}${(p.tags || []).length ? `, VLAN ${p.tags.join(' / ')}` : ''}`]);
     if (p.test === 'dhcp') rows.push(['Clients', `${int(p.clients)}, started at ${p.rate ? int(p.rate) + ' per second' : 'once'}; up to ${secs(p.wait)} for the addresses`]);
+    if (p.test === 'dhcp' && p.vlans) rows.push(['Client VLANs', `${int(p.vlans)}: ${p.vlan_first}–${p.vlan_first + p.vlans - 1}${p.svlan ? ` inside outer VLAN ${p.svlan}` : ''}, round robin`]);
+    if (p.test === 'dhcp' && p.o82) rows.push(['Option 82', `circuit ID ${esc(p.circuit || '–')}${p.remote ? `, remote ID ${esc(p.remote)}` : ''}`]);
+    if (p.test === 'dhcp' && p.vendor) rows.push(['Vendor class (option 60)', esc(p.vendor)]);
     if (p.test === 'neigh') rows.push(['Hosts', `${(p.steps || []).map(int).join(', ')} from ${esc(p.first)}`], ['Each step', `${secs(p.warm)} warm-up, ${secs(p.trial)} measured, ${int(p.pps)} packets/s in all`]);
     if (p.test === 'dhcp' && p.reach) rows.push(['Traffic to the clients', `${int(p.pps)} packets/s for ${secs(p.trial)}`]);
     if (p.test === 'mcast') rows.push(['Groups', `${int(p.groups)} from ${esc(p.first)}, and ${int(p.unjoined)} that nobody joins`], ['Leave', p.leave ? `checked ${secs(p.leave_wait)} after leaving` : 'not checked']);
@@ -427,14 +430,15 @@ function ovlSection(p, r) {
 
 function emuSection(p, r) {
   let o = '';
-  const d = r.dhcp;
-  if (d) {
-    o += `<h3>DHCP ${d.passed ? '' : '<span class="worse">(problems)</span>'}</h3><table><tbody>
+  for (const d of [r.dhcp, r.dhcp6].filter(Boolean)) {
+    const six = d.fam === 6, vl = d.vlans;
+    o += `<h3>${{dhcpv6: 'DHCPv6', slaac: 'SLAAC'}[d.how] || 'DHCP'} ${d.passed ? '' : '<span class="worse">(problems)</span>'}</h3><table><tbody>
       <tr><td>Clients with an address</td><td class="n">${int(d.leased)} of ${int(d.clients)}${d.missing ? ` <span class="worse">(${int(d.missing)} without)</span>` : ''}</td></tr>
       <tr><td>Time until all had one</td><td class="n">${d.t_all != null ? secs(d.t_all) : '–'}</td></tr>
       <tr><td>Addresses per second</td><td class="n">${d.rate}</td></tr>
       <tr><td>Addresses given</td><td class="n">${d.first ? esc(d.first) + ' – ' + esc(d.last) : '–'}${(d.duplicates || []).length ? ` <span class="worse">(${d.duplicates.length} given twice)</span>` : ''}</td></tr>
-      <tr><td>Default gateway</td><td class="n">${(d.gateways || []).length ? d.gateways.map(esc).join(', ') : '<span class="worse">none</span>'}</td></tr>
+      <tr><td>${six ? 'Router' : 'Default gateway'}</td><td class="n">${(d.gateways || []).length ? d.gateways.map(esc).join(', ') : '<span class="worse">none</span>'}</td></tr>
+      ${vl ? `<tr><td>VLANs with every client served</td><td class="n">${int(vl.full)} of ${int(vl.count)}${vl.empty ? ` <span class="worse">(none in ${int(vl.empty)}: ${vl.empty_list.join(', ')}${vl.empty > vl.empty_list.length ? ', ...' : ''})</span>` : ''}</td></tr>` : ''}
       ${d.reach ? `<tr><td>Traffic to the ${int(d.reach.hosts)} addresses</td><td class="n">${num(d.reach.loss_pct, 3)} % lost${d.reach.passed ? '' : ' <span class="worse">(loss)</span>'}</td></tr>` : ''}
       </tbody></table>`;
     (d.problems || []).forEach((x) => { o += `<p class="note"><span class="worse">${esc(x)}</span></p>`; });
@@ -452,6 +456,7 @@ function emuSection(p, r) {
     (m.problems || []).forEach((x) => { o += `<p class="note"><span class="worse">${esc(x)}</span></p>`; });
   }
   o += `<p class="note">The clients are simulated by TRex's EMU server: each has its own MAC address and answers ARP, neighbour discovery and ping like a real host.</p>`;
+  if (r.error) o += `<p class="err" style="text-align:left;padding:0">${esc(r.error)}</p>`;
   return o;
 }
 

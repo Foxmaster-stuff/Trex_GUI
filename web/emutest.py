@@ -52,11 +52,14 @@ class EmuMixin:
         ca, cb = self.port_cfg[a], self.port_cfg[b]
         g = emu.settings(prm, ca.get("ip"), ca.get("ipv6"))
         traffic = g["test"] == "neigh" or (g["test"] == "dhcp" and g.get("reach"))
+        if g.get("vlans") and self._tags(a):
+            raise ValueError("Port %d has a VLAN of its own, and the clients get VLANs of their own: clear the port's VLAN "
+                             "under Change port settings (for QinQ, give the outer VLAN here)" % a)
         if traffic:
             if cb["mode"] != "L3":
                 raise ValueError("Set port %d to Router (L3) under Change port settings, with the device under test as "
                                  "gateway: it sends the traffic to the clients through the device" % b)
-            if g["ipver"] == 6 and not cb.get("ipv6"):
+            if (g["ipver"] == 6 or 6 in g.get("fams", ())) and not cb.get("ipv6"):
                 raise ValueError("Give port %d an IPv6 address under Change port settings: it sends the IPv6 traffic" % b)
             if not cb.get("ip"):
                 raise ValueError("Port %d has no IPv4 address. Add one under Change port settings." % b)
@@ -68,7 +71,7 @@ class EmuMixin:
             g["client_ip"] = emu.nth(ca["ip"], 1) if ca.get("ip") else "0.0.0.0"
         g["gateway"] = ca.get("gw") or "0.0.0.0"
         est = emu.estimate(g)
-        summary = dict((k, v) for k, v in g.items() if k not in ("counts",))
+        summary = dict((k, v) for k, v in g.items() if k not in ("counts", "fams"))
         summary.update(pairs=[pair], estimate=est, client_port=a, traffic_port=b, tags=self._tags(a))
         if g["test"] == "neigh":
             summary["steps"] = g["counts"]
@@ -89,11 +92,12 @@ class EmuMixin:
                 raise
             except Exception as e:                       # TRex or the EMU server stopped answering: keep what was measured
                 traceback.print_exc()
-                where = {"dhcp": "while the clients got their addresses", "reach": "while sending to the clients",
-                         "neigh": "in the step with %s hosts" % format((st.get("current") or {}).get("hosts", 0), ","),
-                         "join": "while sending to the groups", "leave": "after leaving the groups"}.get(st.get("stage"), "")
+                if ":%d" % EMU_PORT in str(e):              # the EMU server, not TRex itself
+                    self._emu_hung = True                # restarted before the next test
+                    raise _EmuError("TRex's EMU server stopped answering %s (%s). What was measured before is kept. The "
+                                    "emulated-clients mode is restarted before the next test." % (self._emu_where(st), e))
                 raise _EmuError("TRex stopped answering %s (%s). What was measured before is kept. In software mode, a device "
-                                "that keeps asking for thousands of addresses at once can overload the tester." % (where, e))
+                                "that keeps asking for thousands of addresses at once can overload the tester." % (self._emu_where(st), e))
             finally:
                 self._emu_close(plan)
         except _EmuError as e:
@@ -105,39 +109,57 @@ class EmuMixin:
         t["result"] = res
         t["phase"] = "done"
 
+    @staticmethod
+    def _emu_where(st):
+        return {"dhcp": "while the clients got their addresses", "reach": "while sending to the clients",
+                "neigh": "in the step with %s hosts" % format((st.get("current") or {}).get("hosts", 0), ","),
+                "join": "while sending to the groups", "leave": "after leaving the groups"}.get(st.get("stage"), "")
+
     def _emu_dhcp(self, plan, st, res):
         g = plan["g"]
-        n = g["clients"]
+        n, fams = g["clients"], g["fams"]
         cl = emu.clients(g)
-        macs = [c["mac"] for c in cl]
+        how = emu.ADDRS[g["addr"]]
         st.update(stage="dhcp", clients=n, leased=0)
-        self._set("running", "DHCP: starting %s clients" % format(n, ","))
+        self._set("running", "%s: starting %s clients%s" % (how, format(n, ","), " in %s VLANs" % format(g["vlans"], ",") if g.get("vlans") else ""))
         t0 = self._emu_now()
         self._emu_add(plan, cl, rate=g["rate"])
         deadline = t0 + (n / float(g["rate"]) if g["rate"] else 0) + g["wait"]
         every = max(1.0, n / 5000.0)                          # reading 65,536 clients takes a moment
-        timeline, infos = [], []
+        tl, infos = {f: [] for f in fams}, []
         while True:
-            infos = self._emu_info(plan, macs)
+            infos = self._emu_info(plan, cl)
             el = self._emu_now() - t0
-            leased = sum(1 for x in infos if x.get("ipv4") and x["ipv4"] != "0.0.0.0")
-            timeline.append((round(el, 1), leased))
+            got = {f: sum(1 for x in infos if emu.has_addr(x.get("ipv4" if f == 4 else "ipv6"))) for f in fams}
+            for f in fams:
+                tl[f].append((round(el, 1), got[f]))
+            leased = min(got.values())
             st["leased"], st["elapsed"] = leased, round(el, 1)
-            self._set("running", "DHCP: %s of %s clients have an address (%d s)" % (format(leased, ","), format(n, ","), el))
-            if leased >= n or self._emu_now() >= deadline:
+            # IPv6: the router comes from the router advertisements, which may arrive after the addresses
+            router = 6 not in fams or any(emu.has_addr(x.get("router")) for x in infos)
+            self._set("running", "%s: %s of %s clients have an address (%d s)%s" % (
+                how, " / ".join(format(got[f], ",") for f in fams), format(n, ","), el,
+                "" if router or leased < n else ", waiting for a router advertisement"))
+            if (leased >= n and router) or self._emu_now() >= deadline:
                 break
             self._emu_sleep(every)
-        if len(timeline) > 400:                                # keep the curve small
-            step = len(timeline) / 400.0
-            timeline = [timeline[int(i * step)] for i in range(400)] + [timeline[-1]]
-        d = res["dhcp"] = emu.dhcp_result(g, infos, timeline)
-        d["counters"] = self._emu_client_counters(plan, macs[:20], "dhcp")
-        if g.get("reach") and d["leased"]:
-            addrs = [x["ipv4"] for x in infos if x.get("ipv4") and x["ipv4"] != "0.0.0.0"]
+        for f in fams:
+            timeline = tl[f]
+            if len(timeline) > 400:                            # keep the curve small
+                step = len(timeline) / 400.0
+                timeline = [timeline[int(i * step)] for i in range(400)] + [timeline[-1]]
+            d = res["dhcp" if f == 4 else "dhcp6"] = emu.dhcp_result(g, infos, timeline, f)
+            d["counters"] = self._emu_client_counters(plan, cl[:20], "dhcp" if f == 4 else ("dhcpv6" if g["addr"] != "slaac" else "ipv6"))
+        for f in fams:
+            d = res["dhcp" if f == 4 else "dhcp6"]
+            if not (g.get("reach") and d["leased"]):
+                continue
+            ak = "ipv4" if f == 4 else "ipv6"
+            addrs = [x[ak] for x in infos if emu.has_addr(x.get(ak))]
             st["stage"] = "reach"
-            self._set("running", "DHCP: sending to the %s leased addresses through the device" % format(len(addrs), ","))
-            self._emu_traffic(plan, addrs, REACH_WARM)
-            sent, got = self._emu_traffic(plan, addrs, g["trial"])
+            self._set("running", "Sending to the %s leased IPv%d addresses through the device" % (format(len(addrs), ","), f))
+            self._emu_traffic(plan, addrs, REACH_WARM, f)
+            sent, got = self._emu_traffic(plan, addrs, g["trial"], f)
             lp = emu.loss_pct(sent, got)
             d["reach"] = {"hosts": len(addrs), "sent": sent, "received": got, "loss_pct": lp, "passed": got > 0 and lp <= 1e-9}
             if not d["reach"]["passed"]:
@@ -206,9 +228,9 @@ class EmuMixin:
         if not self._diag_wait(secs):
             raise _stopped()()
 
-    def _emu_key(self, plan):
+    def _emu_key(self, plan, vlan=None):
         from trex.emu.api import EMUNamespaceKey
-        tags = self._tags(plan["a"])
+        tags = emu.client_tags(plan["g"], vlan, self._tags(plan["a"]))
         if not tags:
             return EMUNamespaceKey(vport=plan["a"])
         return EMUNamespaceKey(vport=plan["a"], tci=tags, tpid=[0x88A8, 0x8100] if len(tags) == 2 else [0x8100])
@@ -231,14 +253,19 @@ class EmuMixin:
                 last, e = ex, None
                 self._emu_sleep(1)
         if e is None:
-            raise _EmuError("The EMU server does not answer (%s). Is the emulated-clients mode installed? Run sudo ./install.sh once more." % last)
+            self._emu_hung = True
+            raise _EmuError("TRex's EMU server does not answer (%s). The emulated-clients mode is restarted before the next test; "
+                            "if it keeps happening, run sudo ./install.sh once more." % last)
         self._emu = e
         self._emu_clear()
         plugs = {}
         if g["test"] == "mcast":
             plugs = {("igmp" if g["ipver"] == 4 else "ipv6"): {"dmac": emu.mac_bytes(0), "version": g["version"], "mtu": 1500}}
-        self._emu_ns = self._emu_key(plan)
-        e.add_ns([EMUNamespaceObj(ns_key=self._emu_ns, plugs=plugs)])
+        self._emu_nss = {v: self._emu_key(plan, v) for v in emu.vlan_list(g)}       # one namespace per client VLAN
+        self._emu_ns = self._emu_nss[emu.vlan_list(g)[0]]
+        objs = [EMUNamespaceObj(ns_key=k, plugs=plugs) for k in self._emu_nss.values()]
+        for i in range(0, len(objs), emu.BATCH):
+            e.add_ns(objs[i:i + emu.BATCH])
 
     def _emu_clear(self):
         e = self._emu
@@ -255,7 +282,13 @@ class EmuMixin:
         g = plan["g"]
         dg = Ipv4(g.get("gateway") or "0.0.0.0").V()
         if g["test"] == "dhcp":
-            plugs = {"arp": {}, "icmp": {}, "dhcp": {}}
+            plugs = {"arp": {}, "icmp": {}}
+            if 4 in g["fams"]:
+                plugs["dhcp"] = {}
+            if 6 in g["fams"]:
+                plugs["ipv6"] = {}
+                if g["addr"] != "slaac":
+                    plugs["dhcpv6"] = {}
         elif g["ipver"] == 6:
             plugs = {"ipv6": {}, "icmp": {}}
         else:
@@ -264,22 +297,38 @@ class EmuMixin:
             plugs["igmp"] = {}
         objs = []
         for x in cl:
-            kw = dict(mac=Mac(x["mac"]).V(), ipv4=Ipv4(x["ipv4"]).V(), ipv4_dg=dg if g["test"] != "dhcp" else Ipv4("0.0.0.0").V(), plugs=plugs)
+            p = plugs
+            opts = emu.dhcp_options(g, x["k"], x.get("vlan")) if "dhcp" in plugs else None
+            if opts:                                             # option 82 / 60: every client its own
+                p = dict(plugs, dhcp={"options": opts})
+            kw = dict(mac=Mac(x["mac"]).V(), ipv4=Ipv4(x["ipv4"]).V(), ipv4_dg=dg if g["test"] != "dhcp" else Ipv4("0.0.0.0").V(), plugs=p)
             if x.get("ipv6"):
                 kw["ipv6"] = Ipv6(x["ipv6"]).V()
-            objs.append(EMUClientObj(**kw))
+            objs.append((x.get("vlan"), EMUClientObj(**kw)))
         for i in range(0, len(objs), emu.BATCH):
             if self._stop_req.is_set():
                 raise _stopped()()
-            self._emu.add_clients(self._emu_ns, objs[i:i + emu.BATCH], max_rate=rate or None)
+            per = {}
+            for v, o in objs[i:i + emu.BATCH]:
+                per.setdefault(v, []).append(o)
+            for v, os_ in per.items():
+                self._emu.add_clients(self._emu_nss[v], os_, max_rate=rate or None)
 
-    def _emu_info(self, plan, macs):
+    def _emu_info(self, plan, cl):
+        """cl: the clients (emu.clients). -> per client {"mac", "vlan", "ipv4", "dg", "ipv6", "router"}.
+        EMU answers for one namespace at a time."""
         from trex.emu.api import EMUClientKey, Mac
+        v6 = "ipv6_slaac" if plan["g"].get("addr") == "slaac" else "dhcp_ipv6"
+        per = {}
+        for c in cl:
+            per.setdefault(c.get("vlan"), []).append(c["mac"])
         out = []
-        for i in range(0, len(macs), emu.INFO_BATCH):
-            keys = [EMUClientKey(self._emu_ns, Mac(m).V()) for m in macs[i:i + emu.INFO_BATCH]]
-            for x in self._emu.get_info_clients(keys):
-                out.append({"mac": x.get("mac"), "ipv4": x.get("ipv4"), "dg": x.get("ipv4_dg")})
+        for v, macs in per.items():
+            for i in range(0, len(macs), emu.INFO_BATCH):
+                keys = [EMUClientKey(self._emu_nss[v], Mac(m).V()) for m in macs[i:i + emu.INFO_BATCH]]
+                for x in self._emu.get_info_clients(keys):
+                    out.append({"mac": x.get("mac"), "vlan": v, "ipv4": x.get("ipv4"), "dg": x.get("ipv4_dg"),
+                                "ipv6": x.get(v6), "router": (x.get("ipv6_router") or {}).get("ipv6")})
         return out
 
     def _emu_counters(self, plan, plug):
@@ -294,12 +343,15 @@ class EmuMixin:
                 flat.update({k: x for k, x in v.items() if isinstance(x, (int, float))})
         return flat
 
-    def _emu_client_counters(self, plan, macs, plug):
+    def _emu_client_counters(self, plan, cl, plug):
+        """The counters of one plugin, added up over some clients (cl: emu.clients). The ipv6 plugin counts per namespace."""
         from trex.emu.api import EMUClientKey, Mac
+        if plug == "ipv6":
+            return self._emu_counters(plan, plug)
         tot = {}
-        for m in macs:
+        for c in cl:
             try:
-                r = getattr(self._emu, plug).get_counters(EMUClientKey(self._emu_ns, Mac(m).V()), zero=False, verbose=False) or {}
+                r = getattr(self._emu, plug).get_counters(EMUClientKey(self._emu_nss[c.get("vlan")], Mac(c["mac"]).V()), zero=False, verbose=False) or {}
             except Exception:
                 continue
             for v in r.values():
@@ -316,20 +368,24 @@ class EmuMixin:
         else:
             (e.ipv6.add_gen_mld if join else e.ipv6.remove_gen_mld)(ns, ipv6_start=Ipv6(g["first"]).V(), ipv6_count=g["groups"])
 
-    def _emu_traffic(self, plan, dst, secs):
+    def _emu_traffic(self, plan, dst, secs, ipver=None):
         """Send from port b to the clients for secs seconds: dst is (first address, count) or a list of addresses.
         -> (sent, received at port a) of this test's traffic."""
         c, g, a, b = self.client, plan["g"], plan["a"], plan["b"]
+        ipver = ipver or g["ipver"]
         tags = self._tags(b)
-        src = self.port_cfg[b]["ipv6"] if g["ipver"] == 6 else self.port_cfg[b]["ip"]
+        src = self.port_cfg[b]["ipv6"] if ipver == 6 else self.port_cfg[b]["ip"]
         first, n = (dst[0], len(dst)) if isinstance(dst, list) else dst
-        buf = emu.host_frame(g["ipver"], src, first, FRAME, tags, 0)
-        off = emu.host_offsets(g["ipver"], len(tags))
+        buf = emu.host_frame(ipver, src, first, FRAME, tags, 0)
+        off = emu.host_offsets(ipver, len(tags))
         ins = []
         if isinstance(dst, list) and n > 1:
-            ins = [STLVmFlowVar(name="ad", value_list=[int(ipaddress.ip_address(x)) & 0xFFFFFFFF for x in dst], size=4, op="inc",
-                                split_to_cores=False),
-                   STLVmWrFlowVar(fv_name="ad", pkt_offset=off["addr"])]
+            for o, vals in emu.addr_writes(first, dst):            # every 4 bytes of the address that change, in step
+                ins += [STLVmFlowVar(name="ad%d" % o, value_list=vals, size=4, op="inc", split_to_cores=False),
+                        STLVmWrFlowVar(fv_name="ad%d" % o, pkt_offset=off["dst"] + o)]
+            if ipver == 6:                                         # any order: a payload number per address keeps the checksum
+                ins += [STLVmFlowVar(name="cp", value_list=emu.comp_list(first, dst), size=4, op="inc", split_to_cores=False),
+                        STLVmWrFlowVar(fv_name="cp", pkt_offset=off["comp"])]
         elif n > 1:
             low = int(ipaddress.ip_address(first)) & 0xFFFFFFFF
             ins = [STLVmFlowVar(name="ad", min_value=low, max_value=low + n - 1, size=4, op="inc", split_to_cores=False),
@@ -337,7 +393,7 @@ class EmuMixin:
                    STLVmFlowVar(name="cp", min_value=emu.COMP - n + 1, max_value=emu.COMP, init_value=emu.COMP, size=4, op="dec",
                                 split_to_cores=False),
                    STLVmWrFlowVar(fv_name="cp", pkt_offset=off["comp"])]
-        if g["ipver"] == 4:
+        if ipver == 4:
             ins.append(STLVmFixIpv4(offset=off["l3"]))
         pps = g.get("pps") or 10000
         stream = STLStream(packet=STLPktBuilder(pkt_buffer=buf, vm=STLScVmRaw(ins) if ins else None), mode=STLTXCont(pps=pps),

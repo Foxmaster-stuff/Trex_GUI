@@ -9,6 +9,32 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.42.0 (2026-12-15): IPv6 clients, per-subscriber VLANs and option 82
+
+**Added**
+- **Emulated clients** get their addresses four ways: **IPv4 (DHCP)**, **IPv6 (DHCPv6)**, **IPv6 (SLAAC)** from the
+  router advertisements, or **dual stack** (DHCP and DHCPv6 side by side, each measured on its own). For IPv6 the
+  result shows the router the clients learned, and the traffic check sends to every IPv6 address.
+- **Per-subscriber VLANs:** the clients can sit in VLANs of their own, one each or spread over a range, optionally
+  inside an outer S-VLAN (QinQ). The result shows how many VLANs had every client served and lists the VLANs where
+  nobody got an address.
+- **Option 82:** for IPv4, the clients can put option 82 in their DHCP requests, as an access node in front of them
+  would: a circuit ID and a remote ID per client, made from a pattern with the client's number, VLAN and MAC
+  address. Option 60 (vendor class) can be added too.
+
+**Fixed**
+- When TRex's EMU server stops answering, the emulated-clients mode is restarted before the next test (the server
+  does not recover by itself). In the lab this happened in about 3 of 10 runs with SLAAC clients in VLANs, while the
+  clients were being added; the error says so, and what was measured before is kept.
+- The report-logo check in the tests no longer reads the logo before it has loaded.
+
+**Note:** tried on a virtual lab with TRex 3.08's EMU server against a Linux router with a small DHCP / DHCPv6 /
+router-advertisement server: 800 DHCP clients with option 82 over 4 VLANs, 400 DHCPv6 and 400 SLAAC clients over
+4 VLANs, and dual stack, all leased and reached without loss. Prefix delegation is not offered: TRex's DHCPv6 client
+cannot ask for it. *Not yet run with real traffic.*
+
+---
+
 ## 1.41.0 (2026-12-15): emulated clients
 
 **Added**

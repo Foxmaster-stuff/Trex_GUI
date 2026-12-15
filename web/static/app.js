@@ -2797,13 +2797,21 @@ function renderNat64(T) {
   el.innerHTML = o || '<p class="muted">Starting…</p>';
 }
 // ------------------------------------------------------------------ emulated clients (TRex EMU)
-const EM_NAME = {dhcp: 'DHCP clients', neigh: 'Neighbour table (ARP / ND)', mcast: 'Multicast joins (IGMP / MLD)'};
+const EM_NAME = {dhcp: 'Addresses for clients', neigh: 'Neighbour table (ARP / ND)', mcast: 'Multicast joins (IGMP / MLD)'};
 function emVersion(v6) { return segValue('emver') === 'old' ? (v6 ? 1 : 2) : (v6 ? 2 : 3); }
 function emParams() {
   const test = segValue('emutest'), v6 = test !== 'dhcp' && segValue('emuipv') === '6';
   const p = {pairs: selectedPairs('sweep').slice(0, 1), test, ipver: v6 ? 6 : 4};
-  if (test === 'dhcp') Object.assign(p, {clients: +$('#emClients').value, rate: +$('#emRate').value, wait: +$('#emWait').value, reach: $('#emReach').checked,
-    pps: +$('#emPps').value, trial: +$('#emTrial').value});
+  if (test === 'dhcp') {
+    const addr = segValue('emaddr');
+    Object.assign(p, {addr, ipver: addr === '6' || addr === 'slaac' ? 6 : 4, clients: +$('#emClients').value, rate: +$('#emRate').value, wait: +$('#emWait').value,
+      reach: $('#emReach').checked, pps: +$('#emPps').value, trial: +$('#emTrial').value, vlans: $('#emVlanOn').checked ? +$('#emVlans').value : 0});
+    if (p.vlans) Object.assign(p, {vlan_first: +$('#emVlanFirst').value, svlan: +$('#emSvlan').value || 0});
+    if (addr === '4' || addr === 'dual') {
+      Object.assign(p, {o82: $('#emO82').checked, vendor: $('#emVendor').value.trim()});
+      if (p.o82) Object.assign(p, {circuit: $('#emCircuit').value.trim(), remote: $('#emRemote').value.trim()});
+    }
+  }
   else if (test === 'neigh') Object.assign(p, {hosts: +$('#emHosts').value, first: $('#emFirst').value.trim(), warm: +$('#emWarm').value,
     pps: +$('#emPps').value, trial: +$('#emTrial').value});
   else Object.assign(p, {groups: +$('#emGroups').value, first: $('#emGroup').value.trim(), version: emVersion(v6), leave: $('#emLeave').checked,
@@ -2815,6 +2823,16 @@ function syncEmu() {
   const t = segValue('emutest'), v6 = segValue('emuipv') === '6';
   ['dhcp', 'neigh', 'mcast'].forEach((k) => $$('#sweepForm .em-' + k).forEach((e) => { e.hidden = t !== k; }));
   $$('#sweepForm .em-v').forEach((e) => { e.hidden = t === 'dhcp'; });
+  const addr = segValue('emaddr'), four = addr === '4' || addr === 'dual';
+  $$('#sweepForm .em-o4').forEach((e) => { e.hidden = t !== 'dhcp' || !four; });
+  $$('#sweepForm .em-o82').forEach((e) => { e.hidden = !$('#emO82').checked; });
+  $$('#sweepForm .em-vl').forEach((e) => { e.hidden = !$('#emVlanOn').checked; });
+  $('#emAddrHelp').textContent = {'4': 'Each client runs DHCP (Discover, Offer, Request, Ack).',
+    '6': 'Each client runs DHCPv6 (Solicit, Advertise, Request, Reply) for one address (IA_NA). The default router comes from the router advertisements. Prefix delegation is not offered: TRex\'s clients cannot ask for it.',
+    slaac: 'Each client forms its address from the prefix in the router advertisements (the A flag) and its MAC address.',
+    dual: 'Each client runs DHCP and DHCPv6 side by side; both are measured.'}[addr];
+  const nv = Math.max(1, +$('#emVlans').value || 1), nc = Math.max(1, +$('#emClients').value || 1), v0 = +$('#emVlanFirst').value || 1, sv = +$('#emSvlan').value || 0;
+  $('#emVlanHelp').textContent = `VLANs ${v0}–${v0 + nv - 1}${sv ? ` inside outer VLAN ${sv} (802.1ad)` : ''}: ${nv >= nc ? 'one client per VLAN' : `client 1 in VLAN ${v0}, client 2 in ${Math.min(v0 + 1, v0 + nv - 1)}, ... round robin, about ${int(Math.ceil(nc / nv))} per VLAN`}. Port 0 must have no VLAN of its own. The device needs an address (and a DHCP pool or relay) in every VLAN.`;
   $$('#sweepForm .em-tr').forEach((e) => { e.hidden = !(t === 'neigh' || (t === 'dhcp' && $('#emReach').checked)); });
   $$('#sweepForm .em-v4').forEach((e) => { e.textContent = t === 'mcast' ? 'IGMP' : 'ARP'; });
   $$('#sweepForm .em-v6').forEach((e) => { e.textContent = t === 'mcast' ? 'MLD' : 'ND'; });
@@ -2829,15 +2847,15 @@ function syncEmu() {
 function emEstimate() {
   const p = emParams();
   let t;
-  if (p.test === 'dhcp') t = 20 + (p.rate ? p.clients / p.rate : 2) + p.wait / 2 + (p.reach ? p.trial + 5 : 0);
+  if (p.test === 'dhcp') t = 20 + (p.rate ? p.clients / p.rate : 2) + p.wait / 2 + (p.vlans || 0) / 200 + (p.reach ? (p.trial + 5) * (p.addr === 'dual' ? 2 : 1) : 0);
   else if (p.test === 'neigh') t = 20 + emCounts(Math.max(1, p.hosts)).reduce((a, n) => a + p.warm + p.trial + 4 + n / 2000, 0);
   else t = 25 + 2 * (p.groups + Math.min(p.groups, 100)) * 3 / 2000 + (p.leave ? p.leave_wait + 6 : 0);
   return `${EM_NAME[p.test]} · switches TRex to its emulated-clients mode (about 15 s) · <b>at most about ${secs(t + 15)}</b>.`;
 }
-['#emClients', '#emRate', '#emWait', '#emHosts', '#emWarm', '#emPps', '#emTrial', '#emGroups', '#emLeaveWait'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
-['#emReach', '#emLeave'].forEach((q) => $(q).addEventListener('change', syncSweepMode));
-$$('[data-name="emutest"] button, [data-name="emuipv"] button, [data-name="emver"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
-const EM_STAGES = {dhcp: [['dhcp', 'Clients ask for addresses'], ['reach', 'Traffic to every address']], neigh: [['neigh', 'More and more hosts']],
+['#emClients', '#emRate', '#emWait', '#emHosts', '#emWarm', '#emPps', '#emTrial', '#emGroups', '#emLeaveWait', '#emVlans', '#emVlanFirst', '#emSvlan'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
+['#emReach', '#emLeave', '#emVlanOn', '#emO82'].forEach((q) => $(q).addEventListener('change', syncSweepMode));
+$$('[data-name="emutest"] button, [data-name="emuipv"] button, [data-name="emver"] button, [data-name="emaddr"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
+const EM_STAGES = {dhcp: [['dhcp', 'Clients get addresses'], ['reach', 'Traffic to every address']], neigh: [['neigh', 'More and more hosts']],
   mcast: [['join', 'Join and send'], ['leave', 'Leave and send again']]};
 function renderEmu(T) {
   progress($('#sweepProg'), T);
@@ -2871,19 +2889,8 @@ function renderEmu(T) {
 }
 function emTables(R, p, em = {}) {
   let o = '';
-  const d = R.dhcp;
-  if (d) {
-    o += `<h3>DHCP</h3><table><tbody>
-      <tr><th>Clients with an address</th><td>${int(d.leased)} of ${int(d.clients)}${d.missing ? ` <span class="badge loss">${int(d.missing)} without</span>` : ' <span class="badge pass">✓ all</span>'}</td></tr>
-      <tr><th>Time until all had one</th><td>${d.t_all != null ? secs(d.t_all) : '–'}${d.t_half != null ? ` <small class="muted">(half: ${secs(d.t_half)})</small>` : ''}</td></tr>
-      <tr><th>Addresses per second</th><td>${d.rate}</td></tr>
-      <tr><th>Addresses given</th><td>${d.first ? `${esc(d.first)} – ${esc(d.last)}` : '–'}${d.duplicates && d.duplicates.length ? ` <span class="badge loss">${d.duplicates.length} given twice</span>` : ''}</td></tr>
-      <tr><th>Default gateway</th><td>${d.gateways && d.gateways.length ? d.gateways.map(esc).join(', ') : '<span class="badge loss">none</span>'}</td></tr>
-      ${d.counters && Object.keys(d.counters).length ? `<tr><th>DHCP messages <small class="muted">(first 20 clients)</small></th><td><small>${Object.entries(d.counters).map(([k, v]) => `${esc(k)} ${int(v)}`).join(' · ')}</small></td></tr>` : ''}
-      ${d.reach ? `<tr><th>Traffic to the ${int(d.reach.hosts)} addresses</th><td>${int(d.reach.sent)} sent, ${int(d.reach.received)} arrived (${pct(d.reach.loss_pct)} lost) <span class="badge ${d.reach.passed ? 'pass' : 'loss'}">${d.reach.passed ? '✓ no loss' : 'loss'}</span></td></tr>` : ''}
-      </tbody></table>`;
-    if (d.timeline && d.timeline.length > 1) o += `<p class="help">Addresses over time: ${d.timeline.filter((x, i, a) => i === 0 || i === a.length - 1 || i % Math.ceil(a.length / 8) === 0).map(([t, n]) => `${secs(t)}: ${int(n)}`).join(' · ')}</p>`;
-  }
+  const dd = [R.dhcp, R.dhcp6].filter(Boolean);
+  dd.forEach((d) => { o += emDhcpTable(d, p, dd.length > 1); });
   const n = R.neigh || (em.steps && em.steps.length ? {steps: em.steps} : null);
   if (n && n.steps && n.steps.length) {
     const what = (R.ipver || p.ipver) === 6 ? 'neighbour solicitations' : 'ARP requests';
@@ -2900,7 +2907,25 @@ function emTables(R, p, em = {}) {
     if (m.join.unjoined_leaked && m.join.unjoined_leaked.length) o += `<p class="help">Flooded, for example: ${m.join.unjoined_leaked.slice(0, 6).map(esc).join(', ')}</p>`;
     if (m.problems && m.problems.length) o += `<div class="explain"><b>Problems:</b><ul>${m.problems.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
   }
-  if (d && d.problems && d.problems.length) o += `<div class="explain"><b>Problems:</b><ul>${d.problems.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  const probs = dd.flatMap((d) => (d.problems || []).map((x) => (dd.length > 1 ? `IPv${d.fam || 4}: ` : '') + x));
+  if (probs.length) o += `<div class="explain"><b>Problems:</b><ul>${probs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  return o;
+}
+const EM_HOW = {dhcp: 'DHCP', dhcpv6: 'DHCPv6', slaac: 'SLAAC'};
+function emDhcpTable(d, p, both) {
+  const six = d.fam === 6, vl = d.vlans, more = (n, l) => (n > l.length ? ', ...' : '');
+  let o = `<h3>${EM_HOW[d.how] || 'DHCP'}${both ? ` <span class="muted">(IPv${d.fam})</span>` : ''}</h3><table><tbody>
+      <tr><th>Clients with an address</th><td>${int(d.leased)} of ${int(d.clients)}${d.missing ? ` <span class="badge loss">${int(d.missing)} without</span>` : ' <span class="badge pass">✓ all</span>'}</td></tr>
+      <tr><th>Time until all had one</th><td>${d.t_all != null ? secs(d.t_all) : '–'}${d.t_half != null ? ` <small class="muted">(half: ${secs(d.t_half)})</small>` : ''}</td></tr>
+      <tr><th>Addresses per second</th><td>${d.rate}</td></tr>
+      <tr><th>Addresses given</th><td>${d.first ? `${esc(d.first)} – ${esc(d.last)}` : '–'}${d.duplicates && d.duplicates.length ? ` <span class="badge loss">${d.duplicates.length} given twice</span>` : ''}</td></tr>
+      <tr><th>${six ? 'Router (from the router advertisements)' : 'Default gateway'}</th><td>${d.gateways && d.gateways.length ? d.gateways.map(esc).join(', ') : '<span class="badge loss">none</span>'}</td></tr>
+      ${vl ? `<tr><th>VLANs</th><td>${int(vl.full)} of ${int(vl.count)} with every client served${vl.empty ? ` <span class="badge loss">${int(vl.empty)} with none</span> <small class="muted">${vl.empty_list.join(', ')}${more(vl.empty, vl.empty_list)}</small>` : ''}${vl.partial ? ` <span class="badge warn">${int(vl.partial)} with some</span> <small class="muted">${vl.partial_list.join(', ')}${more(vl.partial, vl.partial_list)}</small>` : ''}</td></tr>` : ''}
+      ${!six && p.o82 ? `<tr><th>Option 82 sent</th><td><small>circuit ID <code>${esc(p.circuit || '')}</code>${p.remote ? `, remote ID <code>${esc(p.remote)}</code>` : ''}</small></td></tr>` : ''}
+      ${d.counters && Object.keys(d.counters).length ? `<tr><th>${d.how === 'slaac' ? 'Neighbour discovery' : EM_HOW[d.how] || 'DHCP'} messages <small class="muted">(${d.how === 'slaac' ? 'all clients' : 'first 20 clients'})</small></th><td><small>${Object.entries(d.counters).map(([k, v]) => `${esc(k)} ${int(v)}`).join(' · ')}</small></td></tr>` : ''}
+      ${d.reach ? `<tr><th>Traffic to the ${int(d.reach.hosts)} addresses</th><td>${int(d.reach.sent)} sent, ${int(d.reach.received)} arrived (${pct(d.reach.loss_pct)} lost) <span class="badge ${d.reach.passed ? 'pass' : 'loss'}">${d.reach.passed ? '✓ no loss' : 'loss'}</span></td></tr>` : ''}
+      </tbody></table>`;
+  if (d.timeline && d.timeline.length > 1) o += `<p class="help">Addresses over time: ${d.timeline.filter((x, i, a) => i === 0 || i === a.length - 1 || i % Math.ceil(a.length / 8) === 0).map(([t, n]) => `${secs(t)}: ${int(n)}`).join(' · ')}</p>`;
   return o;
 }
 

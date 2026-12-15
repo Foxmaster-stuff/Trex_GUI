@@ -408,7 +408,7 @@
           <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, how many tunnels the device handles, and which user packets fit through the tunnel</small></button>
           <button type="button" data-v="nat64"><b>IPv6 to IPv4 translation (NAT64 / 464XLAT)</b><small>For the translator that lets IPv6-only phones reach IPv4 servers: are packets translated right both ways, the throughput per packet size, how many sessions it holds and how long idle mappings last (RFC 8219)</small></button>
           <button type="button" data-v="overlay"><b>Overlay tunnels (VXLAN, Geneve, GRE, IPsec)</b><small>Traffic inside VXLAN, Geneve, GRE or IP-in-IP tunnels, or IPsec passing through: do full-size packets cross whole, the highest speed per packet size, and how many tunnels the device handles</small></button>
-          <button type="button" data-v="emu"><b>Emulated clients (DHCP, ARP / ND, multicast)</b><small>Many simulated hosts, each with its own MAC address, behind one port: does the device give them all an address by DHCP, how many neighbours (ARP / IPv6 ND) it can hold, and does multicast reach exactly the groups they join (IGMP / MLD)</small></button>
+          <button type="button" data-v="emu"><b>Emulated clients (DHCP, DHCPv6, SLAAC, ARP / ND, multicast)</b><small>Many simulated hosts, each with its own MAC address, behind one port: does the device give them all an address (DHCP, DHCPv6 or SLAAC, also with a VLAN per subscriber), how many neighbours (ARP / IPv6 ND) it can hold, and does multicast reach exactly the groups they join (IGMP / MLD)</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -577,12 +577,12 @@
       <div class="field w-emu" hidden>
         <label>What to test</label>
         <div class="cards" data-name="emutest">
-          <button type="button" data-v="dhcp" class="on"><b>DHCP: addresses for many clients</b><small>Every client asks for an IPv4 address. Do they all get one, how fast, all different, with a gateway? Then traffic to every address through the device.</small></button>
+          <button type="button" data-v="dhcp" class="on"><b>Addresses for many clients</b><small>Every client asks for an address: DHCP, DHCPv6, SLAAC or dual stack, in VLANs of their own if you like. Do they all get one, how fast, all different, with a gateway? Then traffic to every address through the device.</small></button>
           <button type="button" data-v="neigh"><b>Neighbour table (ARP / ND)</b><small>More and more hosts with fixed addresses behind the device; port 1 sends to all of them. How many can the device find and keep?</small></button>
           <button type="button" data-v="mcast"><b>Multicast joins (IGMP / MLD)</b><small>The clients join groups; port 1 sends to them and to as many groups nobody joined. The joined ones must arrive, the others not, and nothing after leaving.</small></button>
         </div>
       </div>
-      <p class="help w-emu em-dhcp" hidden>Cable port 0 to the network where the device hands out addresses (its DHCP server, or a relay to one). For the traffic check, set port 1 to <i>Router (L3)</i> with the device as gateway.</p>
+      <p class="help w-emu em-dhcp" hidden>Cable port 0 to the network where the device hands out addresses (its DHCP server, or a relay to one; for IPv6 its router advertisements and DHCPv6). For the traffic check, set port 1 to <i>Router (L3)</i> with the device as gateway (and an IPv6 address on port 1 for IPv6).</p>
       <p class="help w-emu em-neigh" hidden>Set port 1 to <i>Router (L3)</i> with the device as gateway. The hosts are on port 0's network (they start right after port 0's address unless you give the first one); the device must route to them.
           Each step adds hosts, warms up (the device asks for every address) and then counts the loss. The first step with loss is where the device's table ends.</p>
       <p class="help w-emu em-mcast" hidden>A switch with IGMP / MLD snooping (and a querier on the network) or a multicast router between the ports. Port 0's clients join the groups;
@@ -592,10 +592,29 @@
         <div class="seg" data-name="emuipv"><button type="button" data-v="4" class="on">IPv4 (<span class="em-v4">ARP</span>)</button><button type="button" data-v="6">IPv6 (<span class="em-v6">ND</span>)</button></div>
       </div>
       <div class="field w-emu em-dhcp" hidden>
+        <label>Addresses</label>
+        <div class="seg" data-name="emaddr"><button type="button" data-v="4" class="on">IPv4 (DHCP)</button><button type="button" data-v="6">IPv6 (DHCPv6)</button><button type="button" data-v="slaac">IPv6 (SLAAC)</button><button type="button" data-v="dual">Dual stack</button></div>
+        <p class="help" id="emAddrHelp"></p>
+      </div>
+      <div class="field w-emu em-dhcp" hidden>
         <div class="row"><input type="number" id="emClients" value="100" min="1" max="65536" style="width:110px"><span class="unit">clients, started at</span>
           <input type="number" id="emRate" value="200" min="0" max="100000" style="width:100px"><span class="unit">per second (0: all at once); wait up to</span>
           <input type="number" id="emWait" value="60" min="5" max="3600" style="width:80px"><span class="unit">s for the addresses</span></div>
         <label style="margin-top:8px;font-weight:400"><input type="checkbox" id="emReach" checked> Then send traffic from port 1 to every leased address</label>
+      </div>
+      <div class="field w-emu em-dhcp" hidden>
+        <label style="font-weight:400"><input type="checkbox" id="emVlanOn"> Clients in VLANs of their own (one per subscriber, or spread over a range)</label>
+        <div class="row em-vl" style="margin-top:6px" hidden><input type="number" id="emVlans" value="100" min="1" max="4094" style="width:90px"><span class="unit">VLANs from</span>
+          <input type="number" id="emVlanFirst" value="100" min="1" max="4094" style="width:80px"><span class="unit">outer VLAN (QinQ, 0: none)</span>
+          <input type="number" id="emSvlan" value="0" min="0" max="4094" style="width:80px"></div>
+        <p class="help em-vl" id="emVlanHelp" hidden></p>
+      </div>
+      <div class="field w-emu em-dhcp em-o4" hidden>
+        <label style="font-weight:400"><input type="checkbox" id="emO82"> Put option 82 in the DHCP requests, as an access node in front of the clients would</label>
+        <div class="row em-o82" style="margin-top:6px" hidden><span class="unit">Circuit ID</span><input type="text" id="emCircuit" value="trex/{vlan}/{n}" style="width:200px">
+          <span class="unit">remote ID</span><input type="text" id="emRemote" placeholder="optional" style="width:150px"></div>
+        <p class="help em-o82" hidden>Per client: <code>{n}</code> is its number (1, 2, ...), <code>{vlan}</code> its VLAN, <code>{mac}</code> its MAC address. The device (or the server behind its relay) must accept option 82 from this side, as from a trusted access node.</p>
+        <div class="row" style="margin-top:6px"><span class="unit">Vendor class (option 60)</span><input type="text" id="emVendor" placeholder="optional, e.g. MSFT 5.0" style="width:200px"></div>
       </div>
       <div class="field w-emu em-neigh" hidden>
         <div class="row"><span class="unit">Up to</span><input type="number" id="emHosts" value="4000" min="1" max="65536" style="width:110px"><span class="unit">hosts, from</span>

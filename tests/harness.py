@@ -702,8 +702,11 @@ def _fake_rt(name):
 
 # ------------------------------------------------------------------ emulated clients: a simulated device
 # pool: DHCP addresses it has; lease_rate: addresses per second; dup: gives client 5 the address of client 4; gateway: the
-# DHCP gateway ("" = none); neigh_max: neighbour table size; snoop: multicast only to joined groups; leave: stops after leaving
-FAKE_EMU = {"pool": 1000, "lease_rate": 400.0, "dup": False, "gateway": "10.1.0.1", "neigh_max": 3000, "snoop": True, "leave": True}
+# DHCP gateway ("" = none); neigh_max: neighbour table size; snoop: multicast only to joined groups; leave: stops after leaving;
+# router: the IPv6 router the clients learn ("" = no router advertisements); dead_vlans: VLANs where nobody answers;
+# v6_lost: of the IPv6 traffic to the clients, the share that is lost
+FAKE_EMU = {"pool": 1000, "lease_rate": 400.0, "dup": False, "gateway": "10.1.0.1", "neigh_max": 3000, "snoop": True, "leave": True,
+            "router": "fe80::1", "dead_vlans": (), "v6_lost": 0.0}
 FAKE_EMU_DEFAULT = dict(FAKE_EMU)
 
 
@@ -730,26 +733,38 @@ def fake_emu_add(self, plan, cl, rate=None):
     st["now"] += len(cl) / float(rate) if rate else 0.01
 
 
-def fake_emu_info(self, plan, macs):
+def fake_emu_info(self, plan, cl):
     import ipaddress as ia
     st = _emu_state(self)
+    g = plan["g"]
     out = []
-    for m in macs:
+    for x in cl:
+        m = x["mac"]
         c = st["clients"][m]
         k = c["k"] - (1 if FAKE_EMU["dup"] and c["k"] == 5 else 0)
-        ok = c["k"] < FAKE_EMU["pool"] and st["now"] >= c["t"] + 0.5 + c["k"] / FAKE_EMU["lease_rate"]
-        out.append({"mac": m, "ipv4": str(ia.IPv4Address("10.1.0.10") + k) if ok else "0.0.0.0", "dg": FAKE_EMU["gateway"] if ok and FAKE_EMU["gateway"] else "0.0.0.0"})
+        ok = (c["k"] < FAKE_EMU["pool"] and st["now"] >= c["t"] + 0.5 + c["k"] / FAKE_EMU["lease_rate"]
+              and x.get("vlan") not in FAKE_EMU["dead_vlans"])
+        v4 = 4 in g.get("fams", (4,))
+        v6 = ok and 6 in g.get("fams", ())
+        six = (str(ia.IPv6Address("2001:db8:1::45:4dff:fe00:0") + c["k"]) if g.get("addr") == "slaac" else str(ia.IPv6Address("2001:db8:1::1000") + k))
+        out.append({"mac": m, "vlan": x.get("vlan"), "ipv4": str(ia.IPv4Address("10.1.0.10") + k) if ok and v4 else "0.0.0.0",
+                    "dg": FAKE_EMU["gateway"] if ok and v4 and FAKE_EMU["gateway"] else "0.0.0.0",
+                    "ipv6": six if v6 else "::", "router": FAKE_EMU["router"] if v6 and FAKE_EMU["router"] else None})
     return out
 
 
-def fake_emu_traffic(self, plan, dst, secs):
+def fake_emu_traffic(self, plan, dst, secs, ipver=None):
     st = _emu_state(self)
     n = len(dst) if isinstance(dst, list) else dst[1]
     sent = int(plan["g"].get("pps", 10000) * secs)
     held = min(n, FAKE_EMU["neigh_max"])
     st["asked"] += held
     st["now"] += secs
-    return sent, int(sent * held / float(n))
+    st.setdefault("traffic", []).append((ipver or plan["g"]["ipver"], n))
+    got = int(sent * held / float(n))
+    if (ipver or plan["g"]["ipver"]) == 6:
+        got = int(got * (1 - FAKE_EMU["v6_lost"]))
+    return sent, got
 
 
 def fake_emu_capture(self, plan):
@@ -808,7 +823,7 @@ def make_engine(data=DATA):
     e._emu_capture = fake_emu_capture.__get__(e)
     e._emu_groups = fake_emu_groups.__get__(e)
     e._emu_counters = lambda plan, plug: {"pktRxArpQuery": _emu_state(e)["asked"], "pktRxNeighborSolicitation": _emu_state(e)["asked"]}
-    e._emu_client_counters = lambda plan, macs, plug: {"pktTxDiscover": len(macs), "pktRxAck": len(macs)}
+    e._emu_client_counters = lambda plan, cl, plug: {"pktTxDiscover": len(cl), "pktRxAck": len(cl)}
     for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
                        ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
                        ("sleep", "_rt_sleep"), ("close", "_rt_close")):

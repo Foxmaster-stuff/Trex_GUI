@@ -363,6 +363,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         self.lock = threading.RLock()        # guards the TRex client
         self.client = None
         self.mode = None                     # 'stl' | 'astf' | None
+        self._emu_hung = False               # TRex's EMU server stopped answering: restart its mode before the next test
         self.state = "offline"               # offline | switching | ready | running | stopping | error
         self.message = "Starting up..."
         self.cfg_info = read_trex_cfg()
@@ -503,6 +504,18 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
     def _switch(self, mode):
         """Make sure the TRex server runs in `mode` and we are connected."""
         with self.lock:
+            if mode == "emu" and self._emu_hung:          # it does not come back by itself
+                self._emu_hung = False
+                self._set("switching", "Restarting the emulated-clients mode (its EMU server stopped answering)...")
+                self._disconnect()
+                self.mode = None
+                self._systemctl("stop", UNITS["emu"])
+                deadline = time.time() + 40
+                while self._rpc_open() or self._unit_active(UNITS["emu"]):
+                    if time.time() > deadline:
+                        raise RuntimeError("the emulated-clients mode did not stop")
+                    time.sleep(0.5)
+                time.sleep(2)
             if self.mode == mode and self.client is not None and self.client.is_connected():
                 return
             self._set("switching", "Starting the traffic engine in '%s' mode (takes about 15 seconds)..."

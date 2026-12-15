@@ -448,6 +448,15 @@ class Pages(unittest.TestCase):
             for t in self.H.templates.list():
                 self.H.templates.delete(t["id"])
 
+    def loaded(self, img, timeout=5):
+        """The width of an image once it has loaded: the page may still be fetching it."""
+        end = time.time() + timeout
+        while True:
+            w = self.dt.js("(i => i && i.complete ? i.naturalWidth : -1)(%s)" % img)
+            if w > 0 or time.time() > end:
+                return w
+            time.sleep(0.05)
+
     def test_9_logo_and_footer_on_reports(self):
         from test_branding import png
         from test_compare import rec
@@ -458,14 +467,14 @@ class Pages(unittest.TestCase):
             self.H.branding.set_text({"company": "Test lab", "footer": "Internal only"})
             self.open("/report?id=" + r["id"])
             self.assertNoErrors("a report with a logo")
-            self.assertEqual(self.dt.js("document.querySelector('header.rh .rlogo').naturalWidth"), 120)
+            self.assertEqual(self.loaded("document.querySelector('header.rh .rlogo')"), 120)
             self.assertEqual(self.dt.js("document.querySelector('header.rh .brand').innerText"), "TEST LAB · TEST REPORT")
             self.assertIn("Internal only", self.dt.js("document.querySelector('footer').innerText"))
             self.assertFalse(self.dt.js("document.getElementById('btnBrand').hidden"))
             # the dialog: change the text, and the report follows at once
             self.dt.js("document.getElementById('btnBrand').click()")
             self.assertTrue(self.dt.js("document.getElementById('dlgBrand').open"))
-            self.assertEqual(self.dt.js("document.getElementById('brImg').naturalWidth"), 120)
+            self.assertEqual(self.loaded("document.getElementById('brImg')"), 120)
             self.dt.js("document.getElementById('brCompany').value = 'Lab two'; document.getElementById('brFooter').value = ''; document.getElementById('brSave').click()")
             for _ in range(40):
                 if "LAB TWO" in self.dt.js("document.querySelector('header.rh .brand').innerText"):

@@ -338,7 +338,10 @@ def _title(kind, p, suite_name=None):
     if kind == "emu":
         t = p.get("test")
         if t == "dhcp":
-            return "Emulated clients: DHCP, %s clients" % format(int(p.get("clients", 0)), ",")
+            how = {"6": "DHCPv6", "slaac": "SLAAC", "dual": "dual stack"}.get(str(p.get("addr", "4")), "DHCP")
+            v = int(p.get("vlans") or 0)
+            return "Emulated clients: %s, %s clients%s" % (how, format(int(p.get("clients", 0)), ","),
+                                                           " in %s VLANs" % format(v, ",") if v else "")
         if t == "neigh":
             return "Emulated clients: neighbour table (%s), up to %s hosts" % ("IPv6 ND" if p.get("ipver") == 6 else "ARP", format(int(p.get("hosts", 0)), ","))
         return "Emulated clients: multicast (%sv%s), %s groups" % ("MLD" if p.get("ipver") == 6 else "IGMP", p.get("version", ""), format(int(p.get("groups", 0)), ","))
@@ -1094,24 +1097,47 @@ def _overlay_summary(p, r, m, stopped):
 
 def _emu_summary(p, r, m, stopped):
     err = r.get("error")
-    if err and not (r.get("dhcp") or (r.get("neigh") or {}).get("steps") or r.get("mcast")):
+    if err and not (r.get("dhcp") or r.get("dhcp6") or (r.get("neigh") or {}).get("steps") or r.get("mcast")):
         return "error", err
     fail, h = False, None
-    d, n, mc = r.get("dhcp"), r.get("neigh"), r.get("mcast")
-    if d:
-        m.append(["Clients with an address", d["leased"], "clients", "higher"])
-        m.append(["Addresses per second", d["rate"], "per s", "higher"])
-        if d.get("t_all") is not None:
-            m.append(["Time until all had an address", d["t_all"], "s", "lower"])
-        if d.get("reach"):
-            m.append(["Loss to the clients", round(d["reach"]["loss_pct"], 3), "%", "lower"])
-        fail = not d["passed"]
-        if d["passed"]:
-            h = "All %s clients got an address in %s s (%s per second), gateway %s%s" % (
-                format(d["clients"], ","), d["t_all"], d["rate"], ", ".join(d["gateways"]),
-                ", and traffic reached them all" if d.get("reach") else "")
-        else:
-            h = "DHCP: " + "; ".join(d["problems"])
+    n, mc = r.get("neigh"), r.get("mcast")
+    parts = [d for d in (r.get("dhcp"), r.get("dhcp6")) if d]
+    if parts:
+        bits = []
+        for d in parts:
+            six = d.get("fam") == 6
+            sfx = " (IPv6)" if six else ""
+            m.append(["Clients with an %saddress" % ("IPv6 " if six else ""), d["leased"], "clients", "higher"])
+            m.append(["Addresses per second" + sfx, d["rate"], "per s", "higher"])
+            if d.get("t_all") is not None:
+                m.append(["Time until all had an address" + sfx, d["t_all"], "s", "lower"])
+            if d.get("reach"):
+                m.append(["Loss to the clients" + sfx, round(d["reach"]["loss_pct"], 3), "%", "lower"])
+            vl = d.get("vlans") or {}
+            if vl:
+                m.append(["VLANs where every client got an address" + sfx, vl["full"], "VLANs", "higher"])
+            fail = fail or not d["passed"]
+            by = {"dhcpv6": " by DHCPv6", "slaac": " by SLAAC"}.get(d.get("how"), "")
+            if d["passed"]:
+                t = "%s %s clients got an %saddress%s in %s s (%s per second), %s %s%s" % (
+                    "all" if len(parts) > 1 else "All", format(d["clients"], ","), "IPv6 " if six else "", by if len(parts) == 1 else "",
+                    d["t_all"], d["rate"], "router" if six else "gateway", ", ".join(d["gateways"]),
+                    ", and traffic reached them all" if d.get("reach") else "")
+                if vl:
+                    t += " (%s VLANs)" % format(vl["count"], ",")
+            else:
+                probs = list(d["problems"])
+                if vl.get("empty"):
+                    probs.insert(1, "no client got an address in %s of %s VLANs (%s%s)" % (
+                        format(vl["empty"], ","), format(vl["count"], ","), ", ".join(str(x) for x in vl["empty_list"]),
+                        ", ..." if vl["empty"] > len(vl["empty_list"]) else ""))
+                t = "; ".join(probs)
+            if len(parts) > 1:
+                t = ("IPv6" if six else "IPv4") + ": " + t
+            elif not d["passed"]:
+                t = {"dhcpv6": "DHCPv6", "slaac": "SLAAC"}.get(d.get("how"), "DHCP") + ": " + t
+            bits.append(t)
+        h = ". ".join(bits)
     elif n:
         ok, bad = n.get("max_ok"), n.get("first_fail")
         if ok:

@@ -4,9 +4,12 @@ device does for its clients rather than how fast it forwards.
 
 Tests (port A has the clients, port B is the far side):
 
-- dhcp: N clients ask for an IPv4 address by DHCP (the device's DHCP server, or its relay to a server). Measures how
-  many got one, how fast, whether they are all different, and the gateway they were given; then (optional) sends
-  traffic from port B to every leased address, so the device must find each client (ARP).
+- dhcp: N clients ask for an address (the device's DHCP server, or its relay to a server): IPv4 by DHCP, IPv6 by
+  DHCPv6 or by SLAAC (router advertisements), or both (dual stack: DHCP and DHCPv6). Measures how many got one, how
+  fast, whether they are all different, and the gateway (IPv6: the router) they were given; then (optional) sends
+  traffic from port B to every leased address, so the device must find each client (ARP / neighbour discovery).
+  The clients can sit in VLANs of their own (one per subscriber, or spread over a range; QinQ with an outer S-VLAN),
+  and can put option 82 (circuit ID, remote ID) in their DHCP requests, as an access node in front of them would.
 - neigh: N hosts with fixed addresses (IPv4: ARP, IPv6: neighbour discovery) behind the device, more and more of them:
   port B sends to every host, the device has to learn each one's MAC address. Finds how many neighbours it can hold
   (the first step with loss after the warm-up).
@@ -23,7 +26,7 @@ import struct
 import nat64
 
 TESTS = ("dhcp", "neigh", "mcast")
-NAME = {"dhcp": "DHCP clients", "neigh": "Neighbour table (ARP / ND)", "mcast": "Multicast joins (IGMP / MLD)"}
+NAME = {"dhcp": "Addresses for clients (DHCP, DHCPv6, SLAAC)", "neigh": "Neighbour table (ARP / ND)", "mcast": "Multicast joins (IGMP / MLD)"}
 MAC_BASE = 0x02454D000000                 # 02:45:4D:00:00:00 ("EM"), client k: + k
 MAX_CLIENTS = 65536
 BATCH = 250                               # clients per EMU call
@@ -36,7 +39,13 @@ MC_PER_GROUP = 3                          # multicast check: packets per group
 MC_PPS = 2000
 MC_UNJOINED_MAX = 100                     # groups nobody joined that are sent to as well (at most)
 DEFAULTS = {"test": "dhcp", "ipver": 4, "clients": 100, "rate": 200, "wait": 60, "reach": True, "hosts": 4000,
-            "pps": 10000, "warm": 5, "trial": 10, "groups": 50, "version": 2, "leave": True, "leave_wait": 5}
+            "pps": 10000, "warm": 5, "trial": 10, "groups": 50, "version": 2, "leave": True, "leave_wait": 5,
+            "addr": "4", "o82": False, "circuit": "trex/{vlan}/{n}", "remote": "", "vendor": "", "vlans": 0,
+            "vlan_first": 100, "svlan": 0}
+ADDRS = {"4": "IPv4 (DHCP)", "6": "IPv6 (DHCPv6)", "slaac": "IPv6 (SLAAC)", "dual": "Dual stack (DHCP and DHCPv6)"}
+FAMS = {"4": (4,), "6": (6,), "slaac": (6,), "dual": (4, 6)}
+MAX_VLAN = 4094
+TEMPLATE_KEYS = ("n", "vlan", "mac")
 
 
 def _int(prm, k, lo, hi, what):
@@ -64,6 +73,11 @@ def settings(prm, a_ip=None, a_ip6=None):
         raise ValueError("The IP version must be 4 or 6")
     g = {"test": test, "ipver": ipver}
     if test == "dhcp":
+        g["addr"] = str(prm.get("addr") or DEFAULTS["addr"])
+        if g["addr"] not in ADDRS:
+            raise ValueError("Unknown address type '%s'" % g["addr"])
+        g["fams"] = list(FAMS[g["addr"]])
+        g["ipver"] = g["fams"][0] if len(g["fams"]) == 1 else 4
         g["clients"] = _int(prm, "clients", 1, MAX_CLIENTS, "The number of clients")
         g["rate"] = _int(prm, "rate", 0, 100000, "The clients started per second (0: all at once)")
         g["wait"] = _int(prm, "wait", 5, 3600, "The time to wait for addresses (seconds)")
@@ -71,6 +85,27 @@ def settings(prm, a_ip=None, a_ip6=None):
         if g["reach"]:
             g["pps"] = _int(prm, "pps", 10, 1000000, "The traffic rate (packets/s)")
             g["trial"] = _int(prm, "trial", 2, 600, "The traffic time (seconds)")
+        g["vlans"] = _int(prm, "vlans", 0, MAX_VLAN, "The number of client VLANs")
+        if g["vlans"]:
+            if g["vlans"] > g["clients"]:
+                raise ValueError("More VLANs (%s) than clients (%s): every VLAN needs a client" % (format(g["vlans"], ","), format(g["clients"], ",")))
+            g["vlan_first"] = _int(prm, "vlan_first", 1, MAX_VLAN, "The first client VLAN")
+            if g["vlan_first"] + g["vlans"] - 1 > MAX_VLAN:
+                raise ValueError("%s VLANs from %d go past VLAN %d" % (format(g["vlans"], ","), g["vlan_first"], MAX_VLAN))
+            g["svlan"] = _int(prm, "svlan", 0, MAX_VLAN, "The outer VLAN (S-VLAN)")
+        if 4 in g["fams"]:
+            g["o82"] = _bool(prm, "o82")
+            if g["o82"]:
+                g["circuit"] = _template(prm, "circuit", "The circuit ID")
+                g["remote"] = _template(prm, "remote", "The remote ID")
+                if not g["circuit"] and not g["remote"]:
+                    raise ValueError("Option 82 needs a circuit ID or a remote ID")
+                big = opt82(g, MAX_CLIENTS - 1, MAX_VLAN)
+                if len(big) - 2 > 255:
+                    raise ValueError("Option 82 gets too long (%d bytes, at most 255): shorten the circuit or remote ID" % (len(big) - 2))
+            g["vendor"] = str(prm.get("vendor") or "").strip()
+            if len(g["vendor"].encode()) > 255:
+                raise ValueError("The vendor class (option 60) is at most 255 bytes")
     elif test == "neigh":
         g["hosts"] = _int(prm, "hosts", 1, MAX_CLIENTS, "The most hosts")
         g["pps"] = _int(prm, "pps", 10, 1000000, "The traffic rate (packets/s)")
@@ -122,6 +157,76 @@ def settings(prm, a_ip=None, a_ip6=None):
     return g
 
 
+def _template(prm, k, what):
+    v = str(prm.get(k, DEFAULTS[k]) if prm.get(k) is not None else DEFAULTS[k]).strip()
+    try:
+        v.format(**{x: 1 for x in TEMPLATE_KEYS})
+    except (KeyError, IndexError, ValueError):
+        raise ValueError("%s may only use {n} (the client's number), {vlan} and {mac}: %s" % (what, v))
+    if len(v.format(n=MAX_CLIENTS, vlan=MAX_VLAN, mac="02:45:4d:00:00:00").encode()) > 250:
+        raise ValueError("%s is too long (at most 250 bytes)" % what)
+    return v
+
+
+def vlan_of(g, k):
+    """Client k's own VLAN (None: the clients use port A's VLAN setting). Round robin over the VLANs."""
+    return g["vlan_first"] + k % g["vlans"] if g.get("vlans") else None
+
+
+def vlan_list(g):
+    return [g["vlan_first"] + i for i in range(g["vlans"])] if g.get("vlans") else [None]
+
+
+def client_tags(g, vlan, port_tags):
+    """The VLAN tags of a client namespace, outer first."""
+    if vlan is None:
+        return list(port_tags)
+    return [g["svlan"], vlan] if g.get("svlan") else [vlan]
+
+
+def opt82(g, k, vlan=None):
+    """Option 82 of client k as EMU wants it: [82, sub-options...] (no length). Circuit ID is sub-option 1,
+    remote ID sub-option 2."""
+    vals = {"n": k + 1, "vlan": vlan if vlan is not None else 0, "mac": mac(k)}
+    out = [82]
+    for sub, key in ((1, "circuit"), (2, "remote")):
+        if g.get(key):
+            b = list(g[key].format(**vals).encode()[:255])
+            out += [sub, len(b)] + b
+    return out
+
+
+def dhcp_options(g, k, vlan=None):
+    """Client k's extra DHCP options (Discover and Request), or None."""
+    opts = []
+    if g.get("vendor"):
+        opts.append([60] + list(g["vendor"].encode()))
+    if g.get("o82"):
+        opts.append(opt82(g, k, vlan))
+    return {"dis": opts, "req": opts} if opts else None
+
+
+def addr_writes(first, addrs):
+    """What the field engine writes to send to each address in addrs (any order: not a range) with a frame built for
+    first: [(byte offset in the address, [4-byte value per address])], one entry per 4-byte word that changes (IPv6
+    clients in VLANs of their own, or with SLAAC addresses, differ above the last 4 bytes)."""
+    size = 4 if ipaddress.ip_address(first).version == 4 else 16
+    packed = [ipaddress.ip_address(x).packed for x in [first] + list(addrs)]
+    out = []
+    for o in range(0, size, 4):
+        words = [struct.unpack("!I", p[o:o + 4])[0] for p in packed]
+        if o == size - 4 or len(set(words)) > 1:
+            out.append((o, words[1:]))
+    return out
+
+
+def comp_list(first, addrs):
+    """Payload numbers that keep the UDP checksum of a frame built for first right when the field engine writes each
+    address in addrs. The checksum adds 16-bit words, so an address counts as its value modulo 65535."""
+    a0 = int(ipaddress.ip_address(first))
+    return [(a0 + COMP - int(ipaddress.ip_address(x))) % 0xFFFF for x in addrs]
+
+
 def scale_counts(top):
     out, n = [], min(SCALE_START, top)
     while True:
@@ -162,7 +267,7 @@ def clients(g, n=None, start=0):
     n = g.get("clients", g.get("hosts", 1)) if n is None else n
     out = []
     for k in range(start, n):
-        c = {"k": k, "mac": mac(k), "ipv4": "0.0.0.0", "ipv6": None}
+        c = {"k": k, "mac": mac(k), "ipv4": "0.0.0.0", "ipv6": None, "vlan": vlan_of(g, k) if g["test"] == "dhcp" else None}
         if g["test"] == "neigh":
             if g["ipver"] == 4:
                 c["ipv4"] = nth(g["first"], k)
@@ -204,8 +309,8 @@ def host_offsets(ipver, tags):
     """Byte offsets for the field engine: the counted address (its last 4 bytes) and the number in the payload."""
     o = 14 + 4 * tags
     if ipver == 4:
-        return {"l3": o, "addr": o + 16, "comp": o + 28 + 4}
-    return {"l3": o, "addr": o + 24 + 12, "comp": o + 48 + 4}
+        return {"l3": o, "addr": o + 16, "dst": o + 16, "comp": o + 28 + 4}
+    return {"l3": o, "addr": o + 24 + 12, "dst": o + 24, "comp": o + 48 + 4}
 
 
 def mc_frame(ipver, src_ip, group, tags=(), k=0, size=128):
@@ -252,22 +357,28 @@ def dst_of(frame):
 
 
 # ------------------------------------------------------------------ verdicts
-def dhcp_result(g, infos, timeline):
-    """infos: {"mac", "ipv4", "dg"} per client (0.0.0.0 = none yet); timeline: [(seconds, leased)].
-    -> the DHCP result."""
-    got = [x for x in infos if x.get("ipv4") and x["ipv4"] != "0.0.0.0"]
+def has_addr(a):
+    return bool(a) and a not in ("0.0.0.0", "::")
+
+
+def dhcp_result(g, infos, timeline, fam=4):
+    """infos: {"mac", "ipv4", "dg"} per client (IPv6, fam=6: {"mac", "ipv6", "router"}; 0.0.0.0 / :: = none yet),
+    and "vlan" with per-client VLANs; timeline: [(seconds, leased)]. -> the result for one address family."""
+    ak, gk = ("ipv4", "dg") if fam == 4 else ("ipv6", "router")
+    got = [x for x in infos if has_addr(x.get(ak))]
     seen, dup = {}, []
     for x in got:
-        if x["ipv4"] in seen:
-            dup.append(x["ipv4"])
-        seen.setdefault(x["ipv4"], []).append(x["mac"])
+        if x[ak] in seen:
+            dup.append(x[ak])
+        seen.setdefault(x[ak], []).append(x["mac"])
     addrs = sorted(seen, key=lambda a: int(ipaddress.ip_address(a)))
-    gws = sorted({x.get("dg") for x in got if x.get("dg") and x["dg"] != "0.0.0.0"})
+    gws = sorted({x.get(gk) for x in got if has_addr(x.get(gk))}, key=lambda a: int(ipaddress.ip_address(a)))
     t_all = next((t for t, n in timeline if n >= g["clients"]), None)
     t_half = next((t for t, n in timeline if n >= (g["clients"] + 1) // 2), None)
     last_t = timeline[-1][0] if timeline else 0
     rate = (len(got) / t_all) if t_all else (len(got) / last_t if last_t else 0)
-    res = {"clients": g["clients"], "leased": len(got), "unique": len(seen), "duplicates": sorted(set(dup)),
+    res = {"fam": fam, "how": "slaac" if g.get("addr") == "slaac" else ("dhcp" if fam == 4 else "dhcpv6"),
+           "clients": g["clients"], "leased": len(got), "unique": len(seen), "duplicates": sorted(set(dup)),
            "missing": g["clients"] - len(got), "first": addrs[0] if addrs else None, "last": addrs[-1] if addrs else None,
            "gateways": gws, "t_all": t_all, "t_half": t_half, "rate": round(rate, 1), "timeline": timeline}
     problems = []
@@ -277,7 +388,17 @@ def dhcp_result(g, infos, timeline):
         problems.append("%d address%s given to more than one client (%s)" % (len(set(dup)), "" if len(set(dup)) == 1 else "es",
                                                                           ", ".join(sorted(set(dup))[:3])))
     if got and not gws:
-        problems.append("no default gateway was given")
+        problems.append("no default gateway was given" if fam == 4 else "no router advertisement arrived (the clients have no IPv6 default router)")
+    if g.get("vlans"):
+        per = {}
+        for x in infos:
+            v = per.setdefault(x.get("vlan"), [0, 0])
+            v[0] += 1
+            v[1] += 1 if has_addr(x.get(ak)) else 0
+        empty = sorted(v for v, (n, ok) in per.items() if v is not None and not ok)
+        part = sorted(v for v, (n, ok) in per.items() if v is not None and 0 < ok < n)
+        res["vlans"] = {"count": g["vlans"], "full": sum(1 for v, (n, ok) in per.items() if ok == n), "empty": len(empty),
+                        "partial": len(part), "empty_list": empty[:20], "partial_list": part[:20]}
     res["problems"] = problems
     res["passed"] = not problems
     return res
@@ -319,7 +440,7 @@ def mc_result(g, join, leave):
 def estimate(g):
     if g["test"] == "dhcp":
         add = g["clients"] / float(g["rate"]) if g["rate"] else 2
-        return int(20 + add + g["wait"] / 2.0 + (g["trial"] + 5 if g.get("reach") else 0))
+        return int(20 + add + g["wait"] / 2.0 + g.get("vlans", 0) / 200.0 + ((g["trial"] + 5) * len(g["fams"]) if g.get("reach") else 0))
     if g["test"] == "neigh":
         return int(20 + sum(g["warm"] + g["trial"] + 4 + n / 2000.0 for n in g["counts"]))
     return int(25 + 2 * (g["groups"] + g["unjoined"]) * MC_PER_GROUP / float(MC_PPS) + (g["leave_wait"] + 6 if g["leave"] else 0))
