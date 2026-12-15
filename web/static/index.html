@@ -406,6 +406,7 @@
           <button type="button" data-v="mac"><b>Switch MAC address table</b><small>How many MAC addresses a switch learns, or how fast it learns new ones (RFC 2889)</small></button>
           <button type="button" data-v="vlan"><b>VLAN separation</b><small>Does traffic stay in its VLAN? The right VLANs get through, the others are blocked, nothing leaks into another VLAN</small></button>
           <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, how many tunnels the device handles, and which user packets fit through the tunnel</small></button>
+          <button type="button" data-v="nat64"><b>IPv6 to IPv4 translation (NAT64 / 464XLAT)</b><small>For the translator that lets IPv6-only phones reach IPv4 servers: are packets translated right both ways, the throughput per packet size, how many sessions it holds and how long idle mappings last (RFC 8219)</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -519,8 +520,60 @@
           The first port of a pair plays the <b>radio side</b>, the second the <b>core side</b>: <i>Port 0 → Port 1</i> is uplink.
           Each tunnel has its own TEID and UE address, and the traffic is spread evenly over all of them.
           <b>1. Throughput:</b> the highest speed without loss for each packet size. <b>2. Tunnel scale:</b> more and more tunnels at one speed (1,000, then 4 times more each step), to find how many the device handles without loss.</p>
-      <div class="field w-gtp" hidden>
-        <label>Where is the device under test?</label>
+      <p class="help w-nat64" hidden>The first port of a pair is on the <b>IPv6 side</b> of the translator, the second on the <b>IPv4 side</b>: <i>Port 0 → Port 1</i> is IPv6 to IPv4.
+          IPv4 servers are written as the NAT64 prefix plus their IPv4 address (RFC 6052). Frame sizes are the IPv6 side's, after RFC 8219; on the IPv4 side they are 20 B shorter.</p>
+      <div class="field w-nat64" hidden>
+        <label>What kind of translator?</label>
+        <div class="cards" data-name="n64setup">
+          <button type="button" data-v="stateful" class="on"><b>Stateful NAT64</b><small>The NAT64 gateway, or the PLAT of 464XLAT: many IPv6 clients share an IPv4 pool. TRex learns the address and port each session got and answers to it.</small></button>
+          <button type="button" data-v="stateless"><b>Stateless (SIIT, or a CLAT)</b><small>Every IPv6 host has a fixed IPv4 address embedded in its IPv6 address, so both ways are fixed. For SIIT gateways, or a CLAT tested from its IPv4 side.</small></button>
+        </div>
+      </div>
+      <div class="field w-nat64 check" hidden>
+        <label>Parts, one after the other</label>
+        <label><input type="checkbox" id="n64Check" checked> 1. Translation check: UDP, TCP and ICMP echo, both ways, field by field</label>
+        <label><input type="checkbox" id="n64Tp" checked> 2. Throughput per frame size</label>
+        <label class="n64-sf"><input type="checkbox" id="n64Sess" checked> 3. Most sessions at once</label>
+        <label class="n64-sf"><input type="checkbox" id="n64Timeout" checked> 4. How long an idle UDP mapping lasts, up to
+          <select id="n64MaxIdle" style="margin-left:4px"><option value="300" selected>5 min</option><option value="600">10 min</option><option value="1200">20 min</option><option value="3600">1 hour</option></select></label>
+      </div>
+      <div class="field w-nat64" hidden>
+        <label for="n64Prefix">NAT64 prefix <span class="muted">(how IPv4 addresses look on the IPv6 side)</span></label>
+        <input type="text" id="n64Prefix" value="64:ff9b::/96" style="width:240px">
+        <p class="help">The well-known prefix 64:ff9b::/96, or your network's own (/32, /40, /48, /56, /64 or /96). RFC 6052 does not allow the well-known prefix with private IPv4 addresses, and some translators drop them: use a public test address or your own prefix then.</p>
+      </div>
+      <div class="field w-nat64 n64-sf" hidden>
+        <div class="row2">
+          <label class="sm">First IPv6 client address<input type="text" id="n64Client" value="2001:db8:64::1"></label>
+          <label class="sm">IPv4 pool (optional)<input type="text" id="n64Pool" placeholder="198.51.100.0/28"></label>
+        </div>
+        <p class="help">Session <i>n</i> comes from the first client address + <i>n</i>. On the translator, route these addresses to port 0's IPv6 address.</p>
+      </div>
+      <div class="field w-nat64 n64-sl" hidden>
+        <div class="row2">
+          <label class="sm">IPv6 hosts' prefix<input type="text" id="n64V6Prefix" value="2001:db8:46::/96"></label>
+          <label class="sm">their first IPv4 address<input type="text" id="n64Hosts4" value="10.64.0.1"></label>
+        </div>
+        <p class="help">Host <i>n</i> on the IPv6 side is this prefix plus (first IPv4 address + <i>n</i>); /32, /64 or /96. For a CLAT, this is the CLAT's own prefix. Route the prefix to port 0 and the IPv4 addresses to the translator.</p>
+      </div>
+      <div class="field w-nat64" hidden>
+        <label for="n64Server">IPv4 server address</label>
+        <input type="text" id="n64Server" placeholder="port 1's address" style="width:240px">
+      </div>
+      <div class="field w-nat64 n64-tp" hidden>
+        <label>Frame sizes <span class="muted">(IPv6 side)</span></label>
+        <div class="chips multi" id="n64Sizes"></div><input type="hidden" id="n64SizesV" value="84,148,276,532,1044,1300,1518">
+        <div class="row" style="margin-top:8px"><span class="unit">spread over</span><input type="number" id="n64Sessions" value="1000" min="1" max="20000" style="width:100px"><span class="unit">sessions</span></div>
+        <p class="help">RFC 8219's sizes. Stateful: TRex first sends one packet of every session and learns the pool address and port each got (up to 20,000), so the IPv4 side can answer.</p>
+      </div>
+      <div class="field w-nat64 n64-sc" hidden>
+        <label for="n64ScaleMax">Most sessions: up to</label>
+        <div class="row"><input type="number" id="n64ScaleMax" value="1000000" min="1000" max="16000000" style="width:130px"><span class="unit">sessions, at</span>
+          <input type="number" id="n64ScaleRate" value="10" min="0.1" max="100" step="any" style="width:80px"><span class="unit">% of the line with</span>
+          <input type="number" id="n64ScaleSize" value="148" min="84" max="9216" style="width:80px"><span class="unit">B frames, each step</span>
+          <input type="number" id="n64ScaleTrial" value="20" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
+        <p class="help">IPv6 to IPv4 only: 1,000 sessions, then 4 times more each step, until packets are lost; then it narrows in. Each session is one IPv6 client address. A translator also runs out when its pool does: about 64,000 ports per pool address.</p>
+      </div>
         <div class="cards" data-name="gtpsetup">
           <button type="button" data-v="transport" class="on"><b>On the path of the tunnels</b><small>A router, firewall or transport network between the radio side and the core. Both ports send and receive GTP-U; delay is measured.</small></button>
           <button type="button" data-v="upf"><b>It is the UPF</b><small>Port 0 sends tunnels to the UPF's N3 address; the UPF sends the inner packets out on N6 to port 1, and back. Loss and speed are measured, delay is not.</small></button>
@@ -609,7 +662,7 @@
         </div>
       </div>
 
-      <div class="field w-nmac">
+      <div class="field w-nmac n-n64">
         <label>Packet sizes to test</label>
         <div class="sizechips" id="sweepSizes"></div>
         <div class="row" style="margin-top:8px">
@@ -668,7 +721,7 @@
         <p class="help" id="bMaxHelp"></p>
       </div>
 
-      <div class="field w-sweep w-rfc w-gtp">
+      <div class="field w-sweep w-rfc w-gtp w-nat64">
         <label for="sweepTrial">Each step lasts</label>
         <div class="row">
           <input type="number" id="sweepTrial" value="10" min="2" max="600">
@@ -680,7 +733,7 @@
 
       <details class="adv w-nmac">
         <summary>More options</summary>
-        <div class="field n-gtp">
+        <div class="field n-gtp n-n64">
           <label>IP version</label>
           <div class="seg" data-name="ipv_sweep"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
           <p class="help">IPv6 uses the IPv6 addresses under <i>Change port settings</i>. IPv6 packets are at least 66 bytes (78 B is the usual smallest test size); in packet mixes, the smallest packets become 78 B.</p>
@@ -699,12 +752,12 @@
           <label for="bPrec">Accuracy</label>
           <div class="row"><input type="number" id="bPrec" value="2" min="0.5" max="20" step="any"><span class="unit">%</span></div>
         </div>
-        <div class="field searchonly w-sweep w-rfc w-gtp">
+        <div class="field searchonly w-sweep w-rfc w-gtp w-nat64">
           <label for="sweepPrec">Accuracy</label>
           <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
           <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>
         </div>
-        <div class="field n-gtp">
+        <div class="field n-gtp n-n64">
           <label for="sweepFlows">Number of flows</label>
           <input type="number" id="sweepFlows" value="100" min="1" max="60000">
         </div>

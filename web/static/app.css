@@ -481,3 +481,6 @@ table.apps tr.bad th, table.apps tr.bad td { color: var(--bad); }
 .sbparts { margin: 10px 0 0; padding: 0; list-style: none; font-size: 14px; }
 .sbparts li { padding: 3px 0; }
 .sbparts li.cur { font-weight: 600; }
+/* NAT64 check results */
+#sweepResult span.good { color: var(--ok); font-weight: 600; }
+#sweepResult span.bad, #sweepResult p.bad { color: var(--bad); font-weight: 600; }

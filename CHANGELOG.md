@@ -9,6 +9,21 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.39.0 (2026-12-15): NAT64 / 464XLAT
+
+**Added**
+- **IPv6 to IPv4 translation (NAT64 / 464XLAT)** on the Packet size sweep tab, for a stateful NAT64 (the PLAT) or a
+  stateless SIIT / CLAT. Port 0 is on the IPv6 side, port 1 on the IPv4 side. The test has four parts:
+  - **Translation check:** UDP, TCP and ICMP echo, both ways. It checks the addresses (RFC 6052), the ports going back
+    to the client, the checksums and the ICMP types (RFC 7915). Unasked IPv4 traffic to the pool must be blocked.
+  - **Throughput** per frame size, using RFC 8219's sizes. For a stateful translator, TRex first learns the pool
+    address and port each session got, so the IPv4 side can answer.
+  - **Most sessions at once.**
+  - **How long an idle UDP mapping lasts.** RFC 6146 asks for at least 2 minutes.
+
+**Note:** TRex's packet generator was checked offline (stl-sim) to produce exactly these packets, with valid
+checksums. The test has been run against a simulated translator only.
+
 ## 1.38.0 (2026-12-15): firewall benchmark (RFC 9411)
 
 **Added**

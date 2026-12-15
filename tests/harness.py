@@ -164,6 +164,13 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
         if size - 18 > FAKE_GTP["mtu"]:                       # the MTU test's speed part: fragmented into 2 pieces
             keep = 0.0 if FAKE_GTP["too_big"] in ("icmp", "dropped") else 2.0 if pct <= FAKE_GTP["frag_pct"] + 1e-9 else 1.5
         self.fake_gtp_trials = getattr(self, "fake_gtp_trials", []) + [(size, round(pct, 3), g["tunnels"], g["setup"])]
+    n6 = (plan.get("pkt") or {}).get("nat64")
+    if n6:
+        size = plan["mix"][0][0]
+        pct = max(pps * 8 * (size + 20) / (self._line_gbps(tx) * 1e9) * 100 for tx, (_, pps) in plan["streams"].items())
+        keep = 0.0 if FAKE_NAT["block"] else 0.9 if pct > FAKE_NAT["max_pct"] + 1e-9 or n6["n"] > FAKE_NAT["max_sessions"] else 1.0
+        self.fake_nat_trials = getattr(self, "fake_nat_trials", []) + [(size, round(pct, 3), n6["n"], sorted(plan["streams"]),
+                                                                        len(n6.get("map") or []))]
     res = {"directions": [], "classes": [], "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
     for tx, (rx, pps) in plan["streams"].items():
         sent = int(pps * secs)
@@ -305,10 +312,11 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411", "nat64"):    # the real runners, over a simulated device
             try:
                 {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
-                 "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "rfc9411": self._run_rfc9411}[kind](plan, t)
+                 "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "rfc9411": self._run_rfc9411,
+                 "nat64": self._run_nat64}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -478,6 +486,133 @@ def fake_sb_conc(self, plan, t):
             "attempted": g["conc_target"], "completed": peak, "drops": 0, "timeouts": 0, "errors": {}, "fail_at": None}
 
 
+# ----------------------------------------------------------------------------- a simulated NAT64 / SIIT translator
+FAKE_NAT = {"max_pct": 70.0,          # % of the line it translates without loss
+            "max_sessions": 50000,    # sessions it holds (stateful)
+            "timeout": 300,           # seconds an idle UDP mapping lasts
+            "pool": "198.51.100.0/30", "block": False,
+            "ttl": True,              # takes 1 off the hop limit / TTL
+            "tos": True,              # copies the traffic class / type of service
+            "bad_csum": False,        # sends IPv4 UDP with a wrong checksum
+            "unasked": False,         # lets unasked IPv4 traffic to the pool through
+            "no_icmp": False}         # does not translate ICMP echo
+FAKE_NAT_DEFAULT = dict(FAKE_NAT)
+
+
+class FakeNat:
+    def __init__(self):
+        self.now = 1000.0
+        self.maps = {}                # (proto, src6, port) -> [addr, port, last]
+        self.back = {}                # (proto, addr, port) -> (src6, port)
+        self.next = 0
+
+    def _pool(self):
+        import ipaddress
+        hosts = list(ipaddress.IPv4Network(FAKE_NAT["pool"]).hosts())
+        a = str(hosts[self.next % len(hosts)])
+        port = 20000 + self.next // len(hosts)
+        self.next += 1
+        return a, port
+
+    def translate(self, g, frame, port, a, b):
+        import nat64 as N
+        d = N.parse(frame)
+        if FAKE_NAT["block"] or not d or d["frag"]:
+            return []
+        L, pl = d["l4"], d["payload"]
+        hop = d["ttl"] - (1 if FAKE_NAT["ttl"] else 0)
+        tos = d["tos"] if FAKE_NAT["tos"] else 0
+        if port == a and d["ver"] == 6:
+            if not N.in_prefix(g["prefix"], d["dst"]):
+                return []
+            dst4 = N.extract(g["prefix"], d["dst"])
+            key = L.get("sport", L.get("id"))
+            if d["proto"] == 58 and FAKE_NAT["no_icmp"]:
+                return []
+            if g["setup"] == "stateful":
+                k = (d["proto"], d["src"], key)
+                if k not in self.maps or self.now - self.maps[k][2] > FAKE_NAT["timeout"]:
+                    ad, pt = self._pool()
+                    self.maps[k] = [ad, pt, self.now]
+                    self.back[(d["proto"], ad, pt)] = (d["src"], key)
+                self.maps[k][2] = self.now
+                src4, nport = self.maps[k][0], self.maps[k][1]
+            else:
+                src4, nport = N.extract(g["v6_prefix"], d["src"]), key
+            if d["proto"] == 17:
+                seg = N.udp(src4, dst4, nport, L["dport"], pl)
+                if FAKE_NAT["bad_csum"]:
+                    seg = seg[:6] + b"\x12\x34" + seg[8:]
+                proto = 17
+            elif d["proto"] == 6:
+                seg, proto = N.tcp(src4, dst4, nport, L["dport"], L["seq"], L["ack"], L["flags"]), 6
+            elif d["proto"] == 58 and L["type"] in (128, 129):
+                seg, proto = N.echo(src4, dst4, L["type"] == 128, nport, L["seq"], pl), 1
+            else:
+                return []
+            return [(b, N.eth((), N.ip4(src4, dst4, proto, seg, ttl=hop, tos=tos)))]
+        if port == b and d["ver"] == 4:
+            key = L.get("dport", L.get("id"))
+            proto6 = {17: 17, 6: 6, 1: 58}.get(d["proto"])
+            if g["setup"] == "stateful":
+                hit = self.back.get((proto6, d["dst"], key))
+                k = hit and (proto6, hit[0], hit[1])
+                if not hit or self.now - self.maps[k][2] > FAKE_NAT["timeout"]:
+                    if not FAKE_NAT["unasked"]:
+                        return []
+                    hit = (N.client6(g, 0), key)
+                else:
+                    self.maps[k][2] = self.now
+                dst6, oport = hit
+            else:
+                dst6, oport = N.embed(g["v6_prefix"], d["dst"]), key
+            src6 = N.embed(g["prefix"], d["src"])
+            if d["proto"] == 17:
+                seg = N.udp(src6, dst6, L["sport"], oport, pl)
+            elif d["proto"] == 6:
+                seg = N.tcp(src6, dst6, L["sport"], oport, L["seq"], L["ack"], L["flags"])
+            elif d["proto"] == 1 and L["type"] in (0, 8) and not FAKE_NAT["no_icmp"]:
+                seg = N.echo(src6, dst6, L["type"] == 8, oport, L["seq"], pl)
+            else:
+                return []
+            return [(a, N.eth((), N.ip6(src6, dst6, proto6, seg, hlim=hop, tc=tos)))]
+        return []
+
+
+def _fake_nat(self):
+    if getattr(self, "fake_nat", None) is None:
+        self.fake_nat = FakeNat()
+    return self.fake_nat
+
+
+def fake_nat_exchange(self, plan, frames):
+    nat, out = _fake_nat(self), []
+    nat.now += 1.0                                       # nat64test.LISTEN
+    for f in frames:
+        for port, b in nat.translate(plan["g"], f["bytes"], f["tx"], plan["a"], plan["b"]):
+            out.append({"binary": b, "port": port, "origin": "RX", "ts": 0.0})
+    nat.now += 1.5
+    self.fake_nat_rounds = getattr(self, "fake_nat_rounds", 0) + 1
+    return out
+
+
+def fake_nat_learn(self, plan, n):
+    import nat64 as N, nat64test
+    nat, out = _fake_nat(self), []
+    for k in range(n):
+        for port, b in nat.translate(plan["g"], N.up_frame(plan["g"], k, 148), plan["a"], plan["a"], plan["b"]):
+            out.append({"binary": b, "port": port})
+    nat.now += n / float(N.LEARN_PPS) + 2.5
+    return nat64test.learned(plan["g"], out, plan["b"], n)
+
+
+def fake_nat_wait(self, secs):
+    if self._stop_req.is_set():
+        return False
+    _fake_nat(self).now += secs
+    return True
+
+
 def _fake_rt(name):
     def f(self, *a):
         r = self.fake_router
@@ -534,6 +669,11 @@ def make_engine(data=DATA):
     e._sb_trial = fake_sb_trial.__get__(e)
     e._sb_conc = fake_sb_conc.__get__(e)
     e._sb_open = e._sb_close = lambda plan: None
+    e.fake_nat = None
+    e._nat_exchange = fake_nat_exchange.__get__(e)
+    e._nat_learn = fake_nat_learn.__get__(e)
+    e._nat_wait = fake_nat_wait.__get__(e)
+    e._nat_now = lambda: _fake_nat(e).now
     for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
                        ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
                        ("sleep", "_rt_sleep"), ("close", "_rt_close")):

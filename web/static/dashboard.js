@@ -13,7 +13,7 @@ function secs(s) {
 }
 const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
 const dateStr = (t) => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
-const KIND = {y1564: 'Y.1564', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC table', vlan: 'VLAN separation', gtpu: 'GTP-U', gtpmtu: 'GTP-U MTU', routing: 'Routing', rfc9411: 'RFC 9411 benchmark'};
+const KIND = {y1564: 'Y.1564', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC table', vlan: 'VLAN separation', gtpu: 'GTP-U', gtpmtu: 'GTP-U MTU', routing: 'Routing', rfc9411: 'RFC 9411 benchmark', nat64: 'NAT64'};
 const ST = {pass: 'Passed', fail: 'Failed', warn: 'Check', info: 'Measured', error: 'Could not run', stopped: 'Stopped'};
 const PALETTE = ['#5b8cff', '#f5a524', '#3ccf6e', '#c77dff', '#4dd4d4', '#ff7eb3', '#b5c94c', '#ff8a5b'];
 

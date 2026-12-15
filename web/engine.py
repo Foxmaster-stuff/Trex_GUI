@@ -44,6 +44,8 @@ from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
 from routetest import RoutingMixin  # noqa: E402
 from secbench import SecBenchMixin  # noqa: E402
+from nat64test import Nat64Mixin  # noqa: E402
+import nat64  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
 import diagcap  # noqa: E402
@@ -58,7 +60,7 @@ RPC_PORT = 4501
 ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf", "rfc9411": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -350,7 +352,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
+class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -770,6 +772,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
             return self._plan_cpsmax(params)
         if kind == "rfc9411":
             return self._plan_rfc9411(params)
+        if kind == "nat64":
+            return self._plan_nat64(params)
         if kind == "concmax":
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
@@ -1853,12 +1857,17 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
     def _min_frame(self, dirs, opts):
         """Smallest frame that holds the headers (Ethernet, VLAN tags, IP, UDP) plus the 4-byte FCS."""
         extra = gtpu.OVERHEAD if opts.get("gtp") else 0                  # GTP-U: outer IP + UDP + GTP-U header
+        if opts.get("nat64"):                                            # the IPv4 side (20 B shorter) must stay 64 B
+            return max(nat64.MIN_SIZE + 4 * len(self._tags(tx)) for tx, _ in dirs)
         return max(MIN_FRAME, max(14 + 4 * len(self._tags(tx)) + (40 if opts["ipv6"] else 20) + 8 + 4 + extra for tx, _ in dirs))
 
     def _check_sizes(self, sizes, dirs, opts):
         low = self._min_frame(dirs, opts)
         bad = [x for x in sizes if x < low]
         if bad:
+            if opts.get("nat64"):
+                raise ValueError("NAT64 frame sizes are the IPv6 side's: at least %d B, so the IPv4 side (20 B shorter) is still "
+                                 "64 B (got %d)" % (low, bad[0]))
             what = ("IPv6" if opts["ipv6"] else "IPv4") + (" inside GTP-U (36 B of tunnel headers)" if opts.get("gtp") else "") + \
                 (" and VLAN tags" if any(self._tags(t) for t, _ in dirs) else "")
             hint = " 78 B is the usual smallest IPv6 test size." if opts["ipv6"] else ""
@@ -1918,6 +1927,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
         return STLScVmRaw(ins)
 
     def _data_pkt(self, tx, rx, size, opts, flows, dscp=None):
+        if opts.get("nat64"):
+            return self._nat_data_pkt(tx, rx, size, opts)
         if opts.get("gtp"):
             return STLPktBuilder(pkt=self._gtp_pkt(tx, rx, size, opts), vm=self._gtp_vm(tx, opts))
         dport = 5000 + flows if (opts.get("ipv6") and flows > 1) else 5001
@@ -2414,7 +2425,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "nat64": self._run_nat64, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "rfc9411": self._run_rfc9411, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):

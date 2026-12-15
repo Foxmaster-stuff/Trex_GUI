@@ -36,7 +36,7 @@
     <li><a href="#rfc2544">RFC 2544 report</a></li>
     <li><a href="#mac">Switch MAC address table</a></li>
     <li><a href="#vlan">VLAN separation</a></li>
-    <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a></li>
+    <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a>, <a href="#nat64">NAT64 / 464XLAT</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a>: <a href="#rfc9411">firewall benchmark (RFC 9411)</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -175,6 +175,7 @@
     <tr><td>Are the VLANs on a switch kept apart? Do the right ones get through?</td><td><a href="#vlan">VLAN separation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How fast does a UPF, or a router or firewall on N3 / S1-U, forward GTP-U tunnels? How many tunnels can it take?</td><td><a href="#gtpu">Mobile user plane (GTP-U)</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Which user packets fit through the GTP-U tunnel without fragmenting? What happens to bigger ones, and what does fragmenting cost?</td><td><a href="#gtpmtu">GTP-U MTU and fragmentation</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Does the NAT64 (or 464XLAT PLAT / CLAT) translate right, how fast, how many sessions does it hold, how long do idle mappings last?</td><td><a href="#nat64">NAT64 / 464XLAT</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
     <tr><td>Does a carrier or WAN service deliver what the contract says, per service?</td><td><a href="#y1564">Service test (Y.1564)</a></td><td>Traffic blast tab</td></tr>
@@ -430,6 +431,26 @@
 
 <!-- ===================================================================== -->
 <!-- ===================================================================== -->
+<h3 id="nat64">IPv6 to IPv4 translation (NAT64 / 464XLAT)</h3>
+<p><b>Answers:</b> does the translator that lets IPv6-only phones reach IPv4 servers work, and how much can it take?
+  Choose <i>IPv6 to IPv4 translation</i> on the <i>Packet size sweep</i> tab. The first port of a pair is on the IPv6 side, the second on the IPv4 side.</p>
+<table class="kv">
+  <tr><th>Stateful NAT64</th><td>A NAT64 gateway, or the PLAT of 464XLAT. IPv6 clients (from the first client address, one address per session) send to the NAT64 prefix plus the server's IPv4 address.
+    TRex learns which pool address and port each session got and sends the answers there. On the translator, route the client addresses to port 0's IPv6 address.</td></tr>
+  <tr><th>Stateless (SIIT, or a CLAT)</th><td>Every IPv6-side host is a prefix plus its IPv4 address, both ways fixed. For a CLAT, tested from its IPv4 side, the IPv6 hosts' prefix is the CLAT's own.</td></tr>
+</table>
+<p>The parts, one after the other:</p>
+<ol>
+  <li><b>Translation check.</b> One UDP packet, one TCP SYN and one ICMPv6 echo request from the IPv6 side, then the answers (UDP, SYN-ACK, echo reply) from the IPv4 side. Checked field by field (RFC 7915): addresses (RFC 6052), ports back to the client's own, checksums, ICMP types.
+    Hop limit / TTL and traffic class / type of service are shown, not judged. Stateful: one unasked IPv4 packet to a pool port nobody used must be blocked.</li>
+  <li><b>Throughput</b> per frame size, the highest speed without loss, over the chosen number of sessions. The sizes are RFC 8219's: 84 to 1518 B on the IPv6 side, 20 B less on the IPv4 side.</li>
+  <li><b>Most sessions at once</b> (stateful): 1,000 sessions, then 4 times more each step at one speed, until packets are lost. The pool limits it too: about 64,000 ports per pool address.</li>
+  <li><b>Idle mapping timeout</b> (stateful): opens one UDP mapping per check time (10 s, 1 min, 2 min 1 s, 5 min … up to the longest chosen), then sends one answer to each when its time is up.
+    RFC 6146 asks for at least 2 minutes; less fails the test.</li>
+</ol>
+<p class="tip">With the well-known prefix 64:ff9b::/96, RFC 6052 does not allow private IPv4 addresses, and some translators drop them. The default server is port 1's own address, often private: use your network's own NAT64 prefix, or give port 1 a public test address.
+  Delay is not measured (TRex marks packets in a header the translator replaces). Port 0 needs a gateway it can reach: in Router mode it finds the translator's MAC address by IPv4 ARP; otherwise set it as a switch port with the translator's MAC address.</p>
+
 <h2 id="astf">16. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. TRex replays real application sessions, recorded from real
@@ -684,7 +705,7 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>nat64</code> (NAT64 / 464XLAT), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code> (firewall benchmark), <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 

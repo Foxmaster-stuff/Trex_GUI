@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf', route: 'route'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'route', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', routing: 'route'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', nat64: 'sweep', routing: 'route'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -211,7 +211,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code>, <code>nat64</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -1366,8 +1366,10 @@ const RFC_STRICT = {'#sweepTrial': 60, '#rfcLatTrial': 120, '#bRepeats': 50, '#b
 let rfcSaved = null;
 function syncSweepMode() {
   const m = segValue('sweepmode');
-  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac, #sweepForm .w-vlan, #sweepForm .w-gtp').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
-  $$('#sweepForm .n-gtp').forEach((e) => { e.hidden = m === 'gtp'; });
+  $$('#sweepForm .w-sweep, #sweepForm .w-burst, #sweepForm .w-rfc, #sweepForm .w-mac, #sweepForm .w-vlan, #sweepForm .w-gtp, #sweepForm .w-nat64').forEach((e) => { e.hidden = !e.classList.contains('w-' + m); });
+  $$('#sweepForm .n-gtp').forEach((e) => { e.hidden = m === 'gtp' || m === 'nat64'; });
+  $$('#sweepForm .n-n64').forEach((e) => { e.hidden = m === 'nat64'; });
+  if (m === 'nat64') syncNat64();
   $$('#sweepForm .w-nmac').forEach((e) => { e.hidden = m === 'mac' || m === 'vlan'; });
   $$('#sweepForm .vl-hop').forEach((e) => { e.hidden = m !== 'vlan' || !$('#vlHop').checked; });
   if (m === 'gtp') syncGtp();
@@ -1508,6 +1510,7 @@ function vlanCount(txt) {
 }
 function updateEstimate() {
   if (segValue('sweepmode') === 'gtp') { $('#sweepEstimate').innerHTML = mtuMode() ? mtuEstimate() : gtpEstimate(); return; }
+  if (segValue('sweepmode') === 'nat64') { $('#sweepEstimate').innerHTML = n64Estimate(); return; }
   if (segValue('sweepmode') === 'vlan') {
     const n = vlanCount($('#vlAllow').value) + vlanCount($('#vlBlock').value);
     $('#sweepEstimate').innerHTML = !n ? 'List at least one VLAN.' : n > 64 ? '<span style="color:var(--bad)">At most 64 VLANs in one test.</span>'
@@ -1574,6 +1577,7 @@ $('#sweepForm').onsubmit = async (e) => {
   e.preventDefault();
   if (segValue('sweepmode') === 'mac') { await startTest('mac', macParams(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'vlan') { await startTest('vlan', vlanParams(), $('#sweepMsg')); return; }
+  if (segValue('sweepmode') === 'nat64') { await startTest('nat64', n64Params(), $('#sweepMsg')); return; }
   if (segValue('sweepmode') === 'gtp') { await (mtuMode() ? startTest('gtpmtu', mtuParams(), $('#sweepMsg')) : startTest('gtpu', gtpParams(), $('#sweepMsg'))); return; }
   if (segValue('sweepmode') === 'rfc') {
     await startTest('rfc2544', {pairs: selectedPairs('sweep'), direction: segValue('sdirection'), sizes: sweepSizes.filter((x) => x.on).map((x) => x.v),
@@ -1694,8 +1698,8 @@ function drawBars(canvas, rows) {
 const SW_STATUS = {pass: ['pass', '✓ Passed'], loss: ['loss', 'Loses packets'], blocked: ['blocked', 'Nothing got through'],
   running: ['running', 'Testing…'], stopped: ['stopped', 'Stopped']};
 function renderSweep() {
-  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
-  const shown = busyHere ? S.test.kind : mtuMode() ? 'gtpmtu' : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu'}[segValue('sweepmode')] || 'sweep';
+  const busyHere = S.test && ['sweep', 'burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64'].includes(S.test.kind) && ['running', 'switching', 'stopping'].includes(S.state);
+  const shown = busyHere ? S.test.kind : mtuMode() ? 'gtpmtu' : {burst: 'burst', rfc: 'rfc2544', mac: 'mac', vlan: 'vlan', gtp: 'gtpu', nat64: 'nat64'}[segValue('sweepmode')] || 'sweep';
   $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = shown === 'mac' || shown === 'vlan' || shown === 'gtpmtu';
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {      // each mode relabels the tiles
     tl.className = 'tile';
@@ -1708,6 +1712,7 @@ function renderSweep() {
   if (shown === 'rfc2544') { renderRfc(S.test && S.test.kind === 'rfc2544' ? S.test : null); return; }
   if (shown === 'gtpmtu') { renderMtu(S.test && S.test.kind === 'gtpmtu' ? S.test : null); return; }
   if (shown === 'gtpu') { renderGtp(S.test && S.test.kind === 'gtpu' ? S.test : null); return; }
+  if (shown === 'nat64') { renderNat64(S.test && S.test.kind === 'nat64' ? S.test : null); return; }
   $('#burstSteps').hidden = true;
   $('#swSize').parentElement.parentElement.querySelectorAll('.tile').forEach((tl, i) => {
     tl.querySelector('small').textContent = ['Now testing', 'At speed', 'Sent', 'Received'][i];
@@ -2090,7 +2095,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', rfc9411: 'Firewall benchmark (RFC 9411)', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', routing: 'Routing (BGP / OSPF)'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', rfc9411: 'Firewall benchmark (RFC 9411)', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', nat64: 'NAT64 / 464XLAT', routing: 'Routing (BGP / OSPF)'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -2149,8 +2154,8 @@ async function poll() {
     if (first && st.test && ['qos', 'failover', 'replay', 'y1564'].includes(st.test.kind)) {
       $$('[data-name="stlmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncStlMode();
     }
-    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu'].includes(st.test.kind)) {
-      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp'}[st.test.kind];
+    if (first && st.test && ['burst', 'rfc2544', 'mac', 'vlan', 'gtpu', 'gtpmtu', 'nat64'].includes(st.test.kind)) {
+      const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp', nat64: 'nat64'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
       if (v === 'gtp') $$('[data-name="gtptest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (st.test.kind === 'gtpmtu' ? 'mtu' : 'speed')));
     }
@@ -2669,6 +2674,120 @@ function renderRfc(T) {
 
 // ------------------------------------------------------------------ GTP-U test (live)
 const GTP_PART = {throughput: '1. Throughput per packet size', scale: '2. Tunnel scale'};
+// ------------------------------------------------------------------ NAT64 / 464XLAT
+const N64_SIZES = [84, 148, 276, 532, 1044, 1300, 1518, 4096, 9000];
+const N64_PART = {check: 'Translation check', throughput: 'Throughput per frame size', sessions: 'Most sessions at once', timeout: 'Idle mapping timeout'};
+function n64Sizes() { return $('#n64SizesV').value.split(',').map(Number).filter((x) => x >= 84); }
+function drawN64Chips() {
+  const on = n64Sizes(), el = $('#n64Sizes'), sig = on.join(',');
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  el.innerHTML = N64_SIZES.map((x) => `<button type="button" class="${on.includes(x) ? 'on' : ''}" data-v="${x}">${x} B</button>`).join('');
+  $$('button', el).forEach((b) => b.onclick = () => {
+    const cur = new Set(n64Sizes()), v = +b.dataset.v;
+    if (cur.has(v)) { if (cur.size > 1) cur.delete(v); } else cur.add(v);
+    $('#n64SizesV').value = [...cur].sort((a, z) => a - z).join(',');
+    syncSweepMode();
+  });
+}
+function n64Params() {
+  const sf = segValue('n64setup') === 'stateful';
+  const parts = [['check', '#n64Check'], ['throughput', '#n64Tp'], ['sessions', '#n64Sess'], ['timeout', '#n64Timeout']]
+    .filter(([k, q]) => $(q).checked && (sf || ['check', 'throughput'].includes(k))).map(([k]) => k);
+  return {pairs: selectedPairs('sweep').slice(0, 1), direction: segValue('sdirection'), setup: segValue('n64setup'), parts,
+    prefix: $('#n64Prefix').value.trim(), server4: $('#n64Server').value.trim(), client6: $('#n64Client').value.trim(), pool: $('#n64Pool').value.trim(),
+    v6_prefix: $('#n64V6Prefix').value.trim(), hosts4: $('#n64Hosts4').value.trim(), sizes: n64Sizes(), sessions: +$('#n64Sessions').value,
+    method: 'search', trial: +$('#sweepTrial').value, precision: +$('#sweepPrec').value, tolerance: 0,
+    scale_max: +$('#n64ScaleMax').value, scale_rate: +$('#n64ScaleRate').value, scale_size: +$('#n64ScaleSize').value, scale_trial: +$('#n64ScaleTrial').value,
+    max_idle: +$('#n64MaxIdle').value, dscp: +$('#dscp_sweep').value || 0};
+}
+function syncNat64() {
+  drawN64Chips();
+  const sf = segValue('n64setup') === 'stateful', p = n64Params();
+  $$('#sweepForm .n64-sf').forEach((e) => { e.hidden = !sf; });
+  $$('#sweepForm .n64-sl').forEach((e) => { e.hidden = sf; });
+  $$('#sweepForm .n64-tp').forEach((e) => { e.hidden = !p.parts.includes('throughput'); });
+  $$('#sweepForm .n64-sc').forEach((e) => { e.hidden = !p.parts.includes('sessions'); });
+  $('#n64Sessions').max = sf ? 20000 : 1000000;
+}
+function n64Estimate() {
+  const p = n64Params();
+  if (!p.parts.length) return '<span style="color:var(--bad)">Tick at least one part.</span>';
+  const dirs = p.direction === 'both' ? 2 : 1, steps = 1 + Math.ceil(Math.log2(100 / (p.precision || 1)));
+  let t = 10;
+  if (p.parts.includes('check')) t += 12;
+  if (p.parts.includes('throughput')) t += p.sizes.length * steps * (p.trial + 4) + (p.setup === 'stateful' && p.direction !== 'ab' ? p.sessions / 2000 + 6 : 0);
+  if (p.parts.includes('sessions')) { let n = 1000, k = 1; while (n < p.scale_max) { n *= 4; k++; } t += (k + 4) * (p.scale_trial + 4); }
+  if (p.parts.includes('timeout')) t += p.max_idle + 20;
+  return `${p.parts.map((x) => N64_PART[x]).join(' · ')} · <b>at most about ${secs(t)}</b>${dirs === 2 && p.parts.includes('throughput') ? ', both directions at once' : ''}.`;
+}
+['#n64Check', '#n64Tp', '#n64Sess', '#n64Timeout', '#n64MaxIdle', '#n64Sessions', '#n64ScaleMax', '#n64ScaleTrial'].forEach((q) => $(q).addEventListener('input', syncSweepMode));
+['#n64Check', '#n64Tp', '#n64Sess', '#n64Timeout', '#n64MaxIdle'].forEach((q) => $(q).addEventListener('change', syncSweepMode));
+$$('[data-name="n64setup"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncSweepMode)));
+function n64Items(r) {
+  if (!r) return '<span class="muted">not sent</span>';
+  if (!r.got) return '<span class="bad">nothing arrived</span>';
+  const bad = r.items.filter((i) => !i.ok && !i.info);
+  return (bad.length ? `<span class="bad">✗ ${bad.map((i) => esc(i.name.toLowerCase()) + ` (${esc(i.detail)})`).join('; ')}</span>` : '<span class="good">✓ right</span>')
+    + ` <small class="muted">${r.items.filter((i) => i.info).map((i) => esc(i.detail)).join(' · ')}</small>`;
+}
+function renderNat64(T) {
+  progress($('#sweepProg'), T);
+  if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · at most about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left`;
+  const n = (T && T.nat) || {}, live = T && T.phase === 'running', last = T && samples[samples.length - 1], p = T ? T.params : n64Params();
+  const tiles = $('#swSize').parentElement.parentElement.querySelectorAll('.tile');
+  const pairs = dirsOf(p.direction, p.pairs || [0]);
+  const sc = T && T.sweep && T.sweep.current, nc = n.current, scaling = n.part === 'sessions';
+  tiles[0].querySelector('small').textContent = scaling ? 'Sessions now' : 'Now testing';
+  $('#swSize').textContent = live ? (scaling ? (nc ? int(nc.sessions) : '–') : sc && n.part === 'throughput' ? `${sc.size} B` : '–') : '–';
+  $('#swSize').nextElementSibling.textContent = scaling ? `step ${nc ? nc.step : '–'}` : 'frame size';
+  $('#swRate').textContent = live ? (scaling ? `${+p.scale_rate} %` : sc && n.part === 'throughput' ? `${+sc.rate.toFixed(2)} %` : '–') : '–';
+  $('#swStep').textContent = scaling ? `of the line · ${p.scale_size} B` : '% of the line';
+  $('#swSent').textContent = live && last ? gbps(pairs.reduce((a, [t]) => a + last['tx' + t], 0)) : '–';
+  $('#swRecv').textContent = live && last ? gbps(pairs.reduce((a, [, r]) => a + last['rx' + r], 0)) : '–';
+  const R = (T && T.result) || {}, rows = R.throughput || (T && n.part === 'throughput' && T.sweep && T.sweep.rows) || [];
+  $('#sweepChart').parentElement.hidden = $('#sweepLegend').hidden = !rows.length;
+  drawBars($('#sweepChart'), rows);
+  legend($('#sweepLegend'), [{color: '#2b5fd9', label: 'Highest speed without loss'}, {color: '#1f8a46', label: 'Full line rate, no loss'}]);
+  const st = $('#burstSteps');
+  st.hidden = !T;
+  if (T) {
+    const order = p.parts || [], at = order.indexOf(n.part);
+    st.innerHTML = `<ol class="rfcparts">${order.map((k, i) => `<li class="${T.phase === 'done' || (at >= 0 && i < at) ? 'done' : i === at ? 'now' : ''}">${N64_PART[k]}${i === at && live ? ` <small>${esc(S.message || '')}</small>` : ''}</li>`).join('')}</ol>`;
+  }
+  const el = $('#sweepResult');
+  if (!T) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The NAT64 test could not run', esc(T.error)); return; }
+  const done = T.phase === 'done', sm = T.summary || {};
+  let o = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i',
+    sm.status === 'pass' ? 'Translated right' : sm.status === 'fail' ? 'Problems found' : 'NAT64 test finished', esc(sm.headline || '')) : '';
+  (R.notes || []).forEach((x) => { o += `<div class="explain">${esc(x)}</div>`; });
+  const ck = R.check || n.check;
+  if (ck) {
+    const row = (w, name) => `<tr><th>${name}</th><td class="l">${n64Items(ck.up[w])}</td><td class="l">${n64Items(ck.down[w])}</td></tr>`;
+    o += `<h3>1. Translation check</h3><table><thead><tr><th></th><th class="l">IPv6 → IPv4</th><th class="l">IPv4 → IPv6 (the answer)</th></tr></thead><tbody>
+      ${row('udp', 'UDP')}${row('tcp', 'TCP (SYN, SYN-ACK)')}${row('icmp', 'ICMP echo')}
+      ${ck.down.unasked ? `<tr><th>Unasked IPv4 traffic to the pool</th><td></td><td class="l">${ck.down.unasked.got ? '<span class="bad">✗ got through</span>' : '<span class="good">✓ blocked</span>'}</td></tr>` : ''}
+      </tbody></table>`;
+    const m = Object.values(ck.up).map((x) => x.mapping).filter(Boolean)[0];
+    if (m && p.setup !== 'stateless') o += `<div class="explain">The translator sent the IPv6 client's UDP from <b>${esc(m.addr)}</b> port ${m.port}.</div>`;
+  }
+  if (R.error) o += verdict('bad', '✖', 'Stopped', esc(R.error));
+  if (R.learn) o += `<div class="explain">Learned ${int(R.learn.learned)} of ${int(R.learn.sessions)} sessions' mappings, on ${int(R.learn.addrs)} pool address${R.learn.addrs === 1 ? '' : 'es'}.</div>`;
+  if (rows.length) o += `<h3>2. Throughput per frame size</h3><table><thead><tr><th>Frame (IPv6 / IPv4)</th><th>Highest speed without loss</th><th>Gbit/s</th><th>Million packets/s</th><th class="l">Result</th></tr></thead>
+    <tbody>${rows.map((r) => { const b = r.best; let [cls, txt] = SW_STATUS[r.status] || ['waiting', r.status];
+      if (r.status === 'pass') [cls, txt] = b && b.rate >= 100 - (p.precision || 1) ? ['pass', '✓ Full line rate'] : ['running', 'Limit found'];
+      return `<tr><th>${r.size} B <small class="muted">/ ${r.size - 20} B</small></th><td>${b ? +b.rate.toFixed(2) + ' %' : '–'}</td><td>${b ? gbps(b.gbps) : '–'}</td><td>${b ? b.mpps.toFixed(2) : '–'}</td><td class="l"><span class="badge ${cls}">${txt}</span></td></tr>`; }).join('')}</tbody></table>`;
+  const ss = R.sessions || n.res;
+  if (ss && ss.steps && ss.steps.length) o += `<h3>3. Most sessions at once</h3><table><thead><tr><th>Sessions</th><th>Loss</th><th class="l">Result</th></tr></thead><tbody>
+    ${[...ss.steps].sort((x, y) => x.sessions - y.sessions).map((x) => `<tr><th>${int(x.sessions)}</th><td>${x.loss_pct.toFixed(3)} %</td><td class="l">${x.passed ? '<span class="badge pass">✓ no loss</span>' : '<span class="badge loss">loss</span>'}</td></tr>`).join('')}</tbody></table>`;
+  const to = R.timeout || n.timeout;
+  if (to) o += `<h3>4. Idle UDP mapping</h3>${to.error ? `<p class="bad">${esc(to.error)}</p>` : `<table><thead><tr><th>Idle for</th><th class="l">Answer got back</th></tr></thead><tbody>
+    ${to.checks.map((c) => `<tr><th>${secs(c.idle)}</th><td class="l">${c.alive === true ? '<span class="good">✓ yes: the mapping was still there</span>' : c.alive === false ? '<span class="bad">✗ no: the mapping was gone</span>' : live ? 'waiting…' : '–'}</td></tr>`).join('')}</tbody></table>
+    <div class="explain">RFC 6146 asks a NAT64 to keep idle UDP mappings for at least 2 minutes (5 by default). Each check uses its own mapping, so an answer never refreshes the next one.</div>`}`;
+  el.innerHTML = o || '<p class="muted">Starting…</p>';
+}
 function renderGtp(T) {
   progress($('#sweepProg'), T);
   if (T && T.phase === 'running') $('#sweepProg span').textContent = `${secs(T.elapsed || 0)} so far · at most about ${secs(Math.max(0, (T.duration || 0) - (T.elapsed || 0)))} left`;

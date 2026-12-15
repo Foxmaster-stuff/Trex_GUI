@@ -330,6 +330,10 @@ def _title(kind, p, suite_name=None):
     if kind == "burst":
         sz = p.get("sizes") or []
         return "Burst / buffer test: %s, %s" % (", ".join("%s B" % x for x in sz), _dir_text(p))
+    if kind == "nat64":
+        names = {"check": "translation check", "throughput": "throughput", "sessions": "sessions", "timeout": "mapping timeout"}
+        what = "stateful NAT64" if p.get("setup") != "stateless" else "stateless SIIT / CLAT"
+        return "NAT64 / 464XLAT (%s, %s): %s" % (what, p.get("prefix", ""), ", ".join(names.get(x, x) for x in p.get("parts") or []))
     if kind == "rfc9411":
         names = {"mix": "application mix", "cps": "connections/s", "http": "HTTP throughput", "latency": "delay", "conc": "concurrent connections"}
         return "Security device benchmark (RFC 9411): %s" % ", ".join(names.get(x, x) for x in p.get("parts") or [])
@@ -467,6 +471,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _routing_summary(p, r, m, stopped)
     elif kind == "rfc9411":
         st, h = _rfc9411_summary(p, r, m, stopped)
+    elif kind == "nat64":
+        st, h = _nat64_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -1018,6 +1024,70 @@ def _routing_summary(p, r, m, stopped):
             h += "; it installed at least %s routes per second" % _n(min(fast))
     if stopped:
         h, st = h + " (stopped early)", "warn" if st == "pass" else st
+    return st, h
+
+
+def _nat64_summary(p, r, m, stopped):
+    bits, fail = [], False
+    ck = r.get("check")
+    if ck:
+        if ck["passed"]:
+            bits.append("translations right both ways (UDP, TCP, ICMP echo)")
+        else:
+            fail = True
+            pr = ck.get("problems") or []
+            bits.append("translation problems: %s%s" % ("; ".join(pr[:2]), " and %d more" % (len(pr) - 2) if len(pr) > 2 else ""))
+        m.append(["Translation check problems", len(ck.get("problems") or []), "", "lower"])
+    if r.get("error"):
+        fail = True
+        bits.append(r["error"][0].lower() + r["error"][1:].rstrip("."))
+    rows = r.get("throughput") or []
+    for row in rows:
+        b = row.get("best") or {}
+        m.append(["Throughput, %d B" % row["size"], _g(b.get("gbps", 0)), "Gbit/s", "higher"])
+        m.append(["Packets/s, %d B" % row["size"], round(b.get("mpps", 0), 3), "Mpps", "higher"])
+    blocked = [x["size"] for x in rows if x.get("status") == "blocked"]
+    if blocked:
+        fail = True
+        bits.append("nothing got through at %s B" % ", ".join(str(x) for x in blocked))
+    elif rows:
+        bits.append("throughput " + "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9) for x in rows[:4]))
+    sc = r.get("sessions") or {}
+    if sc.get("steps"):
+        ok, bad = sc.get("max_ok"), sc.get("first_fail")
+        if ok:
+            m.append(["Most sessions at once", ok, "sessions", "higher"])
+        if bad is None and ok == sc.get("max"):
+            bits.append("all %s sessions without loss" % format(ok, ","))
+        elif not ok:
+            fail = True
+            bits.append("loss already with %s sessions" % format(bad, ","))
+        else:
+            bits.append("up to %s sessions at once (loss at %s)" % (format(ok, ","), format(bad, ",")))
+    to = r.get("timeout")
+    if to:
+        if to.get("error"):
+            fail = True
+            bits.append("mapping timeout: " + to["error"])
+        else:
+            lasted, gone = to.get("lasted"), to.get("gone")
+            if lasted:
+                m.append(["Idle UDP mapping lasted at least", lasted, "s", "higher"])
+            if gone is not None and gone <= 121:
+                fail = True
+                bits.append("idle UDP mappings lasted less than the 2 minutes RFC 6146 asks for (gone after %s)" % _secs(gone))
+            elif gone is not None:
+                bits.append("idle UDP mappings last between %s and %s" % (_secs(lasted or 0), _secs(gone)))
+            elif lasted:
+                bits.append("idle UDP mappings last at least %s (the longest checked)" % _secs(lasted))
+    if not bits:
+        return ("stopped" if stopped else "error"), "No part finished"
+    h = "; ".join(bits)
+    h = h[0].upper() + h[1:]
+    st = "fail" if fail else "pass" if ck and ck["passed"] else "info"
+    if stopped:
+        h += " (stopped early: some parts are missing)"
+        st = st if st == "fail" else "warn"
     return st, h
 
 
