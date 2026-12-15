@@ -16,7 +16,7 @@ function secs(s) {
   if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ' ' + (s % 60) + ' s' : ''}`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }
-const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF'};
+const KIND = window.KIND_NAMES = {y1564: 'Service activation test (ITU-T Y.1564)', rfc2544: 'RFC 2544 benchmark', failover: 'Failover / convergence', replay: 'Replay of a capture file', qos: 'Priority traffic under load (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit: new connections per second', concmax: 'Connection limit: open connections', soak: 'Long test', burst: 'Burst / buffer test (RFC 2544 back-to-back)', mac: 'MAC address table (RFC 2889)', vlan: 'VLAN separation', gtpu: 'Mobile user plane (GTP-U)', gtpmtu: 'GTP-U MTU and fragmentation', routing: 'Routing: BGP / OSPF', rfc9411: 'Security device benchmark (RFC 9411)'};
 const ST = {pass: ['✔', 'Passed'], fail: ['✖', 'Failed'], warn: ['!', 'Passed, check the details'], info: ['i', 'Measured'],
   error: ['✖', 'Could not run'], stopped: ['■', 'Stopped early'], skipped: ['–', 'Not run'], waiting: ['–', 'Not run']};
 const badge = (s) => `<span class="badge ${esc(s)}">${esc((ST[s] || ['', s])[1])}</span>`;
@@ -197,6 +197,17 @@ function settings(kind, p) {
     if (p.throughput !== false) rows.push(['Throughput', `${(p.sizes || []).map((x) => x + ' B').join(', ')} with ${int(p.tunnels)} tunnels: ${p.method === 'fixed' ? `${p.rate} % of the line` : `search to within ${p.precision} % of the line`}, ${secs(p.trial)} per step`]);
     if (p.scale) rows.push(['Tunnel scale', `${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step, 1,000 tunnels and 4 times more each step up to ${int(p.scale_max)}, then narrowed in`]);
     rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None'], ['Delay measured', p.latency && !upf ? 'Yes' : upf ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
+  } else if (kind === 'rfc9411') {
+    const nm = {mix: 'throughput with an application mix', cps: 'TCP/HTTP connections per second', http: 'HTTP throughput', latency: 'delay under load', conc: 'concurrent TCP connections'};
+    rows.push(['Parts', (p.parts || []).map((x) => nm[x] || x).join('; ')]);
+    if ((p.parts || []).includes('mix')) rows.push(['Application mix', esc(({mix: 'Enterprise mix', internet: 'Internet mix', http: 'Web browsing', https: 'Encrypted web'})[p.mix] || p.mix)]);
+    if ((p.parts || []).some((x) => x === 'cps' || x === 'latency')) rows.push(['Objects, connections per second', `${(p.cps_sizes || []).join(', ')} KB, one GET per connection`]);
+    if ((p.parts || []).includes('http')) rows.push(['Objects, HTTP throughput', `${(p.http_sizes || []).join(', ')} KB, ${p.trans} GETs per connection`]);
+    rows.push(['Search', `from ${int(p.start_cps)} connections/s (throughput: about 2 % of the link), doubling up to ${int(p.max_cps)}, then narrowing to within ${p.precision} %; ${secs(p.trial)} per step`],
+      ['Pass', `at least ${p.success_pct} % of the connections complete`], ['Confirmation', p.confirm ? `the best rate again for ${secs(p.confirm)} (10 % lower if that fails)` : 'none']);
+    if ((p.parts || []).includes('latency')) rows.push(['Delay', `${int(p.lat_pps)} ICMP probes per second for ${secs(p.lat_secs)}, at ${p.lat_load} % of the most connections per second`]);
+    if ((p.parts || []).includes('conc')) rows.push(['Concurrent connections', `up to ${int(p.conc_target)}: ${secs(p.conc_ramp)} opening, ${secs(p.conc_hold)} holding`]);
+    rows.push(['Addresses', `clients ${esc(p.client_range)}, servers ${esc(p.server_range)}`]);
   } else if (kind === 'routing') {
     const bgp = p.protocol !== 'ospf', conv = p.test === 'converge', flap = p.test === 'flap', v6 = String(p.ipver) === '6';
     rows.push(['Test', conv ? 'convergence: a primary and a backup peer, the primary fails' : flap ? 'route flapping: a block of routes withdrawn and announced again and again, traffic to stable routes'
@@ -362,6 +373,34 @@ function mtuSection(p, r) {
     Every probe is marked, so a fragmented packet is recognised by its first piece and the others by their IP identification. Probes are sent slowly, so loss here is never for speed reasons.
     ${ds.some((d) => d.above === 'outer') ? 'When the tunnel packet is fragmented, the receiving end must reassemble it before it can read the tunnel, which many UPFs and gNBs do slowly or not at all.' : ''}</p>`;
   if (r.capture) o += `<p class="noprint"><a href="/api/results/${encodeURIComponent(window.REC_ID || '')}/capture.pcap">Download the capture</a> (${int(r.capture.count)} frames, pcap for Wireshark).</p>`;
+  return o;
+}
+
+function sbSection(p, r) {
+  const P = r.parts || {}, f = (x) => int(Math.round(x || 0));
+  const name = (k) => { const [a, kb] = k.split('-'); return a === 'mix' ? 'Throughput with an application mix' : a === 'cps' ? `Connections per second, ${kb} KB` : `HTTP throughput, ${kb} KB`; };
+  const lim = {tester: 'TRex itself', line: 'the link', max: 'the highest rate tried', device: 'the device'};
+  const keys = (p.searches || []).filter((k) => P[k]);
+  let o = `<table><thead><tr><th>Measurement</th><th class="n">Connections/s</th><th class="n">Gbit/s</th><th class="n">GETs/s</th><th>Limited by</th><th>Confirmed</th></tr></thead><tbody>
+    ${keys.map((k) => { const x = P[k];
+      return `<tr><td>${name(k)}</td><td class="n">${x.best_cps ? `<b>${f(x.best_cps)}</b>` : '–'}</td><td class="n">${x.gbps != null ? (k.startsWith('cps') ? num(x.gbps, 2) : `<b>${num(x.gbps, 2)}</b>`) : '–'}</td>
+        <td class="n">${x.trans_s && !k.startsWith('mix') ? f(x.trans_s) : '–'}</td><td>${x.best_cps ? lim[x.limited_by] || '–' : `<span class="worse">${esc(x.note || 'even the first rate failed')}</span>`}</td>
+        <td>${x.confirmed === undefined ? '–' : x.confirmed ? 'yes' : '<span class="worse">no</span>'}</td></tr>`; }).join('')}</tbody></table>`;
+  const L = P.latency;
+  if (L) o += L.error ? `<p class="err" style="text-align:left;padding:0">Delay: ${esc(L.error)}</p>` : L.latency ? `<h3>Delay under load</h3><table class="kv"><tbody>
+    <tr><th>Load</th><td>${f(L.rate)} connections/s of ${L.kb} KB (${L.load} % of the most), ${L.passed ? 'all completing' : `<span class="worse">${L.success_pct} % completing</span>`}</td></tr>
+    <tr><th>Delay average / highest</th><td><b>${L.latency.avg} µs</b> / ${f(L.latency.max)} µs (jitter ${f(L.latency.jitter)} µs)</td></tr>
+    <tr><th>Probes sent / answered</th><td>${f(L.latency.sent)} / ${f(L.latency.received)}</td></tr></tbody></table>` : '';
+  const C = P.conc;
+  if (C) o += `<h3>Concurrent TCP connections</h3><table class="kv"><tbody><tr><th>Most open at once</th><td><b>${f(C.peak_open)}</b>${C.limited_by === 'target' ? ' (all that were tried: the device may hold more)' : C.limited_by === 'tester' ? ' (TRex itself ran out of room)' : ''}</td></tr>
+    <tr><th>Tried / completed / dropped</th><td>${f(C.attempted)} / ${f(C.completed)} / ${f(C.drops)}</td></tr></tbody></table>`;
+  keys.forEach((k) => { const rows = P[k].rows || []; if (!rows.length) return;
+    o += `<details><summary>${name(k)}: every step</summary><table><thead><tr><th class="n">Rate tried</th><th class="n">Seconds</th><th class="n">Completed</th><th class="n">Gbit/s</th><th>Result</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr><td class="n">${f(x.rate)}</td><td class="n">${x.secs}</td><td class="n">${x.success_pct} %</td><td class="n">${num(x.down_gbps + x.up_gbps, 2)}</td>
+        <td>${x.confirm ? 'confirmation: ' : ''}${x.tester_limited ? 'TRex could not keep up' : x.passed ? 'passed' + (x.line ? ' (link full)' : '') : '<span class="worse">failed</span>'}</td></tr>`).join('')}</tbody></table></details>`; });
+  o += `<p class="note">Method after RFC 9411 (which replaces RFC 3511). Every connection is a real TCP handshake with HTTP/1.1 GETs, closed by the client.
+    A rate passes when at least ${p.success_pct} % of its connections complete. Gbit/s are both directions together, on the wire without Ethernet preamble and gap. The delay is measured with ICMP probes through the device while the connections run, in microseconds;
+    RFC 9411's time to first and last byte cannot be measured with TRex (it times connections in 10 ms steps). Encrypted (TLS) benchmarks are not part of this: TRex replays recorded TLS sessions but does not run real handshakes, so a device that inspects TLS would not pass them.</p>`;
   return o;
 }
 
@@ -642,7 +681,7 @@ function macSection(p, r) {
 function resultSection(kind, p, r, samples, error) {
   if (error) return `<p class="err" style="text-align:left;padding:0">${esc(error)}</p>`;
   if (!r) return '<p class="note">No result was recorded.</p>';
-  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'routing' ? routeSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
+  return testerSection(r) + (kind === 'gtpu' ? gtpSection(p, r) : kind === 'gtpmtu' ? mtuSection(p, r) : kind === 'routing' ? routeSection(p, r) : kind === 'rfc9411' ? sbSection(p, r) : kind === 'rfc2544' ? rfcSection(p, r) : kind === 'failover' ? failoverSection(p, r, samples) : kind === 'replay' ? replaySection(p, r, samples) : kind === 'qos' ? qosSection(p, r, samples) : kind === 'y1564' ? ySection(p, r) : kind === 'mac' ? macSection(p, r) : kind === 'vlan' ? vlanSection(p, r) : kind === 'stl' ? stlSection(p, r, samples) : kind === 'sweep' ? sweepSection(p, r) : kind === 'astf' ? astfSection(p, r, samples)
     : kind === 'burst' ? burstSection(p, r) : kind === 'cpsmax' ? cpsSection(p, r, samples) : kind === 'concmax' ? concSection(p, r, samples) : '');
 }
 

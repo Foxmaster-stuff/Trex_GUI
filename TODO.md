@@ -18,6 +18,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **Long test, packets:** check that packets still on their way are never counted as loss at full speed. If they are, tune the noise floor in `web/soak.py`.
 - [ ] **Long test, packets:** pull a cable during a run and check that the link drop and recovery events and alerts appear.
 - [ ] **Long test, connections:** run overnight against a firewall.
+- [ ] **Firewall benchmark (RFC 9411, 1.38.0):** run it against a real firewall: check that each search lands within 5 % of a plain connection-limit run, that the HTTP throughput search stops at the link on a fast device, that 256 KB objects and 10 GETs per connection work through TCP inspection, and that the delay probes pass (ICMP allowed). Later: RFC 9411's TLS parts if TRex gets real TLS; time to first byte.
 - [ ] **Packets per second:** check that the charts, tiles and reports match the speed that was set. For example, 64-byte packets at 10 % of a 25G line should show about 3.72 million packets/s per sending port.
 - [ ] **Delay percentiles:** check the TRex histogram with real traffic. Confirm that the 99 % and 99.9 % values look right next to the average and the highest delay, and that the spread chart is readable.
 - [ ] **Worse than last time:** run the same test twice on a named device (for example at two speeds, or with a changed device setting) and check the result, the list, the dashboard and the alert.

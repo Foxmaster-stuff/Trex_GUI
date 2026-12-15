@@ -43,6 +43,7 @@ from targets import TargetStore, summary_of, check_text, devices_and_versions, c
 from soak import SoakWatcher  # noqa: E402
 from checks import ChecksMixin  # noqa: E402
 from routetest import RoutingMixin  # noqa: E402
+from secbench import SecBenchMixin  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
 import diagcap  # noqa: E402
@@ -58,7 +59,7 @@ ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing"}
 KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "astf": "astf", "soak": None,   # test kind -> TRex server mode
-             "cpsmax": "astf", "concmax": "astf"}
+             "cpsmax": "astf", "concmax": "astf", "rfc9411": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
 CONFIRM_TRIES = 5
@@ -349,7 +350,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine(ChecksMixin, RoutingMixin):
+class Engine(ChecksMixin, RoutingMixin, SecBenchMixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -767,6 +768,8 @@ class Engine(ChecksMixin, RoutingMixin):
             return self._plan_soak(params)
         if kind == "cpsmax":
             return self._plan_cpsmax(params)
+        if kind == "rfc9411":
+            return self._plan_rfc9411(params)
         if kind == "concmax":
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
@@ -2412,7 +2415,7 @@ class Engine(ChecksMixin, RoutingMixin):
 
     def _runner(self, kind):
         return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
-                "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "soak": self._run_soak}[kind]
+                "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "rfc9411": self._run_rfc9411, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
         t = self.test

@@ -305,10 +305,10 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411"):    # the real runners, over a simulated device
             try:
                 {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
-                 "gtpmtu": self._run_gtpmtu, "routing": self._run_routing}[kind](plan, t)
+                 "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "rfc9411": self._run_rfc9411}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -438,6 +438,46 @@ class FakeRouter:
         return "\n".join(rows)
 
 
+# ----------------------------------------------------------------------------- a simulated firewall for the RFC 9411 benchmark
+FAKE_FW = {"max_cps": 40000.0,       # connections per second it completes
+           "max_gbps": 6.0,          # Gbit/s it forwards (both ways)
+           "max_conc": 250000,       # connections it can keep open
+           "tester_cps": None,       # TRex itself cannot open more than this per second
+           "lat_us": 25.0,           # delay without load, µs
+           "flaky": 0.0}             # share of connections failing in the longer confirmation runs
+FAKE_FW_DEFAULT = dict(FAKE_FW)
+
+
+def fake_sb_trial(self, plan, t, spec, rate, secs, latency=0):
+    import secbench
+    self.fake_trials.append((spec, rate, secs))
+    bpc = secbench.conn_bytes(spec["kb"], spec["trans"]) if spec["type"] == "http" else self._sb_mix_bytes(spec)
+    limit = min(FAKE_FW["max_cps"], FAKE_FW["max_gbps"] * 1e9 / 8 / bpc)
+    att = rate * secs
+    tester = FAKE_FW["tester_cps"] is not None and rate > FAKE_FW["tester_cps"]
+    if tester:
+        att = FAKE_FW["tester_cps"] * secs
+    ok = 1.0 if rate <= limit else limit / rate
+    if secs > plan["g"]["trial"] and not latency:
+        ok *= 1.0 - FAKE_FW["flaky"]
+    gb = min(rate, limit) * bpc * 8 / 1e9
+    out = {"secs": float(secs), "att": int(att), "conn": int(att * ok), "success_pct": round(100.0 * ok, 4), "reached_cps": round(att / secs),
+           "drops": int(att * (1 - ok)), "timeouts": 0, "errors": {}, "down_gbps": round(gb * 0.95, 3), "up_gbps": round(gb * 0.05, 3),
+           "tester_limited": tester}
+    if latency:
+        load = min(rate, limit) / limit
+        out["latency"] = {"avg": round(FAKE_FW["lat_us"] * (1 + 2 * load), 1), "max": int(FAKE_FW["lat_us"] * 10), "jitter": 3,
+                          "sent": latency * secs, "received": latency * secs}
+    return out
+
+
+def fake_sb_conc(self, plan, t):
+    g = plan["g"]
+    peak = min(g["conc_target"], FAKE_FW["max_conc"])
+    return {"peak_open": peak, "target": g["conc_target"], "limited_by": "target" if peak >= g["conc_target"] else "device",
+            "attempted": g["conc_target"], "completed": peak, "drops": 0, "timeouts": 0, "errors": {}, "fail_at": None}
+
+
 def _fake_rt(name):
     def f(self, *a):
         r = self.fake_router
@@ -490,6 +530,10 @@ def make_engine(data=DATA):
     e._vlan_capture = fake_vlan_capture.__get__(e)
     e._probe_capture = fake_probe_capture.__get__(e)
     e.fake_router = None
+    e.fake_trials = []
+    e._sb_trial = fake_sb_trial.__get__(e)
+    e._sb_conc = fake_sb_conc.__get__(e)
+    e._sb_open = e._sb_close = lambda plan: None
     for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
                        ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
                        ("sleep", "_rt_sleep"), ("close", "_rt_close")):

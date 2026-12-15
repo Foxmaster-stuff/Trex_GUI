@@ -758,7 +758,57 @@
           <button type="button" data-v="astf" class="on"><b>How the device handles steady traffic</b><small>Real web or business connections at a rate you choose</small></button>
           <button type="button" data-v="cpsmax"><b>Most new connections per second</b><small>Raises the rate step by step until connections start failing</small></button>
           <button type="button" data-v="concmax"><b>Most open connections at once</b><small>Opens connections and keeps every one open until the device runs out of room</small></button>
+          <button type="button" data-v="rfc9411"><b>Firewall benchmark (RFC 9411)</b><small>The datasheet numbers in one run: throughput with an application mix, connections per second and HTTP throughput by object size, delay under load, concurrent connections</small></button>
         </div>
+      </div>
+
+      <!-- security device benchmark, RFC 9411 -->
+      <div class="m-rfc9411" hidden>
+        <div class="field check">
+          <label>Parts to measure, one after the other</label>
+          <label><input type="checkbox" class="sbPart" value="mix" checked> Throughput with an application mix
+            <select id="sbMix" style="margin-left:6px"><option value="mix" selected>Enterprise mix</option><option value="internet">Internet mix</option><option value="http">Web browsing</option><option value="https">Encrypted web</option></select></label>
+          <label><input type="checkbox" class="sbPart" value="cps" checked> TCP/HTTP connections per second <span class="muted">(one GET per connection)</span></label>
+          <label><input type="checkbox" class="sbPart" value="http" checked> HTTP throughput <span class="muted">(<input type="number" id="sbTrans" value="10" min="2" max="1000" style="width:60px"> GETs per connection)</span></label>
+          <label><input type="checkbox" class="sbPart" value="latency" checked> Delay under load <span class="muted">(at <input type="number" id="sbLatLoad" value="50" min="1" max="100" style="width:60px"> % of the most connections per second)</span></label>
+          <label><input type="checkbox" class="sbPart" value="conc" checked> Concurrent TCP connections <span class="muted">(up to <input type="number" id="sbConc" value="100000" min="100" style="width:110px">)</span></label>
+        </div>
+        <div class="field">
+          <label>Object sizes</label>
+          <div class="row"><span class="unit" style="min-width:130px">connections/s</span><div class="chips multi" id="sbCpsSizes"></div><input type="hidden" id="sbCpsSizesV" value="1,4,64"></div>
+          <div class="row" style="margin-top:6px"><span class="unit" style="min-width:130px">HTTP throughput</span><div class="chips multi" id="sbHttpSizes"></div><input type="hidden" id="sbHttpSizesV" value="64,256"></div>
+          <p class="help">KB per response. RFC 9411 suggests 1, 2, 4, 16 and 64 KB for connections per second and 1, 16, 64 and 256 KB for throughput: small objects show the connection handling, large ones the forwarding.</p>
+        </div>
+        <details class="adv">
+          <summary>How each part searches</summary>
+          <div class="field">
+            <div class="row2">
+              <label class="sm">First rate, connections/s<input type="number" id="sbStart" value="1000" min="10"></label>
+              <label class="sm">Highest rate to try<input type="number" id="sbTop" value="10000000" min="100"></label>
+            </div>
+            <div class="row2" style="margin-top:8px">
+              <label class="sm">Each step, seconds<input type="number" id="sbTrial" value="10" min="3" max="300"></label>
+              <label class="sm">Stop narrowing within, %<input type="number" id="sbPrec" value="5" min="1" max="50" step="any"></label>
+            </div>
+            <div class="row2" style="margin-top:8px">
+              <label class="sm">Connections that must succeed, %<input type="number" id="sbOk" value="99.999" min="90" max="100" step="any"></label>
+              <label class="sm">Confirm the best rate for, seconds<input type="number" id="sbConfirm" value="60" min="0" max="3600"></label>
+            </div>
+            <p class="help">Each part doubles the rate until connections fail, narrows in, then runs the best rate again for longer to confirm it (one step of 10 % down if that fails). RFC 9411 allows 0.001 % failed connections and asks for a 300 s confirmation for published numbers; 60 s is quicker for everyday use. Throughput searches start at about 2 % of the link.</p>
+          </div>
+          <div class="field">
+            <div class="row2">
+              <label class="sm">Delay run, seconds<input type="number" id="sbLatSecs" value="60" min="10" max="3600"></label>
+              <label class="sm">Delay probes per second<input type="number" id="sbLatPps" value="1000" min="10" max="100000"></label>
+            </div>
+            <div class="row2" style="margin-top:8px">
+              <label class="sm">Concurrent: ramp-up, seconds<input type="number" id="sbConcRamp" value="60" min="5" max="3600"></label>
+              <label class="sm">then hold, seconds<input type="number" id="sbConcHold" value="30" min="5" max="3600"></label>
+            </div>
+            <p class="help">The delay is measured with TRex's ICMP probes from the first client to the first server address while the connections run: the device must let ICMP through. (RFC 9411 asks for time to first and last byte; TRex times connections only in 10 ms steps, too coarse for a firewall.)</p>
+          </div>
+        </details>
+        <p class="help" id="sbEst"></p>
       </div>
 
       <!-- most new connections per second -->

@@ -472,3 +472,12 @@ table.tpl td.act .linkbtn { margin-left: 8px; }
 .appshare input { width: 78px; } .appshare i { font-style: normal; color: var(--muted); }
 #appTotal .bad { color: var(--bad); } #appTotal .good { color: var(--ok); }
 table.apps tr.bad th, table.apps tr.bad td { color: var(--bad); }
+
+/* RFC 9411 benchmark: object size chips (several can be on) and the parts list */
+.chips.multi { flex-wrap: wrap; }
+.chips.multi button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.m-rfc9411 .check label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 400; }
+.m-rfc9411 .check > label:first-child { font-weight: 600; }
+.sbparts { margin: 10px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.sbparts li { padding: 3px 0; }
+.sbparts li.cur { font-weight: 600; }

@@ -9,6 +9,23 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.38.0 (2026-12-15): firewall benchmark (RFC 9411)
+
+**Added**
+- **Firewall benchmark (RFC 9411)** on the Realistic traffic tab. It measures the numbers a firewall data sheet gives,
+  the way RFC 9411 (2023, which replaces RFC 3511) describes, in one run:
+  - throughput with an application mix (enterprise, internet or web);
+  - TCP/HTTP connections per second, by object size (default 1, 4 and 64 KB);
+  - HTTP throughput with persistent connections, by object size (default 64 and 256 KB), and GETs per second;
+  - delay through the device at half the highest connection rate;
+  - concurrent TCP connections.
+- Each part raises the rate until more than 0.001 % of the connections fail, narrows in, and then runs the best rate
+  again for longer to confirm it. A search stops when the link is full or TRex itself is the limit, and says so.
+  The report lists every step.
+
+**Note:** TLS benchmarks and time to first byte are not included: TRex replays recorded TLS sessions instead of
+running real handshakes, and times connections only in 10 ms steps. Checked against a simulated firewall only.
+
 ## 1.37.0 (2026-12-15): routing over IPv6, BFD and route flapping
 
 **Added**

@@ -6,7 +6,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf', route: 'route'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'route', 'suite', 'results'];
-const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', routing: 'route'};   // test kind -> tab
+const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', routing: 'route'};   // test kind -> tab
 const SWEEP_SIZES = [64, 128, 256, 512, 1024, 1280, 1518, 9000, 9216];
 const MIX_PRESETS = {
   imix: [[64, 58.33], [594, 33.33], [1518, 8.34]],          // classic simple IMIX, 7:4:1
@@ -211,7 +211,7 @@ curl -s -X POST ${H} -d '{}' ${o}/api/stop</pre>
     <p><b>Nightly backup to another machine</b> (for example from cron; <code>?results=0</code> for settings only):</p>
     <pre>curl -s -f -H "Authorization: Bearer ${T}" -o trex-backup-$(date +%F).tar.gz ${o}/api/backup</pre>
     <p>The answer of <code>"wait":true</code> has <code>ok</code>, <code>status</code> (pass, fail, warn, info, error, stopped), <code>headline</code>, the key numbers in <code>metrics</code>,
-      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
+      <code>worse_than_last_time</code>, <code>targets</code>, <code>meets_targets</code> and <code>report_url</code> (<code>ok</code> is false if the test failed or missed a target). Test types: <code>stl</code>, <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>astf</code>, <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code>, <code>soak</code>, <code>suite</code> (quick, switch, firewall).
       The easiest way to get the right <code>params</code>: run the test once on the page, then use <code>from_result</code>. Tokens cannot change the password or manage tokens.</p>`;
 }
 $('#btnAuto').onclick = () => { $('#autoMsg').textContent = ''; $('#tokNew').hidden = true; loadAuto(); $('#dlgAuto').showModal(); };
@@ -562,12 +562,52 @@ $('#astfForm').onsubmit = async (e) => {
   const params = mode === 'cpsmax' ? {...base, start_cps: +$('#cpsStart').value, max_cps: +$('#cpsTop').value, trial: +$('#cpsTrial').value,
       success_pct: +$('#cpsOk').value, precision: +$('#cpsPrec').value}
     : mode === 'concmax' ? {...base, target: +$('#concTarget').value, ramp: +$('#concRamp').value, hold: +$('#concHold').value}
+    : mode === 'rfc9411' ? {...base, ...sbParams()}
     : {...base, ...trafficParams(), duration: +$('#aDuration').value};
   await startTest(mode, params, $('#astfMsg'));
 };
+// ------------------------------------------------------------------ security device benchmark (RFC 9411)
+const SB_SIZES = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
+const SB_NAME = {mix: 'Application mix throughput', cps: 'Connections per second', http: 'HTTP throughput', latency: 'Delay under load', conc: 'Concurrent connections'};
+function sbSizes(id) { return $('#' + id + 'V').value.split(',').map(Number).filter((x) => SB_SIZES.includes(x)); }
+function drawSbChips() {
+  ['sbCpsSizes', 'sbHttpSizes'].forEach((id) => {
+    const on = sbSizes(id), el = $('#' + id), sig = on.join(',');
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.innerHTML = SB_SIZES.map((kb) => `<button type="button" data-kb="${kb}" class="${on.includes(kb) ? 'on' : ''}">${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'}</button>`).join('');
+    $$('button', el).forEach((b) => b.onclick = () => {
+      const cur = new Set(sbSizes(id)), kb = +b.dataset.kb;
+      if (cur.has(kb)) { if (cur.size > 1) cur.delete(kb); } else cur.add(kb);
+      $('#' + id + 'V').value = [...cur].sort((a, z) => a - z).join(',');
+      syncAstfMode();
+    });
+  });
+}
+function sbParams() {
+  return {parts: $$('.sbPart').filter((c) => c.checked).map((c) => c.value), mix: $('#sbMix').value, cps_sizes: sbSizes('sbCpsSizes'),
+    http_sizes: sbSizes('sbHttpSizes'), trans: +$('#sbTrans').value, start_cps: +$('#sbStart').value, max_cps: +$('#sbTop').value,
+    trial: +$('#sbTrial').value, precision: +$('#sbPrec').value, success_pct: +$('#sbOk').value, confirm: +$('#sbConfirm').value,
+    lat_load: +$('#sbLatLoad').value, lat_secs: +$('#sbLatSecs').value, lat_pps: +$('#sbLatPps').value,
+    conc_target: +$('#sbConc').value, conc_ramp: +$('#sbConcRamp').value, conc_hold: +$('#sbConcHold').value};
+}
+function sbEstimate(p) {
+  const searches = (p.parts.includes('mix') ? 1 : 0) + (p.parts.includes('cps') ? p.cps_sizes.length : 0) + (p.parts.includes('http') ? p.http_sizes.length : 0);
+  const steps = 10 + Math.max(1, Math.ceil(Math.log2(100 / (p.precision || 5)))), per = steps * (p.trial + 6) + (p.confirm ? p.confirm + 4 : 0);
+  let t = 20 + searches * per;
+  if (p.parts.includes('latency')) t += p.lat_secs + 4 + (p.parts.includes('cps') ? 0 : per);
+  if (p.parts.includes('conc')) t += p.conc_ramp + p.conc_hold + 15;
+  return {searches, t};
+}
 function syncAstfMode() {
   const mode = segValue('astfmode');
-  ['astf', 'cpsmax', 'concmax'].forEach((m) => $$('.m-' + m).forEach((e) => { e.hidden = m !== mode; }));
+  ['astf', 'cpsmax', 'concmax', 'rfc9411'].forEach((m) => $$('.m-' + m).forEach((e) => { e.hidden = m !== mode; }));
+  drawSbChips();
+  if (mode === 'rfc9411') {
+    const p = sbParams(), e = sbEstimate(p);
+    $('#sbEst').innerHTML = !p.parts.length ? '<span style="color:var(--bad)">Tick at least one part.</span>'
+      : `${e.searches} search${e.searches === 1 ? '' : 'es'}${p.parts.includes('latency') ? ', a delay run' : ''}${p.parts.includes('conc') ? ', the concurrent connections' : ''} · <b>at most about ${secs(e.t)}</b>, usually less.`;
+  }
   const st = +$('#cpsStart').value || 1, top = +$('#cpsTop').value || 1, tr = +$('#cpsTrial').value || 10, pr = +$('#cpsPrec').value || 5;
   const steps = Math.max(1, Math.ceil(Math.log2(Math.max(2, top / st)))) + 1 + Math.max(1, Math.ceil(Math.log2(100 / pr)));
   $('#cpsEst').textContent = `Takes at most about ${secs(steps * (tr + 6))} (${steps} steps). It usually finishes sooner.`;
@@ -576,6 +616,7 @@ function syncAstfMode() {
   if (S) render();
 }
 ['#cpsStart', '#cpsTop', '#cpsTrial', '#cpsPrec', '#concTarget', '#concRamp', '#concHold'].forEach((q) => $(q).addEventListener('input', syncAstfMode));
+$$('.m-rfc9411 input, .m-rfc9411 select').forEach((e) => { e.addEventListener('input', syncAstfMode); e.addEventListener('change', syncAstfMode); });
 $$('#astfForm .chips button[data-n]').forEach((b) => b.onclick = () => { $('#concTarget').value = b.dataset.n; syncAstfMode(); });
 let pendingSched = false, pendingQueue = false, pendingGrab = null;
 async function startTest(kind, params, msg) {
@@ -849,7 +890,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'route', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? ({converge: '▶ Start convergence test', flap: '▶ Start flapping test'}[segValue('rtest')] || '▶ Start route scale test') : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? ({converge: '▶ Start convergence test', flap: '▶ Start flapping test'}[segValue('rtest')] || '▶ Start route scale test') : k === 'astf' && segValue('astfmode') === 'rfc9411' ? '▶ Start benchmark' : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -931,7 +972,13 @@ function renderLive(kind) {
     const drops = T && T.result ? T.result.dropped : last ? last.drops : null;
     $('#aDrops').textContent = drops == null ? '–' : int(drops);
     $('#aDrops').parentElement.className = 'tile ' + (drops == null ? '' : drops ? 'bad' : 'good');
-    $('#astfChart').parentElement.previousElementSibling.hidden = !!(T && ['cpsmax', 'concmax'].includes(T.kind));
+    $('#astfChart').parentElement.previousElementSibling.hidden = !!(T && ['cpsmax', 'concmax', 'rfc9411'].includes(T.kind));
+    if (T && T.kind === 'rfc9411') {
+      const cs = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], cl2 = [{color: 'var(--c0)', label: 'New connections per second (each step)'}];
+      drawChart($('#astfChart'), cs, 30, 'conn/s');
+      legend($('#astfLegend'), cl2);
+      $('#limitSteps').hidden = true; renderSbResult(T); return;
+    }
     if (T && T.kind === 'cpsmax') {
       const cs = [{color: '#2b5fd9', pts: sm.map((s) => [s.t, s.cps || 0])}], cl2 = [{color: 'var(--c0)', label: 'New connections per second (each step)'}];
       addGhost(T, cs, cl2, [['#2b5fd9', (s) => s.cps || 0]]);
@@ -1095,6 +1142,39 @@ function renderCpsResult(T) {
   else v = verdict('ok', '✔', `Limit: about ${int(r.best_cps)} new connections per second`, `At ${int(r.first_fail)}/s more than ${(100 - p.success_pct).toFixed(1)} % of connections failed. Accuracy: within ${p.precision} %.`);
   if (T.stopped_by_user) v += `<div class="explain">You stopped this test early${r.best_cps ? `; the highest rate that worked so far was ${int(r.best_cps)}/s` : ''}.</div>`;
   el.innerHTML = v + `<div class="explain"><b>How it works:</b> each step opens real TCP connections with a small web request for ${p.trial} s. A step passes when at least ${p.success_pct} % of the connections complete. The rate doubles until a step fails, then the test narrows in between the last good and the first failed rate.</div>`;
+}
+function sbKeyName(k) {
+  const [part, kb] = k.split('-');
+  return part === 'mix' ? 'Application mix' : part === 'cps' ? `Connections per second, ${kb} KB` : part === 'http' ? `HTTP throughput, ${kb} KB` : SB_NAME[part] || k;
+}
+function sbBest(k, x) {
+  if (!x) return '…';
+  if (!x.best_cps) return `<span class="bad">${esc(x.note || 'even the first rate failed')}</span>`;
+  const lim = {tester: ' (TRex was the limit)', line: ' (the link was full)', max: ' (the highest rate tried)'}[x.limited_by] || '';
+  return k.startsWith('cps') ? `<b>${int(x.best_cps)}</b> conn/s${lim}` : `<b>${(x.gbps || 0).toFixed(2)} Gbit/s</b>, ${int(x.best_cps)} conn/s${x.trans_s && !k.startsWith('mix') ? `, ${int(x.trans_s)} GETs/s` : ''}${lim}`;
+}
+function renderSbResult(T) {
+  const el = $('#astfResult');
+  if (!T) { el.hidden = true; return; }
+  const b = T.bench || {}, R = T.result, P = (R && R.parts) || b.results || {}, p = T.params;
+  const keys = [...(p.searches || []), ...(p.parts.includes('latency') ? ['latency'] : []), ...(p.parts.includes('conc') ? ['conc'] : [])];
+  if (!keys.length && !T.error) { el.hidden = true; return; }
+  el.hidden = false;
+  if (T.error) { el.innerHTML = verdict('bad', '✖', 'The benchmark could not run', esc(T.error)); return; }
+  const sm = T.summary || {}, done = T.phase === 'done';
+  const v = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i', 'Benchmark finished', esc(sm.headline || '')) : '';
+  const cur = b.current, last = cur && cur.rows && cur.rows[cur.rows.length - 1];
+  const row = (k) => {
+    const x = P[k], now = b.search === k && !done;
+    let val;
+    if (k === 'latency') val = !x ? (now ? 'measuring…' : '…') : x.error ? `<span class="bad">${esc(x.error)}</span>` : x.latency ? `<b>${x.latency.avg} µs</b> average, ${int(x.latency.max)} µs at most, at ${int(x.rate)} conn/s (${x.load} %)${x.passed ? '' : ' <span class="bad">connections failed meanwhile</span>'}` : '–';
+    else if (k === 'conc') val = !x ? (now ? 'opening connections…' : '…') : `<b>${int(x.peak_open || 0)}</b> open${x.limited_by === 'target' ? ' (all that were tried)' : x.limited_by === 'tester' ? ' (TRex was the limit)' : ''}`;
+    else val = x ? sbBest(k, x) : now && last ? `step ${cur.rows.length}: ${int(last.rate)} conn/s ${last.passed ? '✓' : '✗'} ${last.success_pct} %` : now ? 'starting…' : '…';
+    return `<tr class="${now ? 'cur' : ''}"><th>${now ? '▶ ' : ''}${sbKeyName(k)}</th><td class="l">${val}</td></tr>`;
+  };
+  el.innerHTML = v + `<table><tbody>${keys.map(row).join('')}</tbody></table>
+    <div class="explain"><b>How it works:</b> each part doubles the rate of real TCP/HTTP connections until more than ${+(100 - p.success_pct).toPrecision(2)} % fail, narrows in to within ${p.precision} %${p.confirm ? `, then confirms the best rate for ${secs(p.confirm)}` : ''}. Gbit/s are both directions together, as the device forwarded them.
+    ${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
 }
 function renderConcResult(T) {
   const el = $('#astfResult');
@@ -2010,7 +2090,7 @@ async function loadResults() {
   try { results = await api('/api/results'); resLoaded = true; } catch (x) { $('#resList').innerHTML = `<p class="formmsg">${esc(x.message)}</p>`; return; }
   renderResults();
 }
-const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', routing: 'Routing (BGP / OSPF)'};
+const KIND_NAME = {y1564: 'Y.1564 service test', rfc2544: 'RFC 2544', failover: 'Failover', replay: 'Replay', qos: 'Priority (QoS)', stl: 'Traffic blast', sweep: 'Packet size sweep', astf: 'Realistic traffic', suite: 'Test suite', cpsmax: 'Connection limit', concmax: 'Connection limit', rfc9411: 'Firewall benchmark (RFC 9411)', soak: 'Long test', burst: 'Burst / buffer test', mac: 'MAC address table', vlan: 'VLAN separation', gtpu: 'GTP-U (mobile)', gtpmtu: 'GTP-U MTU', routing: 'Routing (BGP / OSPF)'};
 function renderResults() {
   const q = $('#resSearch').value.trim().toLowerCase();
   const when = (t) => new Date(t * 1000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
@@ -2073,6 +2153,9 @@ async function poll() {
       const v = {burst: 'burst', rfc2544: 'rfc', mac: 'mac', vlan: 'vlan', gtpu: 'gtp', gtpmtu: 'gtp'}[st.test.kind];
       $$('[data-name="sweepmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
       if (v === 'gtp') $$('[data-name="gtptest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (st.test.kind === 'gtpmtu' ? 'mtu' : 'speed')));
+    }
+    if (first && st.test && ['cpsmax', 'concmax', 'rfc9411'].includes(st.test.kind)) {
+      $$('[data-name="astfmode"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.test.kind)); syncAstfMode();
     }
     if (first && st.test && st.test.kind === 'routing') {
       const q = st.test.params || {};

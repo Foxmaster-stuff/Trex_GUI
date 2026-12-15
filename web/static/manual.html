@@ -38,7 +38,7 @@
     <li><a href="#vlan">VLAN separation</a></li>
     <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
-    <li><a href="#limits">Connection limits</a></li>
+    <li><a href="#limits">Connection limits</a>: <a href="#rfc9411">firewall benchmark (RFC 9411)</a></li>
     <li><a href="#soak">Long test</a></li>
     <li><a href="#routing">Routing: BGP and OSPF</a></li>
     <li><a href="#suites">Test suites</a></li>
@@ -181,6 +181,7 @@
     <tr><td>Does the device pass this particular traffic I recorded?</td><td><a href="#replay">Replay a capture file</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How does a firewall handle real users' connections?</td><td><a href="#astf">Realistic traffic</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
+    <tr><td>What are the firewall's data sheet numbers (throughput, connections per second, HTTP throughput, delay, concurrent connections), measured to a standard?</td><td><a href="#rfc9411">Firewall benchmark (RFC 9411)</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>Does it stay stable overnight or over a weekend?</td><td><a href="#soak">Long test</a></td><td>Long test tab</td></tr>
     <tr><td>How many BGP or OSPF routes does a router really forward, and how fast does it install them? How fast does it switch to a backup path when a peer fails (with or without BFD)? Does route churn hurt it?</td><td><a href="#routing">Routing: BGP and OSPF</a></td><td>Routing tab</td></tr>
     <tr><td>Quick yes/no after cabling or a change, or a standard acceptance run.</td><td><a href="#suites">Test suites</a></td><td>Test suites tab</td></tr>
@@ -468,6 +469,22 @@
 </table>
 <p>If TRex itself runs out of CPU or memory first, the result says so instead of blaming the device.</p>
 
+<h3 id="rfc9411">Firewall benchmark (RFC 9411)</h3>
+<p><b>Answers:</b> the numbers a firewall data sheet gives, measured the standard way: RFC 9411 (2023), which replaces RFC 3511 for security devices.
+  Choose <i>Firewall benchmark (RFC 9411)</i> on the <i>Realistic traffic</i> tab and tick the parts to measure. They run one after the other:</p>
+<table class="kv">
+  <tr><th>Throughput with an application mix</th><td>The enterprise or internet mix (or plain web), raised until connections fail: Gbit/s and connections per second.</td></tr>
+  <tr><th>TCP/HTTP connections per second</th><td>Each connection: handshake, one HTTP GET of an object (default 1, 4 and 64&nbsp;KB, one search each), close. Small objects show how fast the device sets up and tears down connections.</td></tr>
+  <tr><th>HTTP throughput</th><td>Persistent connections with 10 GETs each, of 64 and 256&nbsp;KB objects by default: Gbit/s and GETs per second. Large objects show how fast it forwards.</td></tr>
+  <tr><th>Delay under load</th><td>At half the highest connection rate (of the smallest object), TRex sends ICMP probes from the first client to the first server address through the device: average and highest delay in microseconds. The device must let ICMP through.</td></tr>
+  <tr><th>Concurrent TCP connections</th><td>As <i>Most open connections at once</i> above.</td></tr>
+</table>
+<p>Each search doubles the rate until more than 0.001&nbsp;% of the connections fail (RFC 9411's limit), narrows in to within 5&nbsp;%, then runs the best rate again for 60&nbsp;s to confirm it, one 10&nbsp;% step lower if that fails.
+  For numbers you publish, RFC 9411 asks for a 300&nbsp;s confirmation: set it under <i>How each part searches</i>. A search that fills the link stops there and says so.
+  The whole benchmark takes from about half an hour to a few hours; the page shows the estimate.</p>
+<p class="tip">Not covered: RFC 9411's time to first and last byte (TRex times connections only in 10&nbsp;ms steps) and its encrypted (TLS) tests: TRex replays recorded TLS sessions but does not run real handshakes, so a device that inspects TLS would reject them.
+  Configure the device as it will be used (rules, inspection, logging): RFC 9411 asks for that, and the report has room to note it.</p>
+
 <!-- ===================================================================== -->
 <h2 id="soak">18. Long test</h2>
 <p><b>Answers:</b> does the device stay stable for hours or days?</p>
@@ -668,7 +685,7 @@
   </tbody>
 </table>
 <p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
-  <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
+  <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code> (firewall benchmark), <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 
 <!-- ===================================================================== -->

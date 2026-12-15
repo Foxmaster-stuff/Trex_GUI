@@ -330,6 +330,9 @@ def _title(kind, p, suite_name=None):
     if kind == "burst":
         sz = p.get("sizes") or []
         return "Burst / buffer test: %s, %s" % (", ".join("%s B" % x for x in sz), _dir_text(p))
+    if kind == "rfc9411":
+        names = {"mix": "application mix", "cps": "connections/s", "http": "HTTP throughput", "latency": "delay", "conc": "concurrent connections"}
+        return "Security device benchmark (RFC 9411): %s" % ", ".join(names.get(x, x) for x in p.get("parts") or [])
     if kind == "cpsmax":
         return "Connection limit: most new connections per second (%s to %s)" % (
             format(int(p.get("start_cps", 0)), ","), format(int(p.get("max_cps", 0)), ","))
@@ -462,6 +465,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _gtpmtu_summary(p, r, m, stopped)
     elif kind == "routing":
         st, h = _routing_summary(p, r, m, stopped)
+    elif kind == "rfc9411":
+        st, h = _rfc9411_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -1013,6 +1018,71 @@ def _routing_summary(p, r, m, stopped):
             h += "; it installed at least %s routes per second" % _n(min(fast))
     if stopped:
         h, st = h + " (stopped early)", "warn" if st == "pass" else st
+    return st, h
+
+
+RFC9411_LIMIT = {"tester": "TRex itself was the limit", "line": "the link was full", "max": "the highest rate tried passed"}
+
+
+def _rfc9411_summary(p, r, m, stopped):
+    parts, out, st = r.get("parts") or {}, [], "info"
+    if not parts:
+        return ("stopped" if stopped else "error"), "The benchmark did not get to its first part"
+    f = lambda x: format(int(round(x)), ",")
+    for key in p.get("searches") or [k for k in parts if k not in ("latency", "conc")]:
+        x = parts.get(key)
+        if not x:
+            continue
+        kind, kb = key.split("-")[0], key.split("-")[1] if "-" in key else None
+        best = x.get("best_cps")
+        if kind == "mix":
+            name = "Application mix"
+            if best:
+                m.append(["Application mix throughput", x.get("gbps"), "Gbit/s", "higher"])
+                t = "application mix %g Gbit/s (%s conn/s)" % (x.get("gbps") or 0, f(best))
+        elif kind == "cps":
+            name = "Connections per second, %s KB" % kb
+            if best:
+                m.append(["Connections per second, %s KB" % kb, best, "conn/s", "higher"])
+                t = "%s conn/s with %s KB" % (f(best), kb)
+        else:
+            name = "HTTP throughput, %s KB" % kb
+            if best:
+                m.append(["HTTP throughput, %s KB" % kb, x.get("gbps"), "Gbit/s", "higher"])
+                m.append(["HTTP transactions per second, %s KB" % kb, x.get("trans_s"), "/s", "higher"])
+                t = "HTTP %g Gbit/s with %s KB" % (x.get("gbps") or 0, kb)
+        if not best:
+            t = "%s: %s" % (name.lower(), x.get("note") or "even the first rate failed")
+            st = "fail"
+        elif x.get("limited_by") in RFC9411_LIMIT:
+            t += " (%s)" % RFC9411_LIMIT[x["limited_by"]]
+            if x["limited_by"] == "tester" and st == "info":
+                st = "warn"
+        out.append(t)
+    lat = parts.get("latency")
+    if lat:
+        if lat.get("error"):
+            out.append("delay: %s" % lat["error"])
+        elif lat.get("latency"):
+            L = lat["latency"]
+            m.append(["Delay under load, average", L["avg"], "µs", "lower"])
+            m.append(["Delay under load, highest", L["max"], "µs", "lower"])
+            out.append("delay at %d %% load %g µs on average, %s µs at most" % (lat["load"], L["avg"], f(L["max"])))
+            if not lat.get("passed") and st == "info":
+                st = "warn"
+                out[-1] += " (connections failed meanwhile)"
+    conc = parts.get("conc")
+    if conc:
+        peak = conc.get("peak_open", 0)
+        m.append(["Concurrent TCP connections", peak, "", "higher"])
+        out.append("%s concurrent connections%s" % (f(peak), " (the number tried: it may hold more)" if conc.get("limited_by") == "target"
+                                                     else " (TRex itself was the limit)" if conc.get("limited_by") == "tester" else ""))
+        if not peak:
+            st = "fail"
+    h = "; ".join(out) or "No part finished"
+    h = h[0].upper() + h[1:]
+    if stopped:
+        h, st = h + " (stopped early: some parts are missing)", "warn" if st == "info" else st
     return st, h
 
 
