@@ -407,6 +407,7 @@
           <button type="button" data-v="vlan"><b>VLAN separation</b><small>Does traffic stay in its VLAN? The right VLANs get through, the others are blocked, nothing leaks into another VLAN</small></button>
           <button type="button" data-v="gtp"><b>Mobile user plane (GTP-U)</b><small>Traffic inside GTP-U tunnels, as between the radio side and the core (N3 / S1-U): the highest speed per packet size, how many tunnels the device handles, and which user packets fit through the tunnel</small></button>
           <button type="button" data-v="nat64"><b>IPv6 to IPv4 translation (NAT64 / 464XLAT)</b><small>For the translator that lets IPv6-only phones reach IPv4 servers: are packets translated right both ways, the throughput per packet size, how many sessions it holds and how long idle mappings last (RFC 8219)</small></button>
+          <button type="button" data-v="overlay"><b>Overlay tunnels (VXLAN, Geneve, GRE, IPsec)</b><small>Traffic inside VXLAN, Geneve, GRE or IP-in-IP tunnels, or IPsec passing through: do full-size packets cross whole, the highest speed per packet size, and how many tunnels the device handles</small></button>
         </div>
         <p class="help w-sweep">Tests one packet size after the other and finds how fast the device can forward each one.</p>
         <p class="help w-rfc" hidden>The standard acceptance test that vendors and customers expect, run in this order for every packet size:
@@ -522,6 +523,54 @@
           <b>1. Throughput:</b> the highest speed without loss for each packet size. <b>2. Tunnel scale:</b> more and more tunnels at one speed (1,000, then 4 times more each step), to find how many the device handles without loss.</p>
       <p class="help w-nat64" hidden>The first port of a pair is on the <b>IPv6 side</b> of the translator, the second on the <b>IPv4 side</b>: <i>Port 0 → Port 1</i> is IPv6 to IPv4.
           IPv4 servers are written as the NAT64 prefix plus their IPv4 address (RFC 6052). Frame sizes are the IPv6 side's, after RFC 8219; on the IPv4 side they are 20 B shorter.</p>
+      <p class="help w-overlay" hidden>Every test packet travels inside a tunnel. The first port of a pair is side A, the second side B. Tunnel <i>n</i> has its own tunnel number (VNI, key or SPI) and inner host address,
+          and the traffic is spread evenly over all tunnels. Packet sizes are the frames on the wire, tunnel headers included.</p>
+      <div class="field w-overlay" hidden>
+        <label>Tunnel type</label>
+        <div class="seg" data-name="ovtype">
+          <button type="button" data-v="vxlan" class="on">VXLAN</button><button type="button" data-v="geneve">Geneve</button><button type="button" data-v="gre">GRE</button>
+          <button type="button" data-v="ipip">IP-in-IP</button><button type="button" data-v="esp">IPsec ESP</button><button type="button" data-v="natt">ESP in UDP 4500</button>
+        </div>
+        <p class="help" id="ovTypeHelp"></p>
+      </div>
+      <div class="field w-overlay" hidden>
+        <label>Where is the device under test?</label>
+        <div class="cards" data-name="ovsetup">
+          <button type="button" data-v="path" class="on"><b>On the path of the tunnels</b><small>An underlay router or switch, a firewall or a transport network. Both ports send and receive tunnel packets; delay is measured.</small></button>
+          <button type="button" data-v="endpoint"><b>It is the tunnel end</b><small>A VTEP or a GRE / IP-in-IP router: port 0 sends tunnels to it, it sends the inner packets on to port 1, and back. Not for IPsec: TRex does not encrypt.</small></button>
+        </div>
+      </div>
+      <p class="help w-overlay ov-ep" hidden>Set port 0 to <i>Router (L3)</i> with the device as gateway, and give the device's tunnel address below. GRE / IP-in-IP: port 1 too, and route the inner host addresses back into the tunnel.
+          VXLAN / Geneve: port 1 is on the VNI's network; TRex sends to the inner hosts' MAC addresses (02:4f:56:…), which the VTEP learns from the tunnel traffic (run both ways) or knows from EVPN.</p>
+      <div class="field w-overlay check" hidden>
+        <label>Parts, one after the other</label>
+        <label><input type="checkbox" id="ovCheck" checked> 1. Check: single packets of 512, 1400 and 1500 B inside the tunnel, both ways: whole, in pieces or lost?</label>
+        <label><input type="checkbox" id="ovTp" checked> 2. Throughput per packet size</label>
+        <label class="ov-id"><input type="checkbox" id="ovScale" checked> 3. Tunnel scale</label>
+      </div>
+      <div class="field w-overlay" hidden>
+        <div class="row2">
+          <label class="sm">Tunnels<input type="number" id="ovTunnels" value="100" min="1" max="16000000"></label>
+          <label class="sm ov-id"><span id="ovFirstL">First VNI</span><input type="text" id="ovFirst" value="5000"></label>
+        </div>
+        <div class="row2" style="margin-top:8px">
+          <label class="sm">First inner host address<input type="text" id="ovHost" value="10.200.0.1"></label>
+          <label class="sm">Inner server address<input type="text" id="ovServer" placeholder="port 1's address"></label>
+        </div>
+        <div class="row2 ov-ep" style="margin-top:8px" hidden>
+          <label class="sm">The device's tunnel address<input type="text" id="ovRemote" placeholder="e.g. 10.0.0.1"></label>
+        </div>
+        <label class="ov-sp" style="margin-top:8px;font-weight:400"><input type="checkbox" id="ovSpread" checked> Vary the outer UDP source port, as tunnel ends do for load sharing</label>
+        <p class="help" id="ovRanges"></p>
+      </div>
+      <div class="field w-overlay ov-sc" hidden>
+        <label for="ovScaleMax">Tunnel scale: most tunnels to try</label>
+        <div class="row"><input type="number" id="ovScaleMax" value="100000" min="1000" max="16000000" style="width:130px"><span class="unit">tunnels, at</span>
+          <input type="number" id="ovScaleRate" value="50" min="0.1" max="100" step="any" style="width:80px"><span class="unit">% of the line with</span>
+          <input type="number" id="ovScaleSize" value="512" min="100" max="9216" style="width:80px"><span class="unit">B packets, each step</span>
+          <input type="number" id="ovScaleTrial" value="20" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
+        <p class="help">1,000 tunnels, then 4 times more each step, until packets are lost; then it narrows in.</p>
+      </div>
       <div class="field w-nat64" hidden>
         <label>What kind of translator?</label>
         <div class="cards" data-name="n64setup">
@@ -574,6 +623,8 @@
           <input type="number" id="n64ScaleTrial" value="20" min="2" max="600" style="width:70px"><span class="unit">s</span></div>
         <p class="help">IPv6 to IPv4 only: 1,000 sessions, then 4 times more each step, until packets are lost; then it narrows in. Each session is one IPv6 client address. A translator also runs out when its pool does: about 64,000 ports per pool address.</p>
       </div>
+      <div class="field w-gtp" hidden>
+        <label>Where is the device under test?</label>
         <div class="cards" data-name="gtpsetup">
           <button type="button" data-v="transport" class="on"><b>On the path of the tunnels</b><small>A router, firewall or transport network between the radio side and the core. Both ports send and receive GTP-U; delay is measured.</small></button>
           <button type="button" data-v="upf"><b>It is the UPF</b><small>Port 0 sends tunnels to the UPF's N3 address; the UPF sends the inner packets out on N6 to port 1, and back. Loss and speed are measured, delay is not.</small></button>
@@ -721,7 +772,7 @@
         <p class="help" id="bMaxHelp"></p>
       </div>
 
-      <div class="field w-sweep w-rfc w-gtp w-nat64">
+      <div class="field w-sweep w-rfc w-gtp w-nat64 w-overlay">
         <label for="sweepTrial">Each step lasts</label>
         <div class="row">
           <input type="number" id="sweepTrial" value="10" min="2" max="600">
@@ -752,7 +803,7 @@
           <label for="bPrec">Accuracy</label>
           <div class="row"><input type="number" id="bPrec" value="2" min="0.5" max="20" step="any"><span class="unit">%</span></div>
         </div>
-        <div class="field searchonly w-sweep w-rfc w-gtp w-nat64">
+        <div class="field searchonly w-sweep w-rfc w-gtp w-nat64 w-overlay">
           <label for="sweepPrec">Accuracy</label>
           <div class="row"><input type="number" id="sweepPrec" value="1" min="0.1" max="20" step="any"><span class="unit">% of the line</span></div>
           <p class="help">The search stops when it has narrowed the maximum speed down to this. Smaller = more steps = slower.</p>
@@ -761,7 +812,7 @@
           <label for="sweepFlows">Number of flows</label>
           <input type="number" id="sweepFlows" value="100" min="1" max="60000">
         </div>
-        <div class="field check w-sweep w-gtp gtp-tr">
+        <div class="field check w-sweep w-gtp gtp-tr w-overlay ov-lat">
           <label><input type="checkbox" id="sweepLatency" checked> Measure delay (latency)</label>
         </div>
       </details>

@@ -9,6 +9,27 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.40.0 (2026-12-15): overlay tunnels
+
+**Added**
+- **Overlay tunnels** on the Packet size sweep tab: VXLAN, Geneve, GRE and IP-in-IP. IPsec ESP and ESP in UDP 4500
+  are also supported, for checking that a firewall or NAT lets them through. The device can be on the tunnels' path
+  (with delay measured), or be the tunnel end itself (a VTEP or GRE router). The test has three parts:
+  - **Check:** single 512, 1,400 and 1,500 B inner packets, both ways. It reports whether each arrived whole, in
+    pieces or not at all, with the right tunnel number. If full-size packets don't fit, it says how big the MTU on
+    the path must be.
+  - **Throughput** per packet size.
+  - **Tunnel scale:** 1,000 tunnels, then 4 times more each step, until packets are lost.
+- Each tunnel has its own VNI, key or SPI and inner host address. The outer UDP source port is varied for load
+  sharing, as real tunnel ends do.
+
+**Fixed**
+- On the Packet size sweep tab, the GTP-U "where is the device" cards showed in every test mode (an HTML wrapper went
+  missing in 1.39.0). A new test checks that every page's blocks open and close in order.
+
+**Note:** TRex's packet generator was checked offline (stl-sim) against the expected packets for every tunnel type
+and setup. The test has been run against a simulated device only.
+
 ## 1.39.0 (2026-12-15): NAT64 / 464XLAT
 
 **Added**

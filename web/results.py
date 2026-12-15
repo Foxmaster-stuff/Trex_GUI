@@ -330,6 +330,11 @@ def _title(kind, p, suite_name=None):
     if kind == "burst":
         sz = p.get("sizes") or []
         return "Burst / buffer test: %s, %s" % (", ".join("%s B" % x for x in sz), _dir_text(p))
+    if kind == "overlay":
+        import overlay
+        where = "on the path" if p.get("setup") != "endpoint" else "the device is the tunnel end"
+        n = p.get("tunnels", 1)
+        return "Overlay tunnels: %s, %s, %s tunnel%s" % (overlay.NAME.get(p.get("type"), p.get("type")), where, format(int(n), ","), "" if n == 1 else "s")
     if kind == "nat64":
         names = {"check": "translation check", "throughput": "throughput", "sessions": "sessions", "timeout": "mapping timeout"}
         what = "stateful NAT64" if p.get("setup") != "stateless" else "stateless SIIT / CLAT"
@@ -473,6 +478,8 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
         st, h = _rfc9411_summary(p, r, m, stopped)
     elif kind == "nat64":
         st, h = _nat64_summary(p, r, m, stopped)
+    elif kind == "overlay":
+        st, h = _overlay_summary(p, r, m, stopped)
     elif kind == "failover":
         ds = r.get("directions", [])
         sent = sum(d["sent"] for d in ds)
@@ -1024,6 +1031,55 @@ def _routing_summary(p, r, m, stopped):
             h += "; it installed at least %s routes per second" % _n(min(fast))
     if stopped:
         h, st = h + " (stopped early)", "warn" if st == "pass" else st
+    return st, h
+
+
+def _overlay_summary(p, r, m, stopped):
+    bits, fail = [], False
+    ck = r.get("check")
+    if ck:
+        rows = ck.get("rows") or []
+        if ck["passed"]:
+            bits.append("check packets of %s B crossed whole and right, both ways" % ", ".join(str(x) for x in sorted({x["size"] for x in rows})))
+        else:
+            fail = True
+            pr = ck.get("problems") or []
+            bits.append("check: %s%s" % ("; ".join(pr[:2]), " and %d more" % (len(pr) - 2) if len(pr) > 2 else ""))
+        m.append(["Check problems", len(ck.get("problems") or []), "", "lower"])
+    rows = r.get("throughput") or []
+    for row in rows:
+        b = row.get("best") or {}
+        m.append(["Max speed without loss, %d B" % row["size"], _g(b.get("gbps", 0)), "Gbit/s", "higher"])
+        m.append(["Max packets/s without loss, %d B" % row["size"], round(b.get("mpps", 0), 3), "Mpps", "higher"])
+    blocked = [x["size"] for x in rows if x.get("status") == "blocked"]
+    if blocked:
+        fail = True
+        bits.append("nothing got through at %s B" % ", ".join(str(x) for x in blocked))
+    elif rows:
+        prec = p.get("precision") or 1
+        full = [x for x in rows if x.get("status") == "pass" and x.get("best") and x["best"]["rate"] >= 100 - prec]
+        bits.append("full line rate at every size" if len(full) == len(rows) else
+                    "throughput " + "; ".join("%d B: %.2f Gbit/s" % (x["size"], (x.get("best") or {}).get("gbps", 0) / 1e9) for x in rows[:5]))
+    sc = r.get("scale") or {}
+    if sc.get("steps"):
+        ok, bad = sc.get("max_ok"), sc.get("first_fail")
+        if ok:
+            m.append(["Most tunnels without loss", ok, "tunnels", "higher"])
+        if bad is None and ok == sc.get("max"):
+            bits.append("all %s tunnels without loss" % format(ok, ","))
+        elif not ok:
+            fail = True
+            bits.append("loss already with %s tunnels" % format(bad, ","))
+        else:
+            bits.append("up to %s tunnels without loss (loss at %s)" % (format(ok, ","), format(bad, ",")))
+    if not bits:
+        return ("stopped" if stopped else "error"), "No part finished"
+    h = "; ".join(bits)
+    h = h[0].upper() + h[1:]
+    st = "fail" if fail else "pass" if ck else "info"
+    if stopped:
+        h += " (stopped early: some parts are missing)"
+        st = st if st == "fail" else "warn"
     return st, h
 
 

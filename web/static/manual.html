@@ -36,7 +36,7 @@
     <li><a href="#rfc2544">RFC 2544 report</a></li>
     <li><a href="#mac">Switch MAC address table</a></li>
     <li><a href="#vlan">VLAN separation</a></li>
-    <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a>, <a href="#nat64">NAT64 / 464XLAT</a></li>
+    <li><a href="#gtpu">Mobile user plane (GTP-U)</a>: <a href="#gtpmtu">MTU and fragmentation</a>, <a href="#nat64">NAT64 / 464XLAT</a>, <a href="#overlay">overlay tunnels</a></li>
     <li><a href="#astf">Realistic traffic</a></li>
     <li><a href="#limits">Connection limits</a>: <a href="#rfc9411">firewall benchmark (RFC 9411)</a></li>
     <li><a href="#soak">Long test</a></li>
@@ -175,6 +175,7 @@
     <tr><td>Are the VLANs on a switch kept apart? Do the right ones get through?</td><td><a href="#vlan">VLAN separation</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>How fast does a UPF, or a router or firewall on N3 / S1-U, forward GTP-U tunnels? How many tunnels can it take?</td><td><a href="#gtpu">Mobile user plane (GTP-U)</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Which user packets fit through the GTP-U tunnel without fragmenting? What happens to bigger ones, and what does fragmenting cost?</td><td><a href="#gtpmtu">GTP-U MTU and fragmentation</a></td><td>Packet size sweep tab</td></tr>
+    <tr><td>Do VXLAN, Geneve, GRE or IPsec tunnels get through whole and at speed? Is the underlay MTU big enough? How many tunnels can a VTEP take?</td><td><a href="#overlay">Overlay tunnels</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does the NAT64 (or 464XLAT PLAT / CLAT) translate right, how fast, how many sessions does it hold, how long do idle mappings last?</td><td><a href="#nat64">NAT64 / 464XLAT</a></td><td>Packet size sweep tab</td></tr>
     <tr><td>Does voice or video keep working when the link is full?</td><td><a href="#qos">Priority traffic (QoS)</a></td><td>Traffic blast tab</td></tr>
     <tr><td>How long does traffic stop when a link or a unit fails?</td><td><a href="#failover">Failover</a></td><td>Traffic blast tab</td></tr>
@@ -451,6 +452,22 @@
 <p class="tip">With the well-known prefix 64:ff9b::/96, RFC 6052 does not allow private IPv4 addresses, and some translators drop them. The default server is port 1's own address, often private: use your network's own NAT64 prefix, or give port 1 a public test address.
   Delay is not measured (TRex marks packets in a header the translator replaces). Port 0 needs a gateway it can reach: in Router mode it finds the translator's MAC address by IPv4 ARP; otherwise set it as a switch port with the translator's MAC address.</p>
 
+<h3 id="overlay">Overlay tunnels (VXLAN, Geneve, GRE, IPsec)</h3>
+<p><b>Answers:</b> do tunnelled packets get through whole and at speed, and how many tunnels can the device take? Choose <i>Overlay tunnels</i> on the <i>Packet size sweep</i> tab, then the tunnel type and where the device is:</p>
+<table class="kv">
+  <tr><th>On the path of the tunnels</th><td>An underlay router or switch, a firewall, a WAN or transport network. Both ports send tunnel packets from port address to port address; the device forwards them as they are. Delay is measured.
+    All types, including IPsec ESP and ESP in UDP 4500: TRex sends ESP-shaped packets that are not really encrypted, to see whether a firewall or NAT lets IPsec through, and at what speed.</td></tr>
+  <tr><th>It is the tunnel end</th><td>A VTEP, or a GRE / IP-in-IP router. Port 0 (Router mode, the device as gateway) sends tunnels to the device's tunnel address; the device sends the inner packets on to port 1, and puts port 1's packets into tunnels back to port 0.
+    VXLAN / Geneve: port 1 is on the VNI's network and sends to the inner hosts' MAC addresses (02:4f:56:…), which the VTEP learns from the tunnel traffic or knows from EVPN. GRE / IP-in-IP: route the inner host addresses into the tunnel. Delay is not measured.</td></tr>
+</table>
+<ol>
+  <li><b>Check.</b> Single inner packets of 512, 1400 and 1500 B, both ways, captured on arrival: whole, in pieces or lost, with the right tunnel number, outer addresses and an intact inner packet.
+    A full 1,500 B packet needs room for the tunnel headers: VXLAN and Geneve add 50 B (an IP MTU of 1,550 B on the path), GRE with key 28 B, IP-in-IP 20 B. If it does not fit, the result says how big the MTU must be.</li>
+  <li><b>Throughput</b> per packet size, as the packet size sweep (sizes are frames on the wire, tunnel headers included).</li>
+  <li><b>Tunnel scale:</b> 1,000 tunnels, then 4 times more each step at one speed, until packets are lost. Each tunnel has its own VNI, key or SPI and inner host address.</li>
+</ol>
+<p class="tip">VXLAN, Geneve and NAT-T tunnel ends vary the outer UDP source port so that routers spread the load over several links; the test does the same unless you untick it.</p>
+
 <h2 id="astf">16. Realistic traffic</h2>
 <p><b>Answers:</b> how does a firewall, NAT or load balancer handle real users?</p>
 <p><b>How it works:</b> the first port of each pair acts as clients (users' PCs), the second as servers. TRex replays real application sessions, recorded from real
@@ -705,7 +722,7 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>nat64</code> (NAT64 / 464XLAT), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>nat64</code> (NAT64 / 464XLAT), <code>overlay</code> (overlay tunnels), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>rfc9411</code> (firewall benchmark), <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 

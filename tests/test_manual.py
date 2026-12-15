@@ -52,5 +52,40 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(len(vs), len(set(vs)), "a version is listed twice")
 
 
+
+class PageStructure(unittest.TestCase):
+    """Every page's blocks open and close in order: a browser forgives a missing <div>, so the page still looks
+    right while a field escapes its section and shows in every mode."""
+    def test_nesting(self):
+        from html.parser import HTMLParser
+        blocks = ("div", "form", "details", "section", "table", "ul", "ol", "label", "select")
+
+        class P(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.bad = [], []
+
+            def handle_starttag(self, tag, attrs):
+                if tag in blocks:
+                    self.stack.append((tag, self.getpos()[0]))
+
+            def handle_endtag(self, tag):
+                if tag in blocks:
+                    if self.stack and self.stack[-1][0] == tag:
+                        self.stack.pop()
+                    else:
+                        self.bad.append((tag, self.getpos()[0], self.stack[-1] if self.stack else None))
+
+        for name in ("index.html", "manual.html", "report.html", "dashboard.html", "login.html"):
+            path = os.path.join(harness.WEB, "static", name)
+            if not os.path.exists(path):
+                continue
+            with self.subTest(page=name):
+                p = P()
+                with open(path, encoding="utf-8") as f:
+                    p.feed(f.read())
+                self.assertEqual(p.bad, [], "closing tag without its opening one (tag, line, open block)")
+                self.assertEqual(p.stack, [], "blocks left open (tag, line)")
+
 if __name__ == "__main__":
     unittest.main()

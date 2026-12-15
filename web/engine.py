@@ -45,6 +45,8 @@ from checks import ChecksMixin  # noqa: E402
 from routetest import RoutingMixin  # noqa: E402
 from secbench import SecBenchMixin  # noqa: E402
 from nat64test import Nat64Mixin  # noqa: E402
+from overlaytest import OverlayMixin  # noqa: E402
+import overlay  # noqa: E402
 import nat64  # noqa: E402
 import health  # noqa: E402
 import replay  # noqa: E402
@@ -60,7 +62,7 @@ RPC_PORT = 4501
 ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
 UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service"}
 MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing"}
-KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
+KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "overlay": "stl", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf", "rfc9411": "astf"}
 MAX_SOAK_HOURS = 168
 RFC_TRIAL, RFC_LAT_TRIAL, RFC_B2B_REPEATS, RFC_B2B_MS = 60, 120, 50, 2000      # RFC 2544 section 24 and 26.4
@@ -352,7 +354,7 @@ class _Stopped(Exception):
     pass
 
 
-class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
+class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin):
     def __init__(self, data_dir):
         self.data_dir = data_dir
         self.ports_file = os.path.join(data_dir, "ports.json")
@@ -774,6 +776,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
             return self._plan_rfc9411(params)
         if kind == "nat64":
             return self._plan_nat64(params)
+        if kind == "overlay":
+            return self._plan_overlay(params)
         if kind == "concmax":
             return self._plan_concmax(params)
         raise ValueError("unknown test type")
@@ -1857,6 +1861,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
     def _min_frame(self, dirs, opts):
         """Smallest frame that holds the headers (Ethernet, VLAN tags, IP, UDP) plus the 4-byte FCS."""
         extra = gtpu.OVERHEAD if opts.get("gtp") else 0                  # GTP-U: outer IP + UDP + GTP-U header
+        if opts.get("ovl"):
+            return max(overlay.min_size(opts["ovl"], len(self._tags(tx))) for tx, _ in dirs)
         if opts.get("nat64"):                                            # the IPv4 side (20 B shorter) must stay 64 B
             return max(nat64.MIN_SIZE + 4 * len(self._tags(tx)) for tx, _ in dirs)
         return max(MIN_FRAME, max(14 + 4 * len(self._tags(tx)) + (40 if opts["ipv6"] else 20) + 8 + 4 + extra for tx, _ in dirs))
@@ -1865,6 +1871,9 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
         low = self._min_frame(dirs, opts)
         bad = [x for x in sizes if x < low]
         if bad:
+            if opts.get("ovl"):
+                raise ValueError("Inside %s, frames must be at least %d B to hold the tunnel and inner headers (got %d)"
+                                 % (overlay.NAME[opts["ovl"]["type"]], low, bad[0]))
             if opts.get("nat64"):
                 raise ValueError("NAT64 frame sizes are the IPv6 side's: at least %d B, so the IPv4 side (20 B shorter) is still "
                                  "64 B (got %d)" % (low, bad[0]))
@@ -1899,6 +1908,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
         macs = (source, destination) MAC addresses; by default TRex fills in the port's own and its peer's."""
         if opts.get("gtp"):
             return self._gtp_pkt(tx, rx, size, opts, fill, payload)
+        if opts.get("ovl"):
+            return self._ovl_pkt(tx, rx, size, opts, payload)
         tags = self._tags(tx)
         l2kw = {"src": macs[0], "dst": macs[1]} if macs else {}
         l2 = Ether(type=0x88A8, **l2kw) if len(tags) == 2 else Ether(**l2kw)
@@ -1929,6 +1940,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
     def _data_pkt(self, tx, rx, size, opts, flows, dscp=None):
         if opts.get("nat64"):
             return self._nat_data_pkt(tx, rx, size, opts)
+        if opts.get("ovl"):
+            return self._ovl_data_pkt(tx, rx, size, opts)
         if opts.get("gtp"):
             return STLPktBuilder(pkt=self._gtp_pkt(tx, rx, size, opts), vm=self._gtp_vm(tx, opts))
         dport = 5000 + flows if (opts.get("ipv6") and flows > 1) else 5001
@@ -2425,7 +2438,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
                 raise RuntimeError("Port %d: %s" % (bad[0], self.port_warn[bad[0]]))
 
     def _runner(self, kind):
-        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "nat64": self._run_nat64, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
+        return {"stl": self._run_stl, "qos": self._run_stl, "failover": self._run_failover, "rfc2544": self._run_rfc2544, "y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu, "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "nat64": self._run_nat64, "overlay": self._run_overlay, "replay": self._run_replay, "sweep": self._run_sweep, "burst": self._run_burst, "astf": self._run_astf,
                 "cpsmax": self._run_cpsmax, "concmax": self._run_concmax, "rfc9411": self._run_rfc9411, "soak": self._run_soak}[kind]
 
     def _run(self, kind, plan):
@@ -2742,7 +2755,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin):
                     wsum = float(sum(w for _, w in plan["mix"]))
                     for i, (size, w) in enumerate(plan["mix"]):
                         streams.append(STLStream(packet=self._data_pkt(tx, rx, size, opts, plan["flows"]),
-                                                 mode=STLTXCont(pps=pps * w / wsum), name="s%d_%d" % (tx, i)))
+                                                 mode=STLTXCont(pps=pps * w / wsum), name="s%d_%d" % (tx, i),
+                                                 **(self._ovl_stream_kw(tx, opts) if opts.get("ovl") else {})))
                     if plan["latency"]:
                         lpkt = self._pkt(tx, rx, 0, opts, 1024, 5002, payload="y" * 82)
                         streams.append(STLStream(packet=STLPktBuilder(pkt=lpkt), mode=STLTXCont(pps=1000),

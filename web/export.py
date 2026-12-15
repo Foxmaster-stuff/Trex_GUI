@@ -8,7 +8,7 @@ import time
 
 KIND_NAME = {"stl": "Traffic blast", "sweep": "Packet size sweep", "burst": "Burst / buffer", "rfc2544": "RFC 2544",
              "qos": "Priority traffic (QoS)", "failover": "Failover", "y1564": "Service test (Y.1564)", "replay": "Capture replay",
-             "mac": "MAC address table", "vlan": "VLAN separation", "gtpu": "GTP-U (mobile user plane)", "gtpmtu": "GTP-U MTU and fragmentation", "routing": "Routing (BGP / OSPF)", "rfc9411": "Security device benchmark (RFC 9411)", "nat64": "NAT64 / 464XLAT", "astf": "Realistic traffic", "cpsmax": "Connections per second limit",
+             "mac": "MAC address table", "vlan": "VLAN separation", "gtpu": "GTP-U (mobile user plane)", "gtpmtu": "GTP-U MTU and fragmentation", "routing": "Routing (BGP / OSPF)", "rfc9411": "Security device benchmark (RFC 9411)", "nat64": "NAT64 / 464XLAT", "overlay": "Overlay tunnels", "astf": "Realistic traffic", "cpsmax": "Connections per second limit",
              "concmax": "Open connections limit", "soak": "Long test", "suite": "Test suite"}
 
 # graph data columns: per-port keys (name + port number) and global keys -> (header, divisor)

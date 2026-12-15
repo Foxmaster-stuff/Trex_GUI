@@ -13,6 +13,8 @@ import re
 import shutil
 import sys
 import tempfile
+import struct
+import ipaddress
 import threading
 import time
 import urllib.error
@@ -171,6 +173,12 @@ def fake_stl_trial(self, plan, t, t_offset=0.0):
         keep = 0.0 if FAKE_NAT["block"] else 0.9 if pct > FAKE_NAT["max_pct"] + 1e-9 or n6["n"] > FAKE_NAT["max_sessions"] else 1.0
         self.fake_nat_trials = getattr(self, "fake_nat_trials", []) + [(size, round(pct, 3), n6["n"], sorted(plan["streams"]),
                                                                         len(n6.get("map") or []))]
+    ov = (plan.get("pkt") or {}).get("ovl")
+    if ov:
+        size = plan["mix"][0][0]
+        pct = max(pps * 8 * (size + 20) / (self._line_gbps(tx) * 1e9) * 100 for tx, (_, pps) in plan["streams"].items())
+        keep = 0.0 if ov["type"] in FAKE_OVL["block"] else 0.9 if pct > FAKE_OVL["max_pct"] + 1e-9 or ov["n"] > FAKE_OVL["max_tunnels"] else 1.0
+        self.fake_ovl_trials = getattr(self, "fake_ovl_trials", []) + [(size, round(pct, 3), ov["n"], ov["type"])]
     res = {"directions": [], "classes": [], "tester": {"cpu_peak": 20, "rxcpu_peak": 5, "tx_ratio": 1.0, "notes": [], "limited": False}}
     for tx, (rx, pps) in plan["streams"].items():
         sent = int(pps * secs)
@@ -312,11 +320,11 @@ def fake_run(self, kind, plan):
     t = self.test
     try:
         t["phase"] = "running"
-        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411", "nat64"):    # the real runners, over a simulated device
+        if kind in ("y1564", "mac", "vlan", "gtpu", "gtpmtu", "routing", "rfc9411", "nat64", "overlay"):    # the real runners, over a simulated device
             try:
                 {"y1564": self._run_y1564, "mac": self._run_mac, "vlan": self._run_vlan, "gtpu": self._run_gtpu,
                  "gtpmtu": self._run_gtpmtu, "routing": self._run_routing, "rfc9411": self._run_rfc9411,
-                 "nat64": self._run_nat64}[kind](plan, t)
+                 "nat64": self._run_nat64, "overlay": self._run_overlay}[kind](plan, t)
             except Exception as ex:             # as Engine._run does
                 t["error"], t["phase"] = str(ex), "failed"
             self._set("ready", "Ready")
@@ -613,6 +621,53 @@ def fake_nat_wait(self, secs):
     return True
 
 
+# ----------------------------------------------------------------------------- a simulated overlay device
+FAKE_OVL = {"max_pct": 60.0, "max_tunnels": 30000, "block": set(),
+            "mtu": 1600,              # IP MTU of the path (bytes); bigger outer packets ...
+            "too_big": "frag",        # ... are fragmented ("frag") or dropped ("drop")
+            "wrong_id": False}        # tunnel end: puts the answers into the wrong VNI / key
+FAKE_OVL_DEFAULT = dict(FAKE_OVL, block=set())
+
+
+def fake_ovl_exchange(self, plan, frames):
+    """The device: on the path it forwards tunnel packets as they are (TTL - 1); as the tunnel end it takes the
+    tunnel off towards port B and puts B's packets into a tunnel towards port A."""
+    import overlay as O, gtpmtu
+    g, a, b = plan["g"], plan["a"], plan["b"]
+    out = []
+
+    def send(port, l3):
+        if len(l3) > FAKE_OVL["mtu"]:
+            if FAKE_OVL["too_big"] == "drop":
+                return
+            for x in _frag(l3, FAKE_OVL["mtu"]):
+                out.append({"binary": b"\0" * 12 + b"\x08\x00" + x, "port": port})
+            return
+        out.append({"binary": b"\0" * 12 + b"\x08\x00" + l3, "port": port})
+
+    for f in frames:
+        d = O.parse(f["bytes"])
+        l3 = f["bytes"][14 + 4 * len(self._tags(f["tx"])):]
+        if not d or g["type"] in FAKE_OVL["block"]:
+            continue
+        ttl_less = l3[:8] + bytes([l3[8] - 1]) + l3[9:10] + b"\0\0" + l3[12:20]
+        ttl_less = ttl_less[:10] + gtpmtu.checksum(ttl_less[:20]).to_bytes(2, "big") + ttl_less[12:20] + l3[20:]
+        if g["setup"] == "path":
+            send(b if f["tx"] == a else a, ttl_less)
+        elif f["tx"] == a:                                        # the tunnel end: take the tunnel off
+            inner = d.get("inner")
+            if not inner:
+                continue
+            at = {"vxlan": 50, "geneve": 50, "gre": 28, "ipip": 20}[g["type"]]
+            send(b, l3[at:at + inner["len"]])
+        else:                                                     # B's plain packet into a tunnel towards A
+            k = int(ipaddress.IPv4Address(d["outer"]["dst"])) - int(ipaddress.IPv4Address(g["host"]))
+            g2 = dict(g, first=g["first"] + (1 if FAKE_OVL["wrong_id"] else 0))
+            send(a, O.encap(g2, g["remote"], self.port_cfg[a]["ip"], l3, k, ident=d["outer"]["id"]))
+    self.fake_ovl_rounds = getattr(self, "fake_ovl_rounds", 0) + 1
+    return out
+
+
 def _fake_rt(name):
     def f(self, *a):
         r = self.fake_router
@@ -674,6 +729,7 @@ def make_engine(data=DATA):
     e._nat_learn = fake_nat_learn.__get__(e)
     e._nat_wait = fake_nat_wait.__get__(e)
     e._nat_now = lambda: _fake_nat(e).now
+    e._ovl_exchange = fake_ovl_exchange.__get__(e)
     for name, meth in (("open", "_rt_open"), ("node", "_rt_node"), ("config", "_rt_config"), ("states", "_rt_states"),
                        ("traffic", "_rt_traffic"), ("stop", "_rt_stop_traffic"), ("counts", "_rt_counts"), ("now", "_rt_now"),
                        ("sleep", "_rt_sleep"), ("close", "_rt_close")):
