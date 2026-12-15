@@ -229,6 +229,11 @@ def _pkt_text(p):
     tags = sorted({"/".join(str(v) for v in t) for t in (p.get("vlans") or {}).values()})
     if tags:
         out.append("VLAN " + ", ".join(tags))
+    g = p.get("gtp")
+    if isinstance(g, dict):                       # traffic blast / long test inside GTP-U
+        n = int(g.get("tunnels", 1))
+        out.append("%s GTP-U, %s tunnel%s" % ("to a UPF over" if g.get("setup") == "upf" else "inside",
+                                              format(n, ","), "" if n == 1 else "s"))
     return (", " + ", ".join(out)) if out else ""
 
 

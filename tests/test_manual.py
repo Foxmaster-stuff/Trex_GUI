@@ -87,5 +87,20 @@ class PageStructure(unittest.TestCase):
                 self.assertEqual(p.bad, [], "closing tag without its opening one (tag, line, open block)")
                 self.assertEqual(p.stack, [], "blocks left open (tag, line)")
 
+    def test_no_name_declared_twice(self):
+        """The page scripts are plain scripts: a second top-level function (or const) of the same name silently
+        replaces the first, so one form would send another form's settings."""
+        for name in sorted(os.listdir(os.path.join(harness.WEB, "static"))):
+            if not name.endswith(".js"):
+                continue
+            with open(os.path.join(harness.WEB, "static", name), encoding="utf-8") as f:
+                src = f.read()
+            names = re.findall(r"^(?:async )?function (\w+)|^(?:const|let|var) (\w+)", src, re.M)
+            seen = {}
+            for fn, var in names:
+                seen[fn or var] = seen.get(fn or var, 0) + 1
+            with self.subTest(script=name):
+                self.assertEqual([k for k, n in seen.items() if n > 1], [], "declared more than once at the top level")
+
 if __name__ == "__main__":
     unittest.main()

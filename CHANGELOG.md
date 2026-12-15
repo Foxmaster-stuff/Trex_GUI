@@ -9,6 +9,20 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.43.0 (2026-12-15): GTP-U in the traffic blast and the long test
+
+**Added**
+- **Inside GTP-U tunnels** on the traffic blast and the long test: every packet travels in a GTP-U tunnel, spread
+  evenly over as many tunnels as you choose (each with its own TEID and UE address). Through a device on the path
+  (both ports speak GTP-U, delay measured), or into a UPF (uplink tunnels to its N3 address out on N6, downlink back
+  into tunnels; delay not measured). A UPF or N3 transport path can now run for hours with tunnels, with alerts.
+- Titles and reports name the tunnels ("inside GTP-U, 2,000 tunnels"), so such runs are only compared with each other.
+
+**Note:** the packets are the GTP-U test's (1.34.0), checked again with the real TRex libraries on the tester.
+*Not yet run with real traffic.*
+
+---
+
 ## 1.42.0 (2026-12-15): IPv6 clients, per-subscriber VLANs and option 82
 
 **Added**

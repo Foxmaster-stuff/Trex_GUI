@@ -260,6 +260,51 @@ $$('.unitsw').forEach((g) => g.addEventListener('click', (e) => {
 }));
 syncUnit();
 
+// ------------------------------------------------------------------ GTP-U tunnels for the traffic blast and the long test
+// One block, built here for every <div class="gtpbox" data-px="..."> (before the button groups below are wired).
+function gtpBoxHtml(px) {
+  return `<div class="field">
+    <label style="font-weight:400"><input type="checkbox" id="${px}On"> Inside GTP-U tunnels <span class="muted">(mobile user plane, N3 / S1-U)</span></label>
+    <div id="${px}In" hidden>
+      <div class="seg" data-name="${px}setup" style="margin-top:6px"><button type="button" data-v="transport" class="on">Tunnels through the device</button><button type="button" data-v="upf">The device is the UPF</button></div>
+      <div class="row" style="margin-top:6px"><input type="number" id="${px}Tunnels" value="1000" min="1" max="16000000" style="width:120px"><span class="unit">tunnels, first UE address</span>
+        <input type="text" id="${px}Ue" value="10.45.0.1" style="width:130px"></div>
+      <div class="row" style="margin-top:6px"><span class="unit">First uplink TEID</span><input type="text" id="${px}Teid" value="1" style="width:110px">
+        <span class="unit ${px}-tr">downlink</span><input type="text" class="${px}-tr" id="${px}DlTeid" value="0x80000001" style="width:120px"></div>
+      <div class="row ${px}-upf" style="margin-top:6px" hidden><span class="unit">The UPF's N3 address</span><input type="text" id="${px}Upf" placeholder="e.g. 10.100.0.1" style="width:150px"></div>
+      <div class="row" style="margin-top:6px"><span class="unit">Server</span><input type="text" id="${px}Server" placeholder="port 1's address" style="width:150px">
+        <label style="font-weight:400;margin-left:8px"><input type="checkbox" id="${px}Spread"> vary the outer UDP source port</label></div>
+      <p class="help" id="${px}Help"></p>
+    </div>
+  </div>`;
+}
+function gtpBoxParams(px) {
+  if (!$('#' + px + 'On').checked) return undefined;
+  const setup = segValue(px + 'setup'), g = {setup, tunnels: +$('#' + px + 'Tunnels').value, ue: $('#' + px + 'Ue').value.trim(), teid: $('#' + px + 'Teid').value.trim(),
+    server: $('#' + px + 'Server').value.trim(), spread: $('#' + px + 'Spread').checked};
+  if (setup === 'upf') g.upf = $('#' + px + 'Upf').value.trim();
+  else g.dl_teid = $('#' + px + 'DlTeid').value.trim();
+  return g;
+}
+function syncGtpBox(px) {
+  const on = $('#' + px + 'On').checked, upf = segValue(px + 'setup') === 'upf';
+  $('#' + px + 'In').hidden = !on;
+  $$(`.${px}-upf`).forEach((e) => { e.hidden = !upf; });
+  $$(`.${px}-tr`).forEach((e) => { e.hidden = upf; });
+  $('#' + px + 'Help').innerHTML = upf
+    ? 'Uplink: tunnels from port 0 to the UPF\'s N3 address; the UPF sends the inner packets out on N6 to port 1. Downlink: plain packets from port 1 to the UE addresses, which the UPF puts into tunnels to port 0. '
+      + 'The UPF needs a session for every tunnel beforehand (the tester speaks no PFCP). Set both ports to <i>Router (L3)</i>. Delay is not measured: the UPF adds and removes the header TRex times.'
+    : 'Every packet travels in a tunnel, as between a gNB / eNB and the core: port 0 is the radio side. Tunnel <i>n</i> has the first TEID + <i>n</i> and the first UE address + <i>n</i>, so the traffic spreads evenly over the tunnels (the number of flows is not used). Delay is measured.';
+  $('#' + px + 'Help').innerHTML += ' The tunnel adds 36 B (outer IPv4, UDP, GTP-U): the packet size is the size on the tunnel side, at least 82 B; in mixes the smallest packets become 82 B. IPv4 only.';
+}
+$$('.gtpbox').forEach((el) => {
+  const px = el.dataset.px;
+  el.innerHTML = gtpBoxHtml(px);
+  $('#' + px + 'On').addEventListener('change', () => { syncGtpBox(px); if (typeof updateRateHelp === 'function') updateRateHelp(); });
+  $(`[data-name="${px}setup"]`).addEventListener('click', () => setTimeout(() => syncGtpBox(px)));
+  syncGtpBox(px);
+});
+
 // ------------------------------------------------------------------ segmented controls
 function segValue(name) { const b = $(`[data-name="${name}"] .on`); return b ? b.dataset.v : null; }
 $$('.seg, .cards').forEach((g) => g.addEventListener('click', (e) => {
@@ -552,7 +597,7 @@ $('#stlForm').onsubmit = async (e) => {
   else if (fs !== 'mix') fs = +fs;
   const params = {pairs: selectedPairs('stl'), direction: segValue('direction'), frame_size: fs, mix: fs === 'mix' ? mixRows() : undefined, rate_value: +$('#rateValue').value,
     rate_unit: $('#rateUnit').value, duration: +$('#duration').value, flows: +$('#flows').value,
-    latency: $('#latency').checked, ...pktOpts('stl')};
+    latency: $('#latency').checked, ...pktOpts('stl'), gtp: gtpBoxParams('stlGtp')};
   await startTest('stl', params, $('#stlMsg'));
 };
 $('#astfForm').onsubmit = async (e) => {
@@ -1216,7 +1261,7 @@ $('#soakForm').onsubmit = async (e) => {
   const fs = $('#soakSize').value;
   const params = {traffic: tr, hours: +$('#soakHours').value, pairs: selectedPairs('soak')};
   if (tr === 'packets') Object.assign(params, {direction: segValue('soakdir'), frame_size: fs === 'imix' ? 'imix' : +fs,
-    rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null, ...pktOpts('soak')});
+    rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null, ...pktOpts('soak'), gtp: gtpBoxParams('soakGtp')});
   else Object.assign(params, {profile: segValue('soakprofile'), cps: +$('#soakCps').value, conn_ok_pct: +$('#soakConnOk').value,
     client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()});
   SOAK = {minutes: [], events: []};

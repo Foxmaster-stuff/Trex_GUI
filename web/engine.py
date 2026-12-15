@@ -993,16 +993,43 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             raise ValueError("Number of flows must be between 1 and 60000")
         latency = bool(prm.get("latency", True))
         opts = self._pkt_opts(prm, dirs)
+        gtp = self._gtp_opts(prm.get("gtp"), dirs, opts)
+        if gtp:                                           # inside GTP-U tunnels: the tunnels spread the traffic
+            opts["gtp"], flows = gtp, 1
+            latency = latency and gtp["setup"] == "transport"
         mix = self._fit_mix(mix, dirs, opts)
         streams, avg_l2 = self._stream_rates(dirs, mix, unit, value)
+        summary = dict({"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size", 64),
+                        "rate_value": value, "mix": [[s, w] for s, w in mix], "avg_size": round(avg_l2, 1),
+                        "rate_unit": unit, "duration": duration, "flows": flows, "latency": latency},
+                       **self._pkt_summary(opts, dirs))
+        if gtp:
+            drop = "upf" if gtp["setup"] == "transport" else "dl_teid"
+            summary["gtp"] = dict(((k, v) for k, v in gtp.items() if k != drop), ue_range=gtpu.ue_range(gtp))
         return {
             "dirs": dirs, "pairs": pairs, "mix": mix, "streams": streams, "duration": duration, "flows": flows,
-            "latency": latency, "pkt": opts,
-            "summary": dict({"direction": direction, "pairs": pairs, "frame_size": prm.get("frame_size", 64),
-                             "rate_value": value, "mix": [[s, w] for s, w in mix], "avg_size": round(avg_l2, 1),
-                             "rate_unit": unit, "duration": duration, "flows": flows, "latency": latency},
-                            **self._pkt_summary(opts, dirs)),
+            "latency": latency, "pkt": opts, "summary": summary,
         }
+
+    def _gtp_opts(self, gp, dirs, opts):
+        """The GTP-U tunnel settings of a traffic blast or long test (None: plain packets). Checks the ports."""
+        if not gp:
+            return None
+        if not isinstance(gp, dict):
+            gp = {}
+        if opts.get("ipv6"):
+            raise ValueError("Inside GTP-U tunnels the test traffic is IPv4 for now: choose IPv4")
+        g = gtpu.settings(gp)
+        used = sorted({p for d in dirs for p in d})
+        for p in used:
+            if not self.port_cfg[p].get("ip"):
+                raise ValueError("Port %d has no IPv4 address. Add one under Change port settings." % p)
+        if g["setup"] == "upf":
+            l2 = [p for p in used if self.port_cfg[p]["mode"] != "L3"]
+            if l2:
+                raise ValueError("With a UPF, both ports must be set to Router (L3) under Change port settings, with the "
+                                 "UPF (or a router in front of it) as gateway: port %d is not" % l2[0])
+        return g
 
     def _plan_qos(self, prm):
         """Priority classes (DSCP) next to normal traffic; checks that priority traffic is not lost or delayed."""

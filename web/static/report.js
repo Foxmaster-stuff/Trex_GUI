@@ -97,6 +97,12 @@ function barChart(rows) {
 
 // ------------------------------------------------------------------ sections per test type
 function txPorts(p) { const d = dirName(p.direction); return (p.pairs || [0]).flatMap((k) => d === 'ab' ? [2 * k] : d === 'ba' ? [2 * k + 1] : [2 * k, 2 * k + 1]); }
+function gtpRows(g) {
+  const upf = g.setup === 'upf';
+  return [['Inside GTP-U', upf ? `to the UPF: uplink tunnels to its N3 address ${g.upf}, inner packets out on N6; downlink plain packets to the UEs` : 'tunnels through the device (both sides send and receive GTP-U; the first port of each pair is the radio side)'],
+    ['Tunnels', `${int(g.tunnels)}: UE addresses ${g.ue_range}, uplink TEIDs from ${int(g.teid)}${!upf && g.dl_teid ? `, downlink TEIDs from 0x${Number(g.dl_teid).toString(16).toUpperCase()}` : ''}`
+      + `${g.server ? `, server ${g.server}` : ''}; outer UDP source port ${g.spread ? 'varied' : '2152'}`]];
+}
 function settings(kind, p) {
   const rows = [];
   if (kind === 'stl') {
@@ -104,7 +110,9 @@ function settings(kind, p) {
     rows.push(['Packet size', size]);
     if (p.mix && p.mix.length > 1) { const tot = p.mix.reduce((a, m) => a + m[1], 0); rows.push(['Packet mix', p.mix.map(([s, w]) => `${s} B: ${num(100 * w / tot, 1)} %`).join(', ')]); }
     rows.push(['Speed per sending port', `${p.rate_value} ${{percent: '% of line rate', gbps: 'Gbit/s', mpps: 'million packets/s'}[p.rate_unit]}`]);
-    rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)], ['Flows', int(p.flows)], ['Delay measured', p.latency ? 'Yes' : 'No']);
+    rows.push(['Direction', dirText(p)], ['Duration', secs(p.duration)]);
+    if (!p.gtp) rows.push(['Flows', int(p.flows)]);
+    rows.push(['Delay measured', p.latency ? 'Yes' : p.gtp && p.gtp.setup === 'upf' ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
   } else if (kind === 'rfc2544') {
     rows.push(['Packet sizes', (p.sizes || []).map((x) => x + ' B').join(', ')], ['Direction', dirText(p)], ['Flows', int(p.flows)],
       ['Step lengths', p.strict ? 'Strict RFC 2544 times (section 24): 60 s per throughput and frame-loss step, 120 s per delay step, every burst length 50 times'
@@ -270,6 +278,7 @@ function settings(kind, p) {
     const vl = Object.entries(p.vlans || {});
     if (vl.length) rows.push(['VLAN tags', vl.map(([port, t]) => `port ${port}: ${t.length === 2 ? `${t[0]} / ${t[1]} (QinQ)` : t[0]}`).join(', ')]);
   }
+  if ((kind === 'stl' || kind === 'soak') && p.gtp) rows.push(...gtpRows(p.gtp));
   if ((p.pairs || []).length) rows.push(['Port pairs', pairsText(p)]);
   return `<table class="kv"><tbody>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>`;
 }

@@ -206,6 +206,13 @@
   <tr><th>Direction</th><td>Port 0 → 1, port 1 → 0, or both ways at the same time (each direction at the full speed you set).</td></tr>
   <tr><th>Flows</th><td>Each flow uses a different UDP source port (default 100). Devices spread flows over their CPU cores, so more flows usually give a fairer result. Use 1 to test a single connection.</td></tr>
   <tr><th>IP version, DSCP</th><td>IPv4 or IPv6 (IPv6 packets are at least 66&nbsp;B; 78&nbsp;B is the usual smallest), and a DSCP value to mark every packet (46 = voice, 34 = video, 0 = normal).</td></tr>
+  <tr id="blast-gtp"><th>Inside GTP-U tunnels</th><td>For the mobile user plane (N3 / S1-U): every packet travels in a GTP-U tunnel, the first port of the pair being the radio side (gNB / eNB).
+    Tunnel <i>n</i> has the first TEID + <i>n</i> and the first UE address + <i>n</i>; the traffic spreads evenly over all tunnels (instead of over flows).
+    <b>Tunnels through the device</b>: both ports send and receive GTP-U, for a router, firewall or transport network on the path; delay is measured.
+    <b>The device is the UPF</b>: uplink tunnels go to the UPF's N3 address and come out on N6 as plain packets, downlink plain packets to the UE addresses come back in tunnels;
+    the UPF needs a session per tunnel beforehand (the tester speaks no PFCP), both ports must be in Router mode, and delay is not measured. The tunnel adds 36&nbsp;B:
+    the packet size is the size on the tunnel side, at least 82&nbsp;B, and in mixes the smallest packets become 82&nbsp;B. IPv4 only. The settings are those of the
+    <a href="#gtpu">GTP-U test</a>, which finds the highest speed per packet size and the most tunnels.</td></tr>
 </table>
 <p><b>Reading the result:</b> sent, received and lost packets per direction, average speeds, and the delay: lowest, average, highest, the delay 99&nbsp;% and 99.9&nbsp;% of packets stayed within, and jitter.
   <i>No packets lost</i> passes; any loss fails, except a tiny loss (less than 1 in 100,000), which is a warning because it is often caused by the device's own control traffic.</p>
@@ -563,6 +570,8 @@
   <tr><th>Traffic</th><td><b>Packets at a steady speed</b> finds loss, delay spikes and link drops (switches, routers, firewalls).
     <b>Real connections</b> finds connection failures over time, for example a firewall's session table filling up or leaking.</td></tr>
   <tr><th>Speed</th><td>Use a speed the device handles without loss in a short test, for example 80&nbsp;% of what the traffic blast or sweep found.</td></tr>
+  <tr><th>Inside GTP-U tunnels</th><td>Packets can travel in GTP-U tunnels for hours or days, through a transport device or into a UPF, with the same settings as
+    <a href="#blast-gtp">in the traffic blast</a>: for example to watch a UPF keep thousands of sessions forwarding overnight.</td></tr>
   <tr><th>When is a minute a problem?</th><td>Any lost packet (or more than the allowed %); optionally an average delay above a limit; or too few connections succeeding.
     Packets still on their way when a minute is counted are not counted as lost.</td></tr>
   <tr><th>Alerts</th><td>A message by e-mail or chat when a problem starts and when it is back to normal (see <a href="#alerts">Alerts</a>).</td></tr>

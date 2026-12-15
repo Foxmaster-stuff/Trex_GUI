@@ -305,6 +305,29 @@ class Pages(unittest.TestCase):
         self.assertIn("compare with care", text)                  # different kinds of tests
         self.assertNoErrors("comparing many results")
 
+    def test_2_blast_inside_gtp(self):
+        """The traffic blast's GTP-U block: what the form sends, and that the result names the tunnels."""
+        self.open("/")
+        text = self.dt.js(r"""(async () => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          document.querySelector('[data-tab="stl"]').click(); await sleep(150);
+          document.querySelector('[data-name="stlmode"] [data-v="blast"]').click(); await sleep(100);
+          document.querySelector('[data-name="frame_size"] [data-v="512"]').click();
+          const on = document.getElementById('stlGtpOn'); on.click(); await sleep(100);
+          if (document.getElementById('stlGtpIn').hidden) throw new Error('the tunnel settings stay hidden');
+          document.getElementById('stlGtpTunnels').value = '300';
+          document.getElementById('stlStart').click();
+          for (let i = 0; i < 60; i++) {
+            await sleep(250);
+            if (S && S.test && S.test.saved) { on.click(); return S.test.title || ''; }
+          }
+          throw new Error('no result: ' + document.getElementById('stlMsg').textContent);
+        })()""")
+        p = self.engine.test["params"]
+        self.assertEqual((p["gtp"]["tunnels"], p["gtp"]["setup"], p["flows"]), (300, "transport", 1))
+        self.assertIn("inside GTP-U, 300 tunnels", text)
+        self.assertNoErrors("a blast inside GTP-U")
+
     def test_4_strict_rfc_times(self):
         self.open("/")
         out = self.dt.js(r"""(async () => {

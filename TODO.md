@@ -60,7 +60,7 @@ These need checking once cables or a device under test are connected.
 
 ## Ideas: mobile networks (telco)
 TRex tests the user plane only: it cannot hold GTP-C, PFCP, S1AP/NGAP (SCTP) or Diameter sessions, only replay captured signalling.
-- [x] **GTP-U throughput and tunnel scale** (1.34.0): per-size throughput search and tunnel scale, through a transport device or into a UPF. Still to do: run it against a real UPF / N3 path; GTP-U in the traffic blast, RFC 2544 and long test; IPv6 outer and inner; GTP-U echo answers.
+- [x] **GTP-U throughput and tunnel scale** (1.34.0): per-size throughput search and tunnel scale, through a transport device or into a UPF. Still to do: run it against a real UPF / N3 path; GTP-U in RFC 2544 (the traffic blast and long test have it since 1.43.0); IPv6 outer and inner; GTP-U echo answers.
 - [ ] **Real subscriber traffic in GTP-U:** the realistic traffic mixes inside GTP-U, one tunnel per emulated subscriber (TRex ASTF tunnel mode, runs in software mode: check the speed on the tester first).
 - [x] **GTP-U MTU and fragmentation** (1.35.0): largest user packet in one piece, what happens above it, and what fragmenting costs. Still to do: run it on a real N3 path; IPv6 (56 B of tunnel headers).
 - [ ] **GTP protection checks:** unknown TEIDs, wrong message types, malformed headers, tunnel in tunnel must be dropped while good traffic keeps flowing; pass/fail per kind.
