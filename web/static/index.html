@@ -1006,11 +1006,14 @@
         <div class="cards stack" data-name="rtest">
           <button type="button" data-v="scale" class="on"><b>Route scale</b><small>Announces 1,000, then 10,000, 50,000 … prefixes: how long until traffic reaches every one, how many routes per second the router installs, and how many it forwards at most</small></button>
           <button type="button" data-v="converge"><b>Convergence</b><small>A primary and a backup peer announce the same prefixes. The primary withdraws its routes, closes its session or goes silent: how long until all traffic takes the backup, and what returning costs</small></button>
+          <button type="button" data-v="flap"><b>Route flapping</b><small>A block of routes is withdrawn and announced again and again, next to stable routes with traffic: does the churn cost the stable routes anything, and does the session stay up?</small></button>
         </div>
       </div>
       <div class="field">
         <label>Protocol</label>
         <div class="seg" data-name="rproto"><button type="button" data-v="bgp" class="on">BGP</button><button type="button" data-v="ospf">OSPF</button></div>
+        <div class="seg" data-name="ripver" style="margin-top:8px"><button type="button" data-v="4" class="on">IPv4</button><button type="button" data-v="6">IPv6</button></div>
+        <p class="help r-v6" hidden>IPv6: BGP over IPv6 or OSPFv3, IPv6 prefixes and traffic. Both ports need an IPv6 address under <i>Change port settings</i>; the router's MAC address still comes from its IPv4 gateway address, and BIRD keeps an IPv4 address for its router ID.</p>
       </div>
       <p class="help" id="routeTopo"></p>
 
@@ -1041,16 +1044,29 @@
           <div class="chips"><button type="button" data-rmax="100000">100k</button><button type="button" data-rmax="500000">500k</button><button type="button" data-rmax="1000000">1M</button><button type="button" data-rmax="2000000">2M</button></div></div>
         <p class="help" id="rSteps"></p>
       </div>
-      <div class="field r-conv" hidden>
-        <label for="rRoutes">Routes</label>
-        <div class="row"><input type="number" id="rRoutes" value="10000" min="1" max="2000000" style="width:130px"><span class="unit">announced by both peers</span></div>
+      <div class="field r-routes" hidden>
+        <label for="rRoutes" id="rRoutesL">Routes</label>
+        <div class="row"><input type="number" id="rRoutes" value="10000" min="1" max="2000000" style="width:130px"><span class="unit" id="rRoutesU">announced by both peers</span></div>
+      </div>
+      <div class="field r-flap" hidden>
+        <label for="rFlapRoutes">Flapping routes</label>
+        <div class="row"><input type="number" id="rFlapRoutes" value="1000" min="1" max="200000" style="width:110px"><span class="unit">routes, withdrawn and announced again</span></div>
+        <div class="row" style="margin-top:8px"><span class="unit">every</span><input type="number" id="rFlapPeriod" value="10" min="2" max="3600" style="width:70px"><span class="unit">s, for</span>
+          <input type="number" id="rDuration" value="120" min="10" max="86400" style="width:80px"><span class="unit">s in all</span></div>
+        <p class="help">Half the period announced, half withdrawn. Traffic goes only to the stable routes: anything lost is what the churn costs routes that never changed. Route flap damping on the router may hold the flapping routes back; that does not count against it.</p>
       </div>
       <div class="field r-conv check" hidden>
         <label>Failures to test, one after the other</label>
         <label><input type="checkbox" id="rEvWithdraw" checked> The primary withdraws its routes <span class="muted">(a policy change)</span></label>
         <label><input type="checkbox" id="rEvClose" checked> The primary closes its session <span class="muted">(BGP notification / OSPF flushes its routes)</span></label>
-        <label><input type="checkbox" id="rEvSilent" checked> The primary goes silent <span class="muted">(a dead peer: only the hold or dead timer notices)</span></label>
+        <label><input type="checkbox" id="rEvSilent" checked> The primary goes silent <span class="muted">(a dead peer: only the hold or dead timer notices, or BFD)</span></label>
         <p class="help">Each failure: steady traffic, the failure, until every prefix arrives via the backup, then the primary comes back. As in RFC 7747, traffic still sent the old way counts as lost: in a real failure that way is gone.</p>
+      </div>
+      <div class="field r-conv check" hidden>
+        <label><input type="checkbox" id="rBfd"> Use BFD <span class="muted">(fast failure detection)</span></label>
+        <div class="row r-bfd" hidden><span class="unit">every</span><input type="number" id="rBfdMs" value="100" min="10" max="10000" style="width:80px"><span class="unit">ms, down after</span>
+          <input type="number" id="rBfdMult" value="3" min="2" max="255" style="width:60px"><span class="unit">missed</span></div>
+        <p class="help r-bfd" hidden>A silent primary is then noticed in about the interval × the multiplier instead of the hold or dead time. The router must run BFD towards both tester addresses. To let BFD reach BIRD, everything the tester receives also goes through software, so the traffic is limited to 100,000 packets per second.</p>
       </div>
 
       <details class="adv">
@@ -1058,13 +1074,13 @@
         <div class="field">
           <label for="rPrefix">First prefix</label>
           <input id="rPrefix" value="20.0.0.0/24" style="width:180px">
-          <p class="help">The prefixes follow on from it (20.0.0.0/24, 20.0.1.0/24, …). Traffic goes to the .1 address of each.</p>
+          <p class="help" id="rPrefixHelp">The prefixes follow on from it (20.0.0.0/24, 20.0.1.0/24, …). Traffic goes to the .1 address of each.</p>
         </div>
         <div class="field">
           <label for="rNode">The tester's routing address <span class="muted">(optional)</span></label>
           <div class="row"><input id="rNode" placeholder="automatic" style="width:160px"><span class="unit">/</span><input type="number" id="rSubnet" value="24" min="8" max="30" style="width:60px">
             <span class="unit">router</span><input id="rNeighbor" placeholder="the port's gateway" style="width:160px"></div>
-          <p class="help">BIRD gets its own address next to the port's (by default the port's address + 1), with its own MAC address.</p>
+          <p class="help">BIRD gets its own address next to the port's (by default the port's address + 1), with its own MAC address. <span class="r-v6" hidden>For IPv6 these are IPv6 addresses and the IPv6 prefix length; the router's default is the network's ::1.</span></p>
         </div>
         <div class="field r-conv" hidden>
           <label for="rBackup">The backup peer's address <span class="muted">(optional)</span></label>

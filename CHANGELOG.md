@@ -9,6 +9,23 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.37.0 (2026-12-15): routing over IPv6, BFD and route flapping
+
+**Added**
+- **IPv6 routing tests.** Choose IPv6 next to the protocol: BGP over IPv6 or OSPFv3, IPv6 prefixes (from 2001:db8:1000::/64)
+  and IPv6 traffic to every prefix. Both ports need an IPv6 address under *Change port settings*.
+- **BFD in the convergence test.** The peers run BFD (default every 100 ms, down after 3 missed), so a silent primary
+  is noticed in a fraction of a second instead of after the hold or dead time. To let BFD through to the routing
+  software, everything the tester receives then also goes through software, so the traffic is limited to
+  100,000 packets per second.
+- **Route flapping test.** Stable routes with traffic, and a block of other routes withdrawn and announced again and
+  again. It shows whether the churn costs the stable routes any traffic (per second, with the worst second) and
+  whether the BGP session stays up.
+
+**Note:** checked with a second BIRD acting as the router: BGP over IPv6 and OSPFv3 come up, withdrawing and flapping
+work, and BFD noticed a silent peer in 0.3 to 0.7 seconds instead of 5 to 8. TRex's offline simulator confirmed the
+IPv6 traffic. Still not run against a real router.
+
 ## 1.36.0 (2026-12-13): routing tests (BGP and OSPF)
 
 **Added**

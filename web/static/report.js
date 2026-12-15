@@ -198,15 +198,16 @@ function settings(kind, p) {
     if (p.scale) rows.push(['Tunnel scale', `${p.scale_size} B at ${p.scale_rate} % of the line, ${secs(p.scale_trial)} per step, 1,000 tunnels and 4 times more each step up to ${int(p.scale_max)}, then narrowed in`]);
     rows.push(['Allowed loss', p.tolerance ? p.tolerance + ' %' : 'None'], ['Delay measured', p.latency && !upf ? 'Yes' : upf ? 'No (the UPF adds and removes the header TRex times)' : 'No']);
   } else if (kind === 'routing') {
-    const bgp = p.protocol !== 'ospf', conv = p.test === 'converge';
-    rows.push(['Test', conv ? 'convergence: a primary and a backup peer, the primary fails' : 'route scale: more and more prefixes, until traffic does not reach every one'],
-      ['Protocol', bgp ? `BGP: tester AS ${p.local_as}, router AS ${p.peer_as}${p.local_as === p.peer_as ? ' (iBGP)' : ' (eBGP)'}, hold time ${p.hold} s${p.password ? ', TCP MD5 password' : ''}`
-        : `OSPF area ${esc(p.area)}, hello ${p.hello} s, dead ${p.dead} s, ${p.net_type === 'ptp' ? 'point-to-point' : 'broadcast'}; the routes are external (E2)`],
-      ['Ports', `port ${p.traffic_port} sends the traffic; BIRD on port ${p.routing_port} at ${esc(p.node)}/${p.subnet}, router ${esc(p.neighbor)}${conv ? `; backup peer on port ${p.traffic_port} at ${esc(p.backup)}, router ${esc(p.backup_neighbor)}` : ''}`],
-      ['Prefixes', `/${p.plen} from ${esc(p.prefix)}, traffic to the .1 address of each`],
-      [conv ? 'Routes' : 'Steps', conv ? int(p.routes) : (p.steps || []).map((x) => int(x)).join(', ')]);
+    const bgp = p.protocol !== 'ospf', conv = p.test === 'converge', flap = p.test === 'flap', v6 = String(p.ipver) === '6';
+    rows.push(['Test', conv ? 'convergence: a primary and a backup peer, the primary fails' : flap ? 'route flapping: a block of routes withdrawn and announced again and again, traffic to stable routes'
+      : 'route scale: more and more prefixes, until traffic does not reach every one'],
+      ['Protocol', bgp ? `BGP${v6 ? ' over IPv6' : ''}: tester AS ${p.local_as}, router AS ${p.peer_as}${p.local_as === p.peer_as ? ' (iBGP)' : ' (eBGP)'}, hold time ${p.hold} s${p.password ? ', TCP MD5 password' : ''}`
+        : `${v6 ? 'OSPFv3' : 'OSPF'} area ${esc(p.area)}, hello ${p.hello} s, dead ${p.dead} s, ${p.net_type === 'ptp' ? 'point-to-point' : 'broadcast'}; the routes are external (E2)`],
+      ['Ports', `port ${p.traffic_port} sends the traffic; BIRD on port ${p.routing_port} at ${esc(p.node)}/${v6 ? p.subnet6 : p.subnet}, router ${esc(p.neighbor)}${conv ? `; backup peer on port ${p.traffic_port} at ${esc(p.backup)}, router ${esc(p.backup_neighbor)}` : ''}`],
+      ['Prefixes', `/${p.plen} from ${esc(p.prefix)}, traffic to the ${v6 ? '::1' : '.1'} address of each`],
+      [conv ? 'Routes' : flap ? 'Routes' : 'Steps', conv ? int(p.routes) : flap ? `${int(p.routes)} stable; ${int(p.flap_routes)} flapping, every ${p.flap_period} s, for ${secs(p.duration)}` : (p.steps || []).map((x) => int(x)).join(', ')]);
     if (conv) rows.push(['Failures', (p.events || []).map((e) => ({withdraw: 'the primary withdraws its routes', close: 'it closes its session', silent: 'it goes silent'})[e] || e).join('; ')],
-      ['Before each failure', `${secs(p.steady)} of steady traffic`]);
+      ['Before each failure', `${secs(p.steady)} of steady traffic`], ['BFD', p.bfd ? `on: every ${p.bfd_ms} ms, down after ${p.bfd_mult} missed (${num(p.bfd_ms * p.bfd_mult / 1000, 2)} s)` : 'off']);
     rows.push(['Traffic', `${int(p.pps)} packets/s of ${p.size} B`], ['Longest wait', `${secs(p.wait)} per step`]);
   } else if (kind === 'gtpmtu') {
     const upf = p.setup === 'upf', way = {ab: 'uplink only', ba: 'downlink only', '0to1': 'uplink only', '1to0': 'downlink only'}[p.direction] || 'uplink and downlink';
@@ -373,6 +374,19 @@ function routeSection(p, r) {
       <line x1="40" x2="690" y1="${Y(1)}" y2="${Y(1)}" stroke="#ccc" stroke-dasharray="3 3"/><line x1="40" x2="690" y1="${Y(0)}" y2="${Y(0)}" stroke="#ccc"/>${pl(1, '#2b5fd9')}${pts.some((y) => y[3] != null) ? pl(3, '#1f8a46') : ''}
       <text x="690" y="126" font-size="10" text-anchor="end">${secs(t1)}</text></svg>`; };
   let o = r.connect ? `<p class="note">${p.protocol === 'ospf' ? 'OSPF' : 'BGP sessions up'}${r.connect.secs ? ` after ${secs(r.connect.secs)}` : ''}; traffic to the first prefix arrived after ${secs(r.connect.first_route_s)}.</p>` : '';
+  if (p.test === 'flap') {
+    const f = r.flap;
+    if (!f) return o;
+    o += `<table class="kv"><tbody>
+      <tr><th>Flaps</th><td>${int(f.flaps)} × ${int(f.flap_routes)} routes withdrawn and announced again, every ${f.period} s, in ${secs(f.secs)}: ${int(f.updates)} route updates</td></tr>
+      <tr><th>Stable routes' traffic</th><td><b>${f.lost ? `<span class="worse">${int(f.lost)} of ${int(f.sent)} packets lost (${f.loss_pct} %)</span>` : `no loss (${int(f.sent)} packets)`}</b></td></tr>
+      <tr><th>Seconds with loss</th><td>${f.bad_secs}${f.lost ? `; the worst second delivered ${pct(100 * f.worst)}` : ''}</td></tr>
+      <tr><th>Session</th><td>${f.drops && f.drops.length ? `<span class="worse">went down after ${secs(f.drops[0].at)}: ${esc(f.drops[0].state)}</span>` : p.protocol === 'ospf' ? 'OSPF: not checked' : 'stayed up'}</td></tr>
+      </tbody></table>${tl(r.flap_timeline || [])}
+      <p class="note">Traffic goes only to the ${int(f.routes)} stable prefixes, at ${int(p.pps)} packets/s, so anything lost is what the flapping cost routes that never changed.
+      Route flap damping on the router may hold the flapping routes back; that is not counted here.</p>`;
+    return o;
+  }
   if (p.test !== 'converge') {
     const st = r.steps || [];
     o += `<table><thead><tr><th class="n">Routes</th><th class="n">Added</th><th class="n">Every prefix reached after</th><th class="n">Installed per second</th><th class="n">Best share</th><th>Result</th></tr></thead><tbody>
@@ -390,7 +404,7 @@ function routeSection(p, r) {
         <tr><th>The primary back</th><td>${b.back ? `all traffic the primary way after ${secs(b.moved)}, ${b.lost ? `<span class="worse">${int(b.lost)} packets lost</span>` : 'no loss'}` : b.note || 'not completely'}</td></tr>
         </tbody></table>${tl(f.timeline)}`; });
     o += `<p class="note">Blue: the traffic that counts as arriving (during the failure only the backup way); green: the traffic arriving the primary way. Traffic still sent the old way counts as lost, as in RFC 7747, because in a real failure that way would be gone.
-      The clock starts when BIRD has acted. A silent primary is only noticed when the router's hold or dead timer runs out.</p>`;
+      The clock starts when BIRD has acted. A silent primary is only noticed when the router's hold or dead timer runs out${p.bfd ? ', or here BFD' : ''}.</p>`;
   }
   return o;
 }

@@ -182,7 +182,7 @@
     <tr><td>How does a firewall handle real users' connections?</td><td><a href="#astf">Realistic traffic</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>How many new connections per second, or open connections, can it handle?</td><td><a href="#limits">Connection limits</a></td><td>Realistic traffic tab</td></tr>
     <tr><td>Does it stay stable overnight or over a weekend?</td><td><a href="#soak">Long test</a></td><td>Long test tab</td></tr>
-    <tr><td>How many BGP or OSPF routes does a router really forward, and how fast does it install them? How fast does it switch to a backup path when a peer fails?</td><td><a href="#routing">Routing: BGP and OSPF</a></td><td>Routing tab</td></tr>
+    <tr><td>How many BGP or OSPF routes does a router really forward, and how fast does it install them? How fast does it switch to a backup path when a peer fails (with or without BFD)? Does route churn hurt it?</td><td><a href="#routing">Routing: BGP and OSPF</a></td><td>Routing tab</td></tr>
     <tr><td>Quick yes/no after cabling or a change, or a standard acceptance run.</td><td><a href="#suites">Test suites</a></td><td>Test suites tab</td></tr>
     <tr><td>Several different tests in a row, for example overnight, with one message at the end.</td><td><a href="#queue">The queue</a></td><td>＋ Add to queue on any tab</td></tr>
     <tr><td>Did the new firmware make anything worse?</td><td><a href="#versions">Compare versions</a></td><td>Saved results tab</td></tr>
@@ -486,7 +486,7 @@
 <!-- ===================================================================== -->
 <h2 id="routing">19. Routing: BGP and OSPF</h2>
 <p><b>Answers:</b> how many routes does a router really forward (in its forwarding table, not only learned), how fast does it install and remove them,
-  and how long does traffic take to move to a backup path when a peer fails?</p>
+  how long does traffic take to move to a backup path when a peer fails, and does route churn hurt the routes that do not change? For IPv4 and IPv6.</p>
 <p><b>How it works:</b> TRex includes the BIRD routing daemon. In the routing tests BIRD gets its own address and MAC address on the second port of the pair
   (by default the port's address + 1) and talks BGP or OSPF to the router under test. It announces prefixes from the first prefix you give (default 20.0.0.0/24, 20.0.1.0/24, …),
   with itself as next hop. The first port sends traffic to the .1 address of every announced prefix, evenly, with the router as its gateway, so the share of the traffic
@@ -501,8 +501,16 @@
     announce the same prefixes; the backup's AS path is 3 longer (BGP) or its external metric higher (OSPF), so the router prefers the primary. With steady traffic,
     the primary then <b>withdraws its routes</b>, <b>closes its session</b> (a BGP notification; OSPF flushes its routes) or <b>goes silent</b> (a dead peer: the router only
     notices when its hold or dead timer runs out). Measured: when all traffic arrives the backup way, and the average outage per prefix (packets not arriving the backup way ÷ the packet rate).
-    Then the primary comes back, and any loss on the way back is shown. As in RFC 7747, traffic the router still sends the old way during a failure counts as lost: in a real failure that way would be gone.</td></tr>
+    Then the primary comes back, and any loss on the way back is shown. As in RFC 7747, traffic the router still sends the old way during a failure counts as lost: in a real failure that way would be gone.
+    <br><b>BFD</b> (optional): the peers also run BFD (default every 100 ms, down after 3 missed), so a silent primary is noticed in a fraction of a second instead of the hold or dead time.
+    The router must run BFD towards both tester addresses. TRex can only let BFD's packets through to BIRD by sending everything it receives through software as well, so with BFD the traffic is limited to 100,000 packets per second.</td></tr>
+  <tr><th>Route flapping</th><td>Stable routes with traffic, plus a block of other routes withdrawn and announced again every half period (default 1,000 routes every 10 s for 2 minutes).
+    The traffic goes only to the stable routes: anything lost is what the churn cost routes that never changed. Also shown: whether the BGP session stayed up.
+    Route flap damping on the router may hold the flapping routes back; that does not count against it.</td></tr>
 </table>
+<p><b>IPv6:</b> choose IPv6 next to the protocol. The test then runs BGP over IPv6 (IPv6 unicast) or OSPFv3, announces IPv6 prefixes (default 2001:db8:1000::/64 onwards, /16 to /64)
+  and sends IPv6 traffic to the ::1 address of each. Both ports need an IPv6 address under <i>Change port settings</i>; the router's default address is the network's ::1.
+  The ports still need their IPv4 address and gateway: the router's MAC address comes from it, and BIRD uses an IPv4 address as its router ID.</p>
 <p><b>Setting up the router:</b> both ports must be <i>Router (L3)</i> under <i>Change port settings</i>, with the router under test as gateway. The page shows what the router needs:</p>
 <ul>
   <li><b>BGP:</b> a neighbour at BIRD's address with the tester's AS (default 65001; the same AS as the router makes it iBGP), and for the convergence test a second
@@ -515,7 +523,7 @@
   traffic moved, the outage per prefix, and the way back. The live chart shows the share of traffic arriving over time. Key numbers: routes forwarded, routes installed per second,
   and the convergence time per failure.</p>
 <p class="tip">Use a prefix range the router does not otherwise know, and turn off any default route towards the tester's side, or traffic to prefixes the router has not installed yet
-  may still find its way and look like forwarding. IS-IS is not available: BIRD does not speak it.</p>
+  may still find its way and look like forwarding. IS-IS is not available: BIRD does not speak it. With OSPF, the time for the primary to come back after a withdraw includes the tester's own BIRD forming the adjacency again (often 10 to 20 seconds).</p>
 
 <h2 id="suites">20. Test suites</h2>
 <p>A suite runs several tests one after the other and gives one pass/fail report. Pick one and press <i>Start</i>.</p>
@@ -659,7 +667,7 @@
     <tr><td><code>GET /api/pcaps</code>, <code>POST /api/pcaps/upload?name=…</code></td><td>List capture files; upload one (raw file, <code>Content-Type: application/octet-stream</code>).</td></tr>
   </tbody>
 </table>
-<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale and convergence),
+<p>Test kinds for <code>kind</code>: <span id="kinds"><code>stl</code> (traffic blast), <code>qos</code>, <code>failover</code>, <code>replay</code>, <code>y1564</code>, <code>sweep</code>, <code>burst</code>, <code>rfc2544</code>, <code>mac</code> (MAC table), <code>vlan</code> (VLAN separation), <code>gtpu</code> (GTP-U), <code>gtpmtu</code> (GTP-U MTU and fragmentation), <code>routing</code> (BGP / OSPF route scale, convergence and flapping, IPv4 or IPv6),
   <code>astf</code> (realistic traffic), <code>cpsmax</code>, <code>concmax</code>, <code>soak</code> (long test), <code>suite</code></span>. The simplest way to get the right <code>params</code>:
   set the test up on the page and save it as a template, then use <code>template</code> with its name; or run it once and use <code>from_result</code> with its id.</p>
 

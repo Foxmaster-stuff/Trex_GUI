@@ -341,6 +341,8 @@ FAKE_ROUTER = {"rate": 20000.0,        # routes installed in the forwarding tabl
                "reconnect": 6.0,       # seconds until a silent primary's session is back once it reappears
                "established": True,    # False: BGP never comes up
                "accept": True}         # False: the session is up but the routes are not used
+FAKE_ROUTER.update(churn_dip=0.0,        # share of the stable prefixes' traffic lost for 0.5 s after each flap
+                   flap_drop=None)       # the BGP session drops after this many flap updates (e.g. damping / CPU)
 FAKE_ROUTER_DEFAULT = dict(FAKE_ROUTER)
 
 
@@ -358,6 +360,7 @@ class FakeRouter:
         self.cur = 0.0                                        # prefixes [0, cur) go the primary way
         self.lost_at, self.back_at = None, None               # the primary stops / starts counting at these times
         self.configs = []
+        self.flap, self.flap_updates, self.dip_until = None, 0, -1.0
 
     def _usable(self, who):
         n = self.routes[who]
@@ -380,17 +383,28 @@ class FakeRouter:
                 self.tx += pk
                 via_p = min(self.cur, self.n_traffic)
                 via_b = max(0.0, min(self._usable("backup"), self.n_traffic) - via_p)
-                self.rx[self.plan["b"]] += pk * via_p / self.n_traffic
-                self.rx[self.plan["a"]] += pk * via_b / self.n_traffic
+                keep = 1.0 - (FAKE_ROUTER["churn_dip"] if self.t < self.dip_until else 0.0)
+                self.rx[self.plan["b"]] += pk * via_p / self.n_traffic * keep
+                self.rx[self.plan["a"]] += pk * via_b / self.n_traffic * keep
             self.t += d
             dt -= d
 
     def config(self, text):
         import re
         self.configs.append(text)
-        n = text.count("    route ")
+        blk = re.search(r"protocol static tester_routes \{(.*?)\n\}", text, re.S)
+        n = blk.group(1).count("    route ") if blk else 0
+        fl = re.search(r"protocol static tester_flap \{(.*?)\n\}", text, re.S)
+        fl = fl.group(1).count("    route ") if fl else 0
+        if self.flap is not None and fl != self.flap:
+            self.flap_updates += abs(fl - self.flap)
+            self.dip_until = self.t + 0.5
+            if FAKE_ROUTER["flap_drop"] is not None and self.flap_updates >= FAKE_ROUTER["flap_drop"]:
+                FAKE_ROUTER["established"] = False
+        self.flap = fl
+        self.bfd = "bfd on" in text
         for who in ("primary", "backup"):
-            m = re.search(r"protocol (?:bgp|ospf v2) trex_%s \{(.*?)\n\}" % who, text, re.S)
+            m = re.search(r"protocol (?:bgp|ospf v[23]) trex_%s \{(.*?)\n\}" % who, text, re.S)
             new = "closed" if not m else "withdrawn" if "export none" in m.group(1) else "up"
             if who == "backup":
                 self.routes[who] = n if new == "up" else None
@@ -408,8 +422,9 @@ class FakeRouter:
 
     def node(self, who, present):
         self.present[who] = present
-        if who == "primary" and not present:                 # silent: noticed when the hold / dead timer runs out
-            self.lost_at = self.t + (self.g.get("hold") or self.g.get("dead"))
+        if who == "primary" and not present:                 # silent: noticed when BFD or the hold / dead timer runs out
+            det = self.g["bfd_ms"] * self.g["bfd_mult"] / 1000.0 if getattr(self, "bfd", False) else (self.g.get("hold") or self.g.get("dead"))
+            self.lost_at = self.t + det
         elif who == "primary":
             self.lost_at, self.back_at = None, self.t + FAKE_ROUTER["reconnect"]
 

@@ -12,7 +12,7 @@ F = harness.FAKE_ROUTER
 
 
 def st(**prm):
-    return R.settings(prm, "192.168.20.2", "192.168.20.1", "192.168.10.2", "192.168.10.1")
+    return R.settings(prm, "192.168.20.2", "192.168.20.1", "192.168.10.2", "192.168.10.1", "2001:db8:20::2", "2001:db8:10::2")
 
 
 class Settings(unittest.TestCase):
@@ -48,7 +48,61 @@ class Settings(unittest.TestCase):
         self.assertEqual(R.scale_steps(300000), [1000, 10000, 50000, 100000, 200000, 300000])
 
 
+class SettingsV6BfdFlap(unittest.TestCase):
+    def test_ipv6_addresses(self):
+        g = st(ipver=6, test="converge")
+        self.assertEqual((g["node"], g["neighbor"], g["backup"], g["backup_neighbor"], g["node4"], g["backup4"]),
+                         ("2001:db8:20::3", "2001:db8:20::1", "2001:db8:10::3", "2001:db8:10::1", "192.168.20.3", "192.168.10.3"))
+        self.assertEqual((g["prefix"], g["plen"]), ("2001:db8:1000::", 64))
+        first, last, step = R.targets(g, 3)
+        self.assertEqual((R.ipaddress.IPv6Address(first << 64 | 1), last - first, step), (R.ipaddress.IPv6Address("2001:db8:1000::1"), 2, 1))
+        self.assertEqual(R.targets(st(ipver=6, prefix="2001:db8:4000::/48"), 2)[2], 1 << 16)
+
+    def test_ipv6_refusals(self):
+        for prm, words in [({"ipver": 6, "prefix": "20.0.0.0/24"}, "look like 2001"), ({"ipver": 6, "prefix": "2001:db8::/80"}, "/16 to /64"),
+                           ({"ipver": 6, "prefix": "fd00::/64"}, "2000::/3"), ({"ipver": 6, "node6": "2001:db8:20::1"}, "already the router"),
+                           ({"ipver": 6, "neighbor6": "2001:db8:99::1"}, "not in the routing port"),
+                           ({"ipver": 6, "prefix": "2001:db8:20::/64"}, "include the routing port")]:
+            with self.subTest(prm=prm), self.assertRaisesRegex(ValueError, words):
+                st(**prm)
+        with self.assertRaisesRegex(ValueError, "no IPv6 address"):
+            R.settings({"ipver": 6}, "192.168.20.2", "192.168.20.1", "192.168.10.2")
+
+    def test_bfd_and_flap(self):
+        g = st(test="converge", bfd=True)
+        self.assertEqual((g["bfd"], g["bfd_ms"], g["bfd_mult"]), (True, 100, 3))
+        self.assertFalse(st(bfd=True)["bfd"], "BFD only for the convergence test")
+        with self.assertRaisesRegex(ValueError, "at most 100,000"):
+            st(test="converge", bfd=True, pps=500000)
+        f = st(test="flap")
+        self.assertEqual((f["routes"], f["flap_routes"], f["flap_period"], f["duration"]), (10000, 1000, 10, 120))
+        with self.assertRaisesRegex(ValueError, "at least one flap period"):
+            st(test="flap", flap_period=60, duration=30)
+
+
 class BirdConfig(unittest.TestCase):
+    def test_ipv6_bfd_flap(self):
+        g = st(ipver=6, test="converge", bfd=True, protocol="ospf")
+        g.update(if_primary="bird-1-0-L", if_backup="bird-0-0-L")
+        c = R.bird_config(g, 2, "up", "up")
+        self.assertIn("route 2001:db8:1000:1::/64 blackhole;", c)
+        self.assertIn("protocol ospf v3 trex_primary {", c)
+        self.assertIn('interface "bird-1-0-L" {', c, "BIRD 2.0 picks OSPFv3 interfaces by name")
+        self.assertIn("router id 192.168.10.3;", c)
+        self.assertIn("protocol bfd {", c)
+        self.assertEqual(c.count("bfd on;"), 2)
+        b = R.bird_config(st(ipver=6, test="converge", bfd=True), 1, "up", "up")
+        self.assertIn("neighbor 2001:db8:20::1 as 65000;", b)
+        self.assertIn("    ipv6 { import none; export", b)
+        self.assertIn("    bfd on;", b)
+        f = R.bird_config(st(test="flap"), 2, "up", None, 2)
+        self.assertIn("protocol static tester_flap {\n    ipv4;\n    route 20.0.2.0/24 blackhole;\n    route 20.0.3.0/24 blackhole;", f)
+        self.assertIn('proto != "tester_flap"', f)
+
+    def test_windows(self):
+        smp = [(0, 0, 0), (0.5, 50, 50), (1.0, 100, 90), (1.5, 150, 140), (2.0, 200, 190)]
+        self.assertEqual(R.windows(smp), [(0, 0.9), (1.0, 1.0)])
+
     def test_bgp(self):
         g = st(test="converge", routes=3, password="s3cret")
         both = R.bird_config(g, 3, "up", "up")
@@ -165,6 +219,42 @@ class Simulated(unittest.TestCase):
         self.assertEqual(sm["status"], "info")
         self.assertIn("withdraw", sm["headline"])
         self.assertTrue(any(m[0].startswith("Convergence, primary withdraws") for m in sm["metrics"]))
+
+    def test_bfd_silent_is_fast(self):
+        rec, sm = self.run_test(test="converge", routes=20000, steady=3, events=["silent"], bfd=True)
+        s = rec["result"]["events"][0]["fail"]
+        self.assertTrue(0.5 <= s["moved"] <= 2.5, s)       # 3 x 100 ms instead of the 9 s hold time
+        self.assertTrue(results.title_of("routing", rec["params"]).endswith("silent, BFD"))
+
+    def test_ipv6_convergence(self):
+        for p, a in ((0, "2001:db8:10::2"), (1, "2001:db8:20::2")):
+            self.e.port_cfg[p]["ipv6"] = a
+        rec, sm = self.run_test(test="converge", routes=5000, steady=3, events=["withdraw"], ipver=6, protocol="ospf")
+        self.assertTrue(rec["result"]["events"][0]["fail"]["back"], rec["result"])
+        self.assertIn("protocol ospf v3 trex_primary", self.e.fake_router.configs[-1])
+        self.assertTrue(results.title_of("routing", rec["params"]).startswith("OSPFv3 convergence"))
+
+    def test_flap_clean(self):
+        rec, sm = self.run_test(test="flap", routes=5000, flap_routes=500, flap_period=4, duration=20)
+        f = rec["result"]["flap"]
+        self.assertEqual((f["flaps"], f["lost"], f["drops"]), (5, 0, []))
+        self.assertEqual(f["updates"], 5000)
+        self.assertEqual(sm["status"], "pass")
+        self.assertIn("lost nothing", sm["headline"])
+        self.assertTrue(results.title_of("routing", rec["params"]).startswith("BGP route flapping: 500 routes every 4 s"))
+
+    def test_flap_costs_stable_routes(self):
+        F.update(churn_dip=0.5)
+        rec, sm = self.run_test(test="flap", routes=5000, flap_routes=500, flap_period=4, duration=20)
+        f = rec["result"]["flap"]
+        self.assertTrue(f["lost"] > 0 and f["bad_secs"] >= 5 and f["worst"] < 0.9, f)
+        self.assertEqual(sm["status"], "warn")
+
+    def test_flap_drops_the_session(self):
+        F.update(flap_drop=2000)
+        rec, sm = self.run_test(test="flap", routes=5000, flap_routes=500, flap_period=4, duration=20)
+        self.assertTrue(rec["result"]["flap"]["drops"])
+        self.assertEqual(sm["status"], "fail")
 
     def test_refusals(self):
         self.e.port_cfg[0]["mode"] = "L2"

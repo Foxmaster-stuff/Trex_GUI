@@ -849,7 +849,7 @@ function render() {
   for (const k of ['stl', 'sweep', 'astf', 'soak', 'route', 'suite']) {
     const mine = running && PANEL_OF[T.kind] === k;
     $(`#${k}Start`).disabled = busy;
-    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? (segValue('rtest') === 'converge' ? '▶ Start convergence test' : '▶ Start route scale test') : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
+    $(`#${k}Start`).textContent = busy && S.job && !S.job.done ? 'Setup check running' : busy && !mine ? 'Another test is running' : k === 'sweep' ? (segValue('sweepmode') === 'burst' ? '▶ Find the longest burst' : segValue('sweepmode') === 'mac' ? '▶ Start MAC table test' : segValue('sweepmode') === 'vlan' ? '▶ Check the VLANs' : segValue('sweepmode') === 'gtp' ? (segValue('gtptest') === 'mtu' ? '▶ Find the tunnel MTU' : '▶ Start GTP-U test') : segValue('sweepmode') === 'rfc' ? '▶ Run RFC 2544' : '▶ Start sweep') : k === 'suite' ? '▶ Start suite' : k === 'stl' && segValue('stlmode') === 'qos' ? '▶ Start QoS test' : k === 'stl' && segValue('stlmode') === 'failover' ? '▶ Start failover test' : k === 'stl' && segValue('stlmode') === 'replay' ? '▶ Replay the file' : k === 'stl' && segValue('stlmode') === 'y1564' ? '▶ Start Y.1564 test' : k === 'soak' ? '▶ Start long test' : k === 'route' ? ({converge: '▶ Start convergence test', flap: '▶ Start flapping test'}[segValue('rtest')] || '▶ Start route scale test') : k === 'astf' && segValue('astfmode') !== 'astf' ? '▶ Find the limit' : '▶ Start test';
     $(`#${k}Stop`).hidden = !mine;
     // the form stays editable while a test runs: the next test can be set up and queued
     $$(`#${k}Form input, #${k}Form select, #${k}Form .seg button, #${k}Form .cards button, #${k}Form .chips button, #${k}Form .mixbox button, #${k}Form .secondary`).forEach((e) => e.disabled = false);
@@ -2078,6 +2078,7 @@ async function poll() {
       const q = st.test.params || {};
       $$('[data-name="rtest"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (q.test || 'scale')));
       $$('[data-name="rproto"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === (q.protocol || 'bgp')));
+      $$('[data-name="ripver"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(q.ipver || 4)));
     }
     if (first) { updateSuitePlan(); syncAstfMode(); syncTraffic(); syncSoak(); syncSweepMode(); if (st.role !== 'viewer') loadAlerts(); setTab(localStorage.getItem('tab') || (st.test ? PANEL_OF[st.test.kind] : null) || st.mode || 'stl'); updateRateHelp(); }
     else render();
@@ -2697,17 +2698,23 @@ function renderMtu(T) {
 const R_STEPS = [1000, 10000, 50000, 100000, 200000, 500000, 1000000, 2000000];
 const R_EVENT = {withdraw: 'Primary withdraws its routes', close: 'Primary closes its session', silent: 'Primary goes silent'};
 function routeSteps(top) { return [...R_STEPS.filter((x) => x < top), top]; }
+const R_PREFIX = {4: '20.0.0.0/24', 6: '2001:db8:1000::/64'}, R_SUBNET = {4: 24, 6: 64};
 function routeParams() {
-  const conv = segValue('rtest') === 'converge', bgp = segValue('rproto') === 'bgp', v = (q) => $(q).value.trim();
-  const p = {pairs: selectedPairs('route').slice(0, 1), test: segValue('rtest'), protocol: segValue('rproto'), prefix: v('#rPrefix'),
-    subnet: +$('#rSubnet').value, pps: +$('#rPps').value || 0, size: +$('#rSize').value, wait: +$('#rWait').value};
-  if (v('#rNode')) p.node = v('#rNode');
-  if (v('#rNeighbor')) p.neighbor = v('#rNeighbor');
+  const test = segValue('rtest'), conv = test === 'converge', bgp = segValue('rproto') === 'bgp', v = (q) => $(q).value.trim();
+  const v6 = segValue('ripver') === '6', sfx = v6 ? '6' : '';
+  const p = {pairs: selectedPairs('route').slice(0, 1), test, protocol: segValue('rproto'), ipver: v6 ? 6 : 4, prefix: v('#rPrefix'),
+    pps: +$('#rPps').value || 0, size: +$('#rSize').value, wait: +$('#rWait').value};
+  p['subnet' + sfx] = +$('#rSubnet').value;
+  if (v('#rNode')) p['node' + sfx] = v('#rNode');
+  if (v('#rNeighbor')) p['neighbor' + sfx] = v('#rNeighbor');
   if (conv) {
     Object.assign(p, {routes: +$('#rRoutes').value, steady: +$('#rSteady').value,
       events: [['withdraw', '#rEvWithdraw'], ['close', '#rEvClose'], ['silent', '#rEvSilent']].filter(([, q]) => $(q).checked).map(([e]) => e)});
-    if (v('#rBackup')) p.backup = v('#rBackup');
-    if (v('#rBackupNb')) p.backup_neighbor = v('#rBackupNb');
+    if (v('#rBackup')) p['backup' + sfx] = v('#rBackup');
+    if (v('#rBackupNb')) p['backup_neighbor' + sfx] = v('#rBackupNb');
+    if ($('#rBfd').checked) Object.assign(p, {bfd: true, bfd_ms: +$('#rBfdMs').value, bfd_mult: +$('#rBfdMult').value});
+  } else if (test === 'flap') {
+    Object.assign(p, {routes: +$('#rRoutes').value, flap_routes: +$('#rFlapRoutes').value, flap_period: +$('#rFlapPeriod').value, duration: +$('#rDuration').value});
   } else p.max_routes = +$('#rMax').value;
   if (bgp) {
     Object.assign(p, {local_as: +$('#rLocalAs').value, peer_as: +$('#rPeerAs').value, hold: +$('#rHold').value});
@@ -2715,23 +2722,63 @@ function routeParams() {
   } else Object.assign(p, {area: v('#rArea'), hello: +$('#rHello').value, dead: +$('#rDead').value, net_type: segValue('rnet')});
   return p;
 }
+let rIpver = '4';
+function ip6Plus(ip, n) {                            // IPv6 address + n, or null
+  try {
+    let [h, t] = String(ip || '').split('::');
+    if (!ip || String(ip).split('::').length > 2) return null;
+    const hs = h ? h.split(':') : [], ts = t !== undefined && t ? t.split(':') : [];
+    const groups = t === undefined ? hs : [...hs, ...Array(8 - hs.length - ts.length).fill('0'), ...ts];
+    if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return null;
+    let v = groups.reduce((a, g) => (a << 16n) + BigInt(parseInt(g, 16)), 0n) + BigInt(n);
+    const out = []; for (let i = 0; i < 8; i++) { out.unshift((v & 0xffffn).toString(16)); v >>= 16n; }
+    return out.join(':').replace(/(^|:)0(:0)+(:|$)/, '::').replace(/:::+/, '::');
+  } catch (x) { return null; }
+}
+function ip6Net1(ip, len) {                          // the network's ::1, for a /64 or shorter
+  const a = ip6Plus(ip, 0); if (!a || len > 64) return null;
+  const g = a.includes('::') ? null : a.split(':');
+  const full = g || (() => { const [h, t] = a.split('::'), hs = h ? h.split(':') : [], ts = t ? t.split(':') : []; return [...hs, ...Array(8 - hs.length - ts.length).fill('0'), ...ts]; })();
+  const keep = Math.floor(len / 16), rest = len % 16, out = full.map((x, i) => i < keep ? x : i === keep && rest ? (parseInt(x, 16) & (0xffff << (16 - rest)) & 0xffff).toString(16) : '0');
+  out[7] = '1';
+  return ip6Plus(out.join(':'), 0);
+}
 function syncRoute() {
-  const conv = segValue('rtest') === 'converge', bgp = segValue('rproto') === 'bgp';
+  const test = segValue('rtest'), conv = test === 'converge', flap = test === 'flap', bgp = segValue('rproto') === 'bgp', v6 = segValue('ripver') === '6';
+  if (segValue('ripver') !== rIpver) {                // a new IP version: swap the defaults the user did not change
+    const old = rIpver; rIpver = segValue('ripver');
+    if (!$('#rPrefix').value.trim() || $('#rPrefix').value.trim() === R_PREFIX[old]) $('#rPrefix').value = R_PREFIX[rIpver];
+    if (+$('#rSubnet').value === R_SUBNET[old]) $('#rSubnet').value = R_SUBNET[rIpver];
+    $('#rSubnet').max = v6 ? 126 : 30; $('#rSubnet').min = v6 ? 16 : 8;
+  }
   $$('#routeForm .r-bgp').forEach((e) => { e.hidden = !bgp; });
   $$('#routeForm .r-ospf').forEach((e) => { e.hidden = bgp; });
-  $$('#routeForm .r-scale').forEach((e) => { e.hidden = conv; });
+  $$('#routeForm .r-scale').forEach((e) => { e.hidden = test !== 'scale'; });
   $$('#routeForm .r-conv').forEach((e) => { e.hidden = !conv; });
+  $$('#routeForm .r-flap').forEach((e) => { e.hidden = !flap; });
+  $$('#routeForm .r-routes').forEach((e) => { e.hidden = !conv && !flap; });
+  $$('#routeForm .r-v6').forEach((e) => { e.hidden = !v6; });
+  $$('#routeForm .r-bfd').forEach((e) => { e.hidden = !conv || !$('#rBfd').checked; });
+  $('#rRoutesL').textContent = flap ? 'Stable routes' : 'Routes';
+  $('#rRoutesU').textContent = flap ? 'with traffic, never withdrawn' : 'announced by both peers';
+  $('#rPrefixHelp').textContent = v6 ? 'The prefixes follow on from it (2001:db8:1000::/64, 2001:db8:1000:1::/64, …), /16 to /64. Traffic goes to the ::1 address of each.'
+    : 'The prefixes follow on from it (20.0.0.0/24, 20.0.1.0/24, …). Traffic goes to the .1 address of each.';
+  $('#rNeighbor').placeholder = $('#rBackupNb').placeholder = v6 ? "the network's ::1" : "the port's gateway";
   const k = selectedPairs('route')[0] || 0, a = 2 * k, b = a + 1, cfg = (p) => ((S && S.ports[p]) || {}).cfg || {};
-  const ca = cfg(a), cb = cfg(b), plus = (ip) => ipPlus(ip || '', 1) || '?';
+  const ca = cfg(a), cb = cfg(b), plus = (ip) => (v6 ? ip6Plus(ip || '', 1) : ipPlus(ip || '', 1)) || '?';
+  const len = +$('#rSubnet').value || 64;
   const l2 = [a, b].filter((p) => cfg(p).mode && cfg(p).mode !== 'L3');
-  const node = $('#rNode').value.trim() || plus(cb.ip), nb = $('#rNeighbor').value.trim() || cb.gw || '?';
-  const bk = $('#rBackup').value.trim() || plus(ca.ip), bnb = $('#rBackupNb').value.trim() || ca.gw || '?';
-  const rt = bgp ? `a BGP neighbour ${esc(node)} in AS ${int(+$('#rLocalAs').value)}${conv ? ` and a second one, ${esc(bk)}, on port ${a}'s network` : ''}`
-    : `OSPF in area ${esc($('#rArea').value.trim() || '0')} on the interface${conv ? 's' : ''} towards port ${b}${conv ? ` and port ${a}` : ''} (hello ${+$('#rHello').value} s, dead ${+$('#rDead').value} s)`;
+  const node = $('#rNode').value.trim() || plus(v6 ? cb.ipv6 : cb.ip), nb = $('#rNeighbor').value.trim() || (v6 ? ip6Net1(cb.ipv6, len) : cb.gw) || '?';
+  const bk = $('#rBackup').value.trim() || plus(v6 ? ca.ipv6 : ca.ip), bnb = $('#rBackupNb').value.trim() || (v6 ? ip6Net1(ca.ipv6, len) : ca.gw) || '?';
+  const bfd = conv && $('#rBfd').checked ? `, with BFD (${+$('#rBfdMs').value} ms × ${+$('#rBfdMult').value})` : '';
+  const rt = bgp ? `a BGP${v6 ? ' (IPv6)' : ''} neighbour ${esc(node)} in AS ${int(+$('#rLocalAs').value)}${conv ? ` and a second one, ${esc(bk)}, on port ${a}'s network` : ''}${bfd}`
+    : `${v6 ? 'OSPFv3' : 'OSPF'} in area ${esc($('#rArea').value.trim() || '0')} on the interface${conv ? 's' : ''} towards port ${b}${conv ? ` and port ${a}` : ''} (hello ${+$('#rHello').value} s, dead ${+$('#rDead').value} s)${bfd}`;
+  const no6 = v6 ? [a, b].filter((p) => !cfg(p).ipv6) : [];
   $('#routeTopo').innerHTML = `<b>Port ${a}</b> sends the traffic, with the router as its gateway. On <b>port ${b}</b> the tester's BIRD peers with the router at ${esc(nb)} from its own address ${esc(node)}.`
     + (conv ? ` The <b>backup</b> peer is on port ${a}'s network (${esc(bk)}, router ${esc(bnb)}): after a failure the router sends the traffic back out of port ${a}.` : '')
     + ` <b>On the router:</b> ${rt}, accepting its routes${bgp ? ' (an import policy, if eBGP needs one)' : ''}.`
-    + (l2.length ? ` <span style="color:var(--bad)">Set port${l2.length > 1 ? 's' : ''} ${l2.join(' and ')} to Router (L3) under <i>Change port settings</i>.</span>` : '');
+    + (l2.length ? ` <span style="color:var(--bad)">Set port${l2.length > 1 ? 's' : ''} ${l2.join(' and ')} to Router (L3) under <i>Change port settings</i>.</span>` : '')
+    + (no6.length ? ` <span style="color:var(--bad)">Give port${no6.length > 1 ? 's' : ''} ${no6.join(' and ')} an IPv6 address under <i>Change port settings</i>.</span>` : '');
   const top = +$('#rMax').value || 0;
   $('#rSteps').textContent = top >= 1000 ? `Steps: ${routeSteps(top).map((x) => int(x)).join(', ')}. It stops at the first step that does not get traffic to every prefix.` : '';
   $('#routeEstimate').innerHTML = routeEstimate();
@@ -2740,13 +2787,19 @@ function routeEstimate() {
   const p = routeParams(), wait = p.wait || 120;
   if (p.test === 'converge') {
     if (!p.events.length) return '<span style="color:var(--bad)">Tick at least one failure.</span>';
-    const hold = p.protocol === 'bgp' ? p.hold : p.dead, per = p.steady + 2 * Math.min(wait, hold + 30) + 10;
-    return `${p.events.length} failure${p.events.length > 1 ? 's' : ''}, ${int(p.routes)} routes · <b>at most about ${secs(60 + Math.min(wait, 60) + per * p.events.length)}</b>, plus about 20 s to switch the traffic engine to routing`;
+    const hold = p.bfd ? p.bfd_ms * p.bfd_mult / 1000 : p.protocol === 'bgp' ? p.hold : p.dead, per = p.steady + 2 * Math.min(wait, hold + 30) + 10;
+    const cap = p.bfd && p.pps > 100000 ? ' <span style="color:var(--bad)">With BFD the traffic can be at most 100,000 packets/s.</span>' : '';
+    return `${p.events.length} failure${p.events.length > 1 ? 's' : ''}, ${int(p.routes)} routes · <b>at most about ${secs(60 + Math.min(wait, 60) + per * p.events.length)}</b>, plus about 20 s to switch the traffic engine to routing${cap}`;
+  }
+  if (p.test === 'flap') {
+    const n = Math.floor(p.duration / p.flap_period);
+    const bad = p.duration < p.flap_period ? ' <span style="color:var(--bad)">The test time must be at least one flap period.</span>' : '';
+    return `${int(n)} flap${n === 1 ? '' : 's'} of ${int(p.flap_routes)} routes (${int(p.flap_routes * 2 / (p.flap_period || 1))} route updates per second on average) · <b>about ${secs(60 + Math.min(wait, 60) + p.duration + 10)}</b>, plus about 20 s to switch the traffic engine to routing${bad}`;
   }
   const st = routeSteps(p.max_routes || 1000);
   return `${st.length} step${st.length > 1 ? 's' : ''} up to ${int(p.max_routes)} routes · <b>at most about ${secs(60 + st.reduce((a, n) => a + Math.min(wait, 10 + n / 2000) + 8, 0) + Math.min(wait, 30))}</b>, plus about 20 s to switch the traffic engine to routing`;
 }
-$$('[data-name="rtest"] button, [data-name="rproto"] button, [data-name="rnet"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncRoute)));
+$$('[data-name="rtest"] button, [data-name="rproto"] button, [data-name="rnet"] button, [data-name="ripver"] button').forEach((b) => b.addEventListener('click', () => setTimeout(syncRoute)));
 $('#routeForm').addEventListener('input', () => syncRoute());
 $$('#routeForm [data-rmax]').forEach((b) => b.addEventListener('click', () => { $('#rMax').value = b.dataset.rmax; syncRoute(); }));
 $('#routeForm').onsubmit = async (e) => { e.preventDefault(); await startTest('routing', routeParams(), $('#routeMsg')); };
@@ -2755,22 +2808,32 @@ function routeChart(tl, label) {
   if (!pts.length) { svg.innerHTML = ''; $('#routeLegend').innerHTML = ''; return; }
   const t1 = Math.max(1, pts[pts.length - 1][0]), X = (t) => 4 + t / t1 * 592, Y = (v) => 152 - v * 144;
   const line = (i, color) => `<polyline fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" points="${pts.filter((x) => x[i] != null).map((x) => `${X(x[0]).toFixed(1)},${Y(x[i]).toFixed(1)}`).join(' ')}"/>`;
-  const via = pts.some((x) => x[3] != null);
-  svg.innerHTML = `<line x1="4" x2="596" y1="${Y(1)}" y2="${Y(1)}" stroke="var(--line,#ccc)" stroke-dasharray="4 4"/>` + line(1, '#2b5fd9') + (via ? line(3, '#1f8a46') : '');
-  $('#routeLegend').innerHTML = `<span><i style="background:#2b5fd9"></i>Traffic arriving (during a failure: the backup way only)</span>${via ? '<span><i style="background:#1f8a46"></i>… of it the primary way</span>' : ''} <span class="muted">${esc(label || '')}, ${secs(t1)}</span>`;
+  const via = pts.some((x) => x[3] != null), flap = label === 'flap';
+  // flapping: shade the time the flapping block is announced, behind the traffic line
+  const bands = !flap ? '' : pts.map((x, i) => x[3] && i + 1 < pts.length ? `<rect x="${X(x[0]).toFixed(1)}" width="${Math.max(0.5, X(pts[i + 1][0]) - X(x[0])).toFixed(1)}" y="8" height="144" fill="var(--accent-l,#e8effd)"/>` : '').join('');
+  svg.innerHTML = bands + `<line x1="4" x2="596" y1="${Y(1)}" y2="${Y(1)}" stroke="var(--line,#ccc)" stroke-dasharray="4 4"/>` + line(1, '#2b5fd9') + (via && !flap ? line(3, '#1f8a46') : '');
+  $('#routeLegend').innerHTML = flap ? `<span><i style="background:#2b5fd9"></i>Traffic to the stable prefixes arriving</span><span><i style="background:var(--accent-l,#e8effd)"></i>Flapping routes announced</span> <span class="muted">${secs(t1)}</span>`
+    : `<span><i style="background:#2b5fd9"></i>Traffic arriving (during a failure: the backup way only)</span>${via ? '<span><i style="background:#1f8a46"></i>… of it the primary way</span>' : ''} <span class="muted">${esc(label || '')}, ${secs(t1)}</span>`;
 }
 function renderRoute() {
   syncRoute();                                       // the hint follows the port settings
   const T = S.test && S.test.kind === 'routing' ? S.test : null;
   progress($('#routeProg'), T);
-  const rt = (T && T.route) || {}, R = T && T.result, p = T ? T.params : routeParams(), conv = p.test === 'converge', live = T && T.phase === 'running';
+  const rt = (T && T.route) || {}, R = T && T.result, p = T ? T.params : routeParams(), conv = p.test === 'converge', flap = p.test === 'flap', live = T && T.phase === 'running';
   const set = (i, label, val, sub, cls) => { if (label) $(`#rT${i}l`).textContent = label; $(`#rT${i}`).textContent = val; $(`#rT${i}s`).innerHTML = sub || '&nbsp;'; $(`#rT${i}`).parentElement.className = 'tile ' + (cls || ''); };
   const tl = rt.timeline || [], last = [...tl].reverse().find((x) => x[1] != null);
-  set(0, null, !T ? '–' : live ? {connect: 'connecting', scale: 'announcing', withdraw: 'withdrawing', converge: 'failures'}[rt.stage] || rt.stage : 'done',
-    live ? esc(S.message || '') : (p.protocol || 'bgp').toUpperCase());
-  set(1, 'Traffic arriving', last ? pct(100 * last[1]) : '–', conv ? 'of what is sent' : 'of the prefixes');
+  set(0, null, !T ? '–' : live ? {connect: 'connecting', scale: 'announcing', withdraw: 'withdrawing', converge: 'failures', flap: 'flapping'}[rt.stage] || rt.stage : 'done',
+    live ? esc(S.message || '') : `${String(p.ipver) === '6' ? (p.protocol === 'ospf' ? 'OSPFv3' : 'BGP, IPv6') : (p.protocol || 'bgp').toUpperCase()}${p.bfd ? ' + BFD' : ''}`);
+  set(1, 'Traffic arriving', last ? pct(100 * last[1]) : '–', conv ? 'of what is sent' : flap ? 'of the stable prefixes' : 'of the prefixes');
   const steps = (R && R.steps) || rt.steps || [], evs = (R && R.events) || rt.events || [];
-  if (!conv) {
+  const fl = R && R.flap;
+  if (flap) {
+    const tlf = tl.filter((x) => x[2] === 'flap'), worst = tlf.length ? Math.min(...tlf.filter((x) => x[1] != null).map((x) => x[1])) : null;
+    set(2, 'Stable routes lost', fl ? `${fl.loss_pct != null ? fl.loss_pct : 0} %` : worst != null ? (worst >= 0.9999 ? 'nothing' : 'some') : '–',
+      fl ? `${int(fl.lost)} packets, ${fl.bad_secs} s with loss` : worst != null ? `worst reading ${pct(100 * worst)}` : '&nbsp;', fl ? (fl.lost ? 'bad' : 'good') : '');
+    set(3, 'Flaps', fl ? int(fl.flaps) : tlf.length ? int(tlf.filter((x, i) => i && x[3] === 0 && tlf[i - 1][3] === 1).length) : '–',
+      `of ${int(p.flap_routes)} routes, every ${p.flap_period} s`, fl && fl.drops && fl.drops.length ? 'bad' : '');
+  } else if (!conv) {
     const ok = steps.filter((x) => x.full), cur = steps[steps.length - 1];
     set(2, 'Routes forwarded', ok.length ? int(ok[ok.length - 1].routes) : '–', cur && !cur.full && cur.secs === null && !live ? `about ${int(cur.est)} at ${int(cur.routes)}` : cur ? `now: ${int(cur.routes)} announced` : '&nbsp;', ok.length && R && !R.first_fail ? 'good' : '');
     const rates = steps.filter((x) => x.rate && x.added >= 10000).map((x) => x.rate);
@@ -2784,12 +2847,13 @@ function renderRoute() {
   routeChart(tl, last ? last[2] : '');
   $('#routeChartBox').hidden = !T || !tl.length;
   const el = $('#routeResult');
-  if (!T || (T.phase !== 'done' && T.phase !== 'failed' && !steps.length && !evs.length)) { el.hidden = true; return; }
+  if (!T || (T.phase !== 'done' && T.phase !== 'failed' && !steps.length && !evs.length && !fl)) { el.hidden = true; return; }
   el.hidden = false;
   if (T.error || (R && R.error)) { el.innerHTML = verdict('bad', '✖', 'The routing test could not run', esc(T.error || R.error)); return; }
   const sm = T.summary || {}, done = T.phase === 'done';
   const v = done ? verdict({pass: 'ok', fail: 'bad', warn: 'warn'}[sm.status] || 'ok', {pass: '✔', fail: '✖', warn: '!'}[sm.status] || 'i',
-    conv ? 'Convergence measured' : sm.status === 'pass' ? 'Every route forwarded' : 'Route limit found', esc(sm.headline || '')) : '';
+    flap ? (sm.status === 'pass' ? 'The churn cost the stable routes nothing' : sm.status === 'fail' ? 'The session went down' : 'The churn cost the stable routes')
+      : conv ? 'Convergence measured' : sm.status === 'pass' ? 'Every route forwarded' : 'Route limit found', esc(sm.headline || '')) : '';
   let tb = '';
   if (!conv && steps.length) tb = `<table><thead><tr><th>Routes</th><th>Traffic to every prefix after</th><th>Installed per second</th><th>Best share reached</th><th class="l">Result</th></tr></thead><tbody>
     ${steps.map((x) => `<tr><th>${int(x.routes)}</th><td>${x.secs != null ? secs(x.secs) : x.full === undefined ? '…' : '–'}</td><td>${x.rate && x.added >= 10000 ? int(x.rate) : '–'}</td><td>${x.best != null ? pct(100 * x.best) : '–'}</td>
@@ -2800,8 +2864,11 @@ function renderRoute() {
       return `<tr><th>${R_EVENT[e.event] || e.event}</th><td>${f.moved != null ? secs(f.moved) : f.secs != null ? `not within ${secs(f.secs)}` : '…'}</td><td>${f.ms != null ? `${int(f.ms)} ms` : '–'}</td>
         <td>${r.back ? `after ${secs(r.moved)}${r.lost ? `, ${int(r.lost)} packets lost` : ', no loss'}` : r.secs != null ? 'not completely' : '…'}</td>
         <td class="l">${f.moved == null ? (f.secs != null ? '<span class="badge loss">Did not converge</span>' : '<span class="badge running">Testing…</span>') : r.lost ? '<span class="badge loss">Loss on return</span>' : '<span class="badge pass">✓ Converged</span>'}</td></tr>`; }).join('')}</tbody></table>`;
+  if (flap && fl) tb = `<table><tbody><tr><th>Flaps</th><td class="l">${int(fl.flaps)} × ${int(fl.flap_routes)} routes, every ${fl.period} s: ${int(fl.updates)} route updates in ${secs(fl.secs)}</td></tr>
+    <tr><th>Stable routes</th><td class="l">${fl.lost ? `${int(fl.lost)} of ${int(fl.sent)} packets lost (${fl.loss_pct} %) in ${fl.bad_secs} second${fl.bad_secs === 1 ? '' : 's'}; worst second ${pct(100 * fl.worst)} delivered` : `no loss (${int(fl.sent)} packets)`}</td></tr>
+    <tr><th>Session</th><td class="l">${fl.drops && fl.drops.length ? `went down after ${secs(fl.drops[0].at)}: ${esc(fl.drops[0].state)}` : p.protocol === 'bgp' ? 'stayed up' : 'OSPF: not checked'}</td></tr></tbody></table>`;
   el.innerHTML = v + tb + `<div class="explain"><b>How it is measured:</b> traffic goes to one address in every prefix, evenly, so the share that arrives is the share of prefixes the router forwards.
-    ${conv ? 'During a failure only traffic arriving the backup way counts, as in RFC 7747; the outage per prefix is the traffic lost divided by the packet rate.' : 'A step counts once every prefix has had traffic for 3 seconds; the routes per second are the routes added in the step divided by that time.'}
+    ${flap ? 'Here the traffic goes only to the stable prefixes, so anything lost is what the flapping cost routes that never changed.' : conv ? 'During a failure only traffic arriving the backup way counts, as in RFC 7747; the outage per prefix is the traffic lost divided by the packet rate.' : 'A step counts once every prefix has had traffic for 3 seconds; the routes per second are the routes added in the step divided by that time.'}
     ${done && T.id ? ` <a href="/report?id=${encodeURIComponent(T.id)}" target="_blank">Open the report</a>.` : ''}</div>`;
 }
 

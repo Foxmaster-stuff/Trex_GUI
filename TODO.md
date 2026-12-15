@@ -70,7 +70,7 @@ TRex tests the user plane only: it cannot hold GTP-C, PFCP, S1AP/NGAP (SCTP) or 
 - [ ] **Optics and port health:** NIC extended counters (CRC errors, drops, pause frames), optics levels where the NIC reports them.
 - [ ] **Multicast:** IGMP / MLD joins (TRex EMU) and multicast forwarding.
 - [ ] **Firewall NAT:** NAT throughput and session limits.
-- [x] **Routing: BGP / OSPF** (1.36.0): route scale and convergence through TRex's BIRD. Still to do: run against a real router; IPv6 (BGP IPv6 unicast, OSPFv3); BFD for faster failure detection (needs a TRex service filter for UDP 3784); a backup peer on a second pair instead of the traffic port; route flapping and churn; IS-IS is not possible (BIRD does not speak it).
+- [x] **Routing: BGP / OSPF** (1.36.0): route scale and convergence through TRex's BIRD. 1.37.0 added IPv6 (BGP over IPv6, OSPFv3), BFD and route flapping. Still to do: run against a real router; BFD at higher rates (needs a TRex service filter for UDP 3784/3785); a backup peer on a second pair instead of the traffic port; MP-BGP (IPv6 routes over an IPv4 session); IS-IS is not possible (BIRD does not speak it).
 - [ ] **Many-client emulation (TRex EMU):** thousands of DHCP / DHCPv6 / IPv6 SLAAC clients; 802.1X sign-in.
 - [ ] **Link flap and flow control from software:** start a failover test without pulling a cable; pause frames on/off.
 - [ ] **Delay during realistic traffic:** ASTF latency.

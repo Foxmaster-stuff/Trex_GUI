@@ -239,9 +239,14 @@ def title_of(kind, p, suite_name=None):
 def _title(kind, p, suite_name=None):
     if kind == "routing":
         proto = (p.get("protocol") or "bgp").upper()
+        if str(p.get("ipver")) == "6":
+            proto = "OSPFv3" if proto == "OSPF" else "BGP IPv6"
         if p.get("test") == "converge":
-            return "%s convergence: %s routes, %s" % (proto, "{:,}".format(int(p.get("routes") or 0)),
-                                                      ", ".join(p.get("events") or []))
+            return "%s convergence: %s routes, %s%s" % (proto, "{:,}".format(int(p.get("routes") or 0)),
+                                                        ", ".join(p.get("events") or []), ", BFD" if p.get("bfd") else "")
+        if p.get("test") == "flap":
+            return "%s route flapping: %s routes every %s s next to %s stable ones" % (
+                proto, "{:,}".format(int(p.get("flap_routes") or 0)), p.get("flap_period"), "{:,}".format(int(p.get("routes") or 0)))
         return "%s route scale: up to %s routes" % (proto, "{:,}".format(int(p.get("max_routes") or 0)))
     if kind == "gtpmtu":
         d = {"0to1": "ab", "1to0": "ba"}.get(p.get("direction"), p.get("direction"))
@@ -930,6 +935,28 @@ def _n(v):
 def _routing_summary(p, r, m, stopped):
     if r.get("error"):
         return "fail", r["error"]
+    if r.get("test") == "flap":
+        f = r.get("flap")
+        if not f:
+            return ("stopped" if stopped else "error"), "The test did not get to the flapping"
+        m.append(["Stable routes' traffic lost while flapping", f.get("loss_pct"), "%", "lower"])
+        m.append(["Flap updates per second", round(f["updates"] / f["secs"], 1) if f.get("secs") else 0, "/s", "higher"])
+        h = "%d times %s routes withdrawn and announced again in %s" % (f["flaps"], _n(f["flap_routes"]), _secs(f["secs"]))
+        if f.get("drops"):
+            h += ": the BGP session went down (%s after %g s)" % (f["drops"][0]["state"], f["drops"][0]["at"])
+            st = "fail"
+        elif f.get("lost"):
+            h += ": the %s stable routes lost %s packets (%g %%), in %d second%s, worst second %g %% delivered" % (
+                _n(f["routes"]), _n(f["lost"]), f.get("loss_pct") or 0, f["bad_secs"], "" if f["bad_secs"] == 1 else "s",
+                round(100 * f["worst"], 2))
+            st = "warn"
+        else:
+            h += ": the %s stable routes lost nothing" % _n(f["routes"])
+            st = "pass"
+        h = h[0].upper() + h[1:]
+        if stopped:
+            h, st = h + " (stopped early)", "warn" if st == "pass" else st
+        return st, h
     if r.get("test") == "converge":
         evs = r.get("events") or []
         if not evs:
@@ -987,6 +1014,11 @@ def _routing_summary(p, r, m, stopped):
     if stopped:
         h, st = h + " (stopped early)", "warn" if st == "pass" else st
     return st, h
+
+
+def _secs(s):
+    s = int(round(s or 0))
+    return "%d s" % s if s < 120 else "%d min %d s" % (s // 60, s % 60) if s % 60 else "%d min" % (s // 60)
 
 
 def _mtu_text(d):
