@@ -42,7 +42,8 @@ TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
 HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
 # Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
 # the web page then refuses to install that version and asks for sudo ./install.sh instead.
-SYSTEM_SETUP = 4          # 3: the routing mode (trex-route.service, its sudo rule); 4: the emulated-clients mode (trex-emu.service)
+SYSTEM_SETUP = 5          # 3: the routing mode (trex-route.service, its sudo rule); 4: the emulated-clients mode (trex-emu.service);
+                          # 5: realistic traffic in GTP-U (trex-astfgtp.service)
 TREX_ROOT = "/opt/trex"
 TREX_LINK = os.path.join(TREX_ROOT, "current")      # the TRex version in use; the web page switches it (through the helper)
 TREX_RELEASES = "https://trex-tgn.cisco.com/trex/release/"
@@ -716,15 +717,17 @@ def write_trex_cfg(trex_dir, ports, master, latency, pair_threads, gbps):
 
 
 ROUTE_CFG = "/etc/trex_cfg_route.yaml"
-TREX_MODES = ("stl", "astf", "route", "emu")
+TREX_MODES = ("stl", "astf", "route", "emu", "astfgtp")
 
 
 def unit_text(mode, trex_dir, cores, extra):
     others = " ".join("trex-%s.service" % m for m in TREX_MODES if m != mode)
     desc = {"stl": "stateless: traffic blast", "astf": "advanced stateful: realistic traffic",
-            "route": "stateless with BIRD: routing tests", "emu": "stateless with the EMU server: emulated clients"}[mode]
+            "route": "stateless with BIRD: routing tests", "emu": "stateless with the EMU server: emulated clients",
+            "astfgtp": "advanced stateful in software mode: realistic traffic in GTP-U tunnels"}[mode]
     args = {"stl": "-i --no-scapy-server", "astf": "--astf -i", "route": "-i --no-scapy-server --bird-server --software",
-            "emu": "-i --no-scapy-server --software --emu-zmq"}[mode]
+            "emu": "-i --no-scapy-server --software --emu-zmq",
+            "astfgtp": "--astf -i --software --tso-disable --lro-disable"}[mode]   # TRex tunnels GTP-U only in software mode, without TSO
     cfg = TREX_CFG
     pre = post = ""
     if mode == "route":

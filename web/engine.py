@@ -57,13 +57,17 @@ import gtpu  # noqa: E402
 import gtpmtu  # noqa: E402
 from trex.astf.api import (ASTFClient, ASTFProfile, ASTFIPGen, ASTFIPGenDist,  # noqa: E402
                            ASTFIPGenGlobal, ASTFCapInfo, ASTFProgram, ASTFTCPClientTemplate,
-                           ASTFTCPServerTemplate, ASTFTemplate)
+                           ASTFTCPServerTemplate, ASTFTemplate, ASTFGlobalInfo)
 
 RPC_PORT = 4501
 ROUTE_UNIT_FILE = "/etc/systemd/system/trex-route.service"
 EMU_UNIT_FILE = "/etc/systemd/system/trex-emu.service"
-UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service", "emu": "trex-emu.service"}
-MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing", "emu": "Emulated clients"}
+ASTFGTP_UNIT_FILE = "/etc/systemd/system/trex-astfgtp.service"
+UNITS = {"stl": "trex-stl.service", "astf": "trex-astf.service", "route": "trex-route.service", "emu": "trex-emu.service",
+         "astfgtp": "trex-astfgtp.service"}
+MODE_NAMES = {"stl": "Traffic blast", "astf": "Realistic traffic", "route": "Routing", "emu": "Emulated clients",
+              "astfgtp": "Realistic traffic in GTP-U"}
+ASTF_MODES = ("astf", "astfgtp")           # stateful TRex (the second in software mode, for GTP-U tunnels)
 KIND_MODE = {"stl": "stl", "sweep": "stl", "burst": "stl", "qos": "stl", "failover": "stl", "rfc2544": "stl", "replay": "stl", "y1564": "stl", "mac": "stl", "vlan": "stl", "gtpu": "stl", "gtpmtu": "stl", "routing": "route", "nat64": "stl", "overlay": "stl", "emu": "emu", "astf": "astf", "soak": None,   # test kind -> TRex server mode
              "cpsmax": "astf", "concmax": "astf", "rfc9411": "astf"}
 MAX_SOAK_HOURS = 168
@@ -127,13 +131,17 @@ ASTF_ERR_NAMES = {
     "err_len_err": "Bad packet length",
     "err_no_memory": "TRex ran out of memory",
     "err_flow_overflow": "Too many active flows",
-    "err_cwf": "Client could not open flow (no free source port)",
+    "err_cwf": "Packets for connections the client had already closed (late resends)",
     "err_dct": "Flows dropped by client limit",
     "err_redirect_rx": "Internal packet redirect error",
     "err_fragments_ipv4_drop": "IPv4 fragments dropped",
     "err_c_tuple_err": "Client tuple generator error",
     "err_rx_throttled": "Receive throttled",
 }
+
+# TRex counters that do not mean a connection failed: listed in the result, but they do not fail the test.
+# err_cwf ("client pkt without flow"): a late resend (a FIN, an ACK) that reaches the client after it closed the connection.
+ASTF_MINOR_ERRS = ("err_cwf",)
 
 
 # ----------------------------------------------------------------------------- test suites
@@ -530,6 +538,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
                     raise RuntimeError("the routing mode is not installed on this tester yet: run sudo ./install.sh once more")
                 if mode == "emu" and not os.path.exists(EMU_UNIT_FILE):
                     raise RuntimeError("the emulated-clients mode is not installed on this tester yet: run sudo ./install.sh once more")
+                if mode == "astfgtp" and not os.path.exists(ASTFGTP_UNIT_FILE):
+                    raise RuntimeError("realistic traffic in GTP-U is not installed on this tester yet: run sudo ./install.sh once more")
                 for other in others:
                     if self._unit_active(other):
                         self._systemctl("stop", other)
@@ -564,7 +574,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
 
     def _connect(self, mode):
         with self.lock:
-            cls = ASTFClient if mode == "astf" else STLClient          # the routing mode is stateless TRex too
+            cls = ASTFClient if mode in ASTF_MODES else STLClient          # the routing mode is stateless TRex too
             last = None
             for _ in range(20):
                 try:
@@ -581,7 +591,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             self.mode = mode
             self._resize(len(c.get_all_ports()))
             try:
-                c.reset() if mode == "astf" else c.reset(ports=self._all_ports())
+                c.reset() if mode in ASTF_MODES else c.reset(ports=self._all_ports())
             except Exception:
                 pass
             self._refresh_ports()
@@ -2465,8 +2475,39 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             summary["gbps"] = tr["gbps"]
         if tr["profile"] == realtraffic.CUSTOM:
             summary["app_shares"] = {a: float(v) for a, v in (prm.get("apps") or {}).items() if float(v or 0) > 0}
-        return {"profile": tr["profile"], "caps": tr["caps"], "apps": tr["apps"], "cps": tr["cps"], "duration": duration,
+        plan = {"profile": tr["profile"], "caps": tr["caps"], "apps": tr["apps"], "cps": tr["cps"], "duration": duration,
                 "crange": crange, "srange": srange, "pairs": pairs, "success_pct": tr["success_pct"], "summary": summary}
+        if prm.get("gtp"):
+            self._astf_gtp(prm["gtp"], plan)
+        return plan
+
+    def _astf_gtp(self, gp, plan):
+        """Realistic traffic inside GTP-U: one tunnel per subscriber; the UE addresses replace the client range."""
+        g = gtpu.conn_settings(gp if isinstance(gp, dict) else {})
+        used = sorted(p for k in plan["pairs"] for p in (2 * k, 2 * k + 1))
+        for p in used:
+            if not self.port_cfg[p].get("ip"):
+                raise ValueError("Port %d has no IPv4 address. Add one under Change port settings." % p)
+        l2 = [p for p in used if self.port_cfg[p]["mode"] != "L3"]
+        if l2 and g["setup"] == "upf":
+            raise ValueError("With a UPF, both ports must be set to Router (L3) under Change port settings, with the "
+                             "UPF (or a router in front of it) as gateway: port %d is not" % l2[0])
+        first = ipaddress.IPv4Address(g["ue"])
+        crange = [str(first), str(first + (g["tunnels"] - 1))]
+        ctx = gtpu.conn_contexts(g, plan["pairs"], lambda p: self.port_cfg[p]["ip"])
+        sm = plan["summary"]
+        sm["client_range"] = "-".join(crange)
+        for pp, c in zip(sm["per_pair"], ctx):
+            pp["clients"] = "%s-%s" % (c["src_start"], c["src_end"])
+            pp["teids"] = gtpu.teid_range(c["initial_teid"], g["tunnels"])
+        sm["gtp"] = dict(g, ue_range=gtpu.ue_range(g))
+        if g["setup"] == "transport":
+            sm["gtp"].pop("upf")
+        # In tunnel mode TRex drops every packet that is not GTP-U, ARP requests too, and sends nothing else either: it
+        # cannot answer the device's ARP checks, so the device needs fixed (static) entries for the tunnel-side ports.
+        tun_ports = [p for k in plan["pairs"] for p in ((2 * k, 2 * k + 1) if g["setup"] == "transport" else (2 * k,))]
+        sm["gtp"]["static_arp"] = [{"port": p, "ip": self.port_cfg[p]["ip"], "mac": self.port_info[p].get("src_mac") or ""} for p in tun_ports]
+        plan.update(crange=crange, gtp=g, gtp_ctx=ctx, mode="astfgtp")
 
     # ------------------------------------------------------------------ test running
     def _check_links(self, pairs):
@@ -2493,7 +2534,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             if kind == "suite":
                 self._run_suite(plan, t)
             else:
-                self._switch(KIND_MODE[kind] or plan["mode"])
+                self._switch(plan.get("mode") or KIND_MODE[kind])
                 self._set("running", "Running")
                 self._check_links(plan["pairs"])
                 self._runner(kind)(plan, t)
@@ -2738,7 +2779,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         while True:
             time.sleep(1)
             with self.lock:
-                st = c.get_stats(skip_zero=False) if self.mode == "astf" else c.get_stats()
+                st = c.get_stats(skip_zero=False) if self.mode in ASTF_MODES else c.get_stats()
                 active = active_fn()
             now = time.time() - t0
             smp = {"t": round(t_offset + now, 1)}
@@ -3027,7 +3068,12 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             if port:
                 kw["port"] = port
             caps.append(ASTFCapInfo(**kw))
-        profile = ASTFProfile(default_ip_gen=ip_gen, cap_list=caps)
+        kw = {}
+        if plan.get("gtp"):                                 # inside GTP-U: room for the 36 B of tunnel headers
+            gi = ASTFGlobalInfo()
+            gi.tcp.mss = plan["gtp"]["mss"]
+            kw = {"default_c_glob_info": gi, "default_s_glob_info": gi}
+        profile = ASTFProfile(default_ip_gen=ip_gen, cap_list=caps, **kw)
         return profile, mult, caps_def
 
     def _run_astf(self, plan, t):
@@ -3040,6 +3086,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         with self.lock:
             c.reset()
             self._apply_ports()
+            if plan.get("gtp"):
+                self._astf_tunnels(plan)
             c.load_profile(profile)
             c.clear_stats()
             c.start(mult=mult, duration=plan["duration"], nc=True, block=False, client_mask=mask)
@@ -3087,7 +3135,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         for side, d in (("client", cl), ("server", sv)):
             for k, v in d.items():
                 if k.startswith("err_") and v:
-                    errors.append({"side": side, "name": ASTF_ERR_NAMES.get(k, k), "count": v})
+                    errors.append(dict({"side": side, "name": ASTF_ERR_NAMES.get(k, k), "count": v},
+                                       **({"minor": True} if k in ASTF_MINOR_ERRS else {})))
 
         def avg_of(ports, key="tx"):
             vals = [sum(s.get("%s%d" % (key, p), 0) for p in ports) for s in self.samples]
@@ -3119,6 +3168,24 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             secs = max(1.0, (self.samples[-1]["t"] - self.samples[0]["t"]) if len(self.samples) > 1 else plan["duration"])
             t["result"]["apps"] = realtraffic.per_app(tg, apps, secs)
         t["phase"] = "done"
+
+    def _astf_tunnels(self, plan):
+        """TRex's GTP-U tunnel mode for a realistic-traffic run: loopback (TRex is both tunnel ends) for a device on the
+        path, without loopback for a UPF (the server side sees plain packets)."""
+        from trex.astf.tunnels_topo import TunnelsTopo
+        c = self.client
+        sup = c.is_tunnel_supported(1) or {}
+        if not sup.get("is_tunnel_supported"):
+            raise RuntimeError("TRex cannot run GTP-U tunnels here: %s" % (sup.get("error_msg") or "not supported"))
+        c.activate_tunnel(tunnel_type=1, activate=True, loopback=plan["gtp"]["setup"] == "transport")
+        try:
+            c.tunnels_topo_clear()                          # the last run's tunnels (a second load would overlap them)
+        except Exception:
+            pass
+        topo = TunnelsTopo()
+        for ctx in plan["gtp_ctx"]:
+            topo.add_tunnel_ctx(**dict((k, v) for k, v in ctx.items() if k != "pair"))
+        c.tunnels_topo_load(topo)
 
     # ------------------------------------------------------------------ connection limits (ASTF)
     def _conn_common(self, prm):
@@ -3405,7 +3472,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         else:
             inner_prm.update(duration=60)
             inner = self._plan_astf(inner_prm)
-            mode = "astf"
+            mode = inner.get("mode") or "astf"
         inner["duration"] = secs
         summary = dict(inner["summary"], traffic=traffic, hours=hours, duration=secs, limits=limits)
         return {"traffic": traffic, "mode": mode, "inner": inner, "pairs": inner["pairs"], "limits": limits,

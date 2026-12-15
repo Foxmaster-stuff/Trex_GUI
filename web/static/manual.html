@@ -524,6 +524,17 @@
     blocks or breaks one protocol, for example DNS or SIP through an application-layer gateway, fails the test even when the total looks fine.</td></tr>
   <tr><th>Client and server addresses</th><td>The address ranges the simulated clients and servers use. With a router or firewall, the device needs routes for them:
     each client range via the IP of its pair's first TRex port, each server range via the second port's IP. With a switch any ranges work.</td></tr>
+  <tr id="astf-gtp"><th>Inside GTP-U tunnels</th><td>For the mobile user plane (N3 / S1-U): the clients become <b>subscribers</b>, each with its own uplink tunnel.
+    Subscriber <i>n</i> has the first UE address + <i>n</i> and the first TEID + <i>n</i>; the UE addresses replace the client addresses.
+    <b>Tunnels through the device</b>: TRex is both tunnel ends, so a router, firewall or transport network on the path sees only GTP-U between the two ports.
+    <b>The device is the UPF</b>: the uplink tunnels go to the UPF's N3 address, the UPF passes the connections to the servers on the second port as plain packets (N6) and puts the
+    answers into each subscriber's downlink tunnel (any downlink TEID is accepted); it needs a session for every subscriber beforehand (the tester speaks no PFCP) and both ports
+    in Router mode. The <b>inner TCP MSS</b> (default 1400) keeps the packets small enough for the 36&nbsp;B of tunnel headers (at most 1476&nbsp;B on a 1500&nbsp;B link).
+    <br><b>Static ARP entries:</b> inside GTP-U, TRex drops everything that is not GTP-U, the device's ARP requests too: it cannot answer when the device checks its ARP entry
+    for the tester, and the device then stops sending to it (Linux after some 10 to 30 seconds). Give the device static ARP entries for the tunnel-side ports (both ports through
+    a device; port 0 with a UPF, whose N6 side is plain and answered as usual): their addresses and MACs are under <i>Change port settings</i> and in the report.
+    <br>TRex runs these tests in <b>software mode</b> (its own engine mode, started when needed): expect a few Gbit/s and some 10,000s of new connections per second at most.
+    IPv4 only. The long test can run connections inside GTP-U too.</td></tr>
 </table>
 <p><b>Reading the result:</b> a table <b>per application</b>: connections tried, the share that worked, failed connections, resent TCP packets, data lost and average speed,
   with the applications below the limit marked. For TCP, <i>worked</i> means the connection was set up; for UDP (DNS, voice, video), that the first packet reached the server side.
@@ -571,7 +582,8 @@
     <b>Real connections</b> finds connection failures over time, for example a firewall's session table filling up or leaking.</td></tr>
   <tr><th>Speed</th><td>Use a speed the device handles without loss in a short test, for example 80&nbsp;% of what the traffic blast or sweep found.</td></tr>
   <tr><th>Inside GTP-U tunnels</th><td>Packets can travel in GTP-U tunnels for hours or days, through a transport device or into a UPF, with the same settings as
-    <a href="#blast-gtp">in the traffic blast</a>: for example to watch a UPF keep thousands of sessions forwarding overnight.</td></tr>
+    <a href="#blast-gtp">in the traffic blast</a>: for example to watch a UPF keep thousands of sessions forwarding overnight. Real connections can run inside GTP-U too,
+    one tunnel per subscriber, as in <a href="#astf-gtp">realistic traffic</a> (the device needs static ARP entries for the tester there).</td></tr>
   <tr><th>When is a minute a problem?</th><td>Any lost packet (or more than the allowed %); optionally an average delay above a limit; or too few connections succeeding.
     Packets still on their way when a minute is counted are not counted as lost.</td></tr>
   <tr><th>Alerts</th><td>A message by e-mail or chat when a problem starts and when it is back to normal (see <a href="#alerts">Alerts</a>).</td></tr>

@@ -9,6 +9,27 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.44.0 (2026-12-15): subscriber traffic inside GTP-U
+
+**Added**
+- **Realistic traffic inside GTP-U tunnels**: the application mixes (web, HTTPS, enterprise, internet, voice, DNS,
+  your own) run as mobile subscribers, one GTP-U tunnel per UE address. Through a device on the path (TRex is both
+  tunnel ends) or into a UPF (uplink tunnels to its N3 address, plain packets to the servers on N6, answers back in
+  the tunnels). The long test can run connections inside GTP-U too.
+- An inner TCP MSS setting (default 1400), so the tunnelled packets fit a 1500 B link.
+- A new traffic-engine mode for it: TRex's tunnel mode works only in software mode with TSO off
+  (`trex-astfgtp.service`, made by the installer; the tester switches to it by itself).
+
+**Note:** inside GTP-U TRex cannot answer ARP: the device needs static ARP entries for the tester's tunnel-side ports.
+The form and the report say which (address and MAC). Checked in the virtual lab through a Linux router and a small
+user-space UPF: 24,001 of 24,001 connections in both setups. *Not yet run against a real UPF.*
+
+**Fixed**
+- Realistic traffic: TRex's "client pkt without flow" counter (late resends after a connection closed) was shown as
+  "no free source port" and failed the test even when every connection worked. It is now listed as harmless.
+
+---
+
 ## 1.43.0 (2026-12-15): GTP-U in the traffic blast and the long test
 
 **Added**

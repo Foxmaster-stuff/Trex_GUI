@@ -88,6 +88,17 @@ class Mixes(unittest.TestCase):
         s = summarize("astf", dict(p, success_pct=99), dict(r, completed=1995, apps=[dict(rows[0], worked=995, success_pct=99.5), rows[1]]))
         self.assertEqual(s["status"], "pass", "the required share can be lowered")
 
+    def test_late_resends_do_not_fail_the_test(self):
+        """TRex's err_cwf ("client pkt without flow"): resends that arrive after the client closed the connection."""
+        import engine
+        self.assertIn("err_cwf", engine.ASTF_MINOR_ERRS)
+        p = {"cps": 1000, "success_pct": 99.9, "profile_name": "Web browsing"}
+        r = {"attempted": 2000, "completed": 2000, "dropped": 0, "avg_cps": 1000,
+             "errors": [{"side": "client", "name": engine.ASTF_ERR_NAMES["err_cwf"], "count": 600, "minor": True}]}
+        self.assertEqual(summarize("astf", p, r)["status"], "pass")
+        r["errors"].append({"side": "server", "name": engine.ASTF_ERR_NAMES["err_no_template"], "count": 3})
+        self.assertEqual(summarize("astf", p, r)["status"], "fail")
+
 
 class Api(unittest.TestCase):
     @classmethod

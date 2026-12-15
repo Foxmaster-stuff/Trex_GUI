@@ -3,7 +3,7 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing', emu: 'Emulated clients'};
+const MODE_NAME = {stl: 'Traffic blast', astf: 'Realistic traffic', route: 'Routing', emu: 'Emulated clients', astfgtp: 'Realistic traffic in GTP-U'};
 const TAB_MODE = {stl: 'stl', sweep: 'stl', astf: 'astf', route: 'route'};    // which engine mode each tab needs (suites switch by themselves)
 const PANELS = ['stl', 'sweep', 'astf', 'soak', 'route', 'suite', 'results'];
 const PANEL_OF = {y1564: 'stl', rfc2544: 'sweep', failover: 'stl', replay: 'stl', qos: 'stl', stl: 'stl', sweep: 'sweep', astf: 'astf', cpsmax: 'astf', concmax: 'astf', rfc9411: 'astf', soak: 'soak', suite: 'suite', burst: 'sweep', mac: 'sweep', vlan: 'sweep', gtpu: 'sweep', gtpmtu: 'sweep', nat64: 'sweep', overlay: 'sweep', emu: 'sweep', routing: 'route'};   // test kind -> tab
@@ -262,7 +262,21 @@ syncUnit();
 
 // ------------------------------------------------------------------ GTP-U tunnels for the traffic blast and the long test
 // One block, built here for every <div class="gtpbox" data-px="..."> (before the button groups below are wired).
-function gtpBoxHtml(px) {
+// data-kind="conn": realistic traffic (TCP / UDP connections), one tunnel per subscriber, made by TRex's tunnel mode.
+const gtpConn = (px) => $(`.gtpbox[data-px="${px}"]`).dataset.kind === 'conn';
+function gtpBoxHtml(px, conn) {
+  if (conn) return `<div class="field">
+    <label style="font-weight:400"><input type="checkbox" id="${px}On"> Inside GTP-U tunnels <span class="muted">(mobile subscribers, N3 / S1-U)</span></label>
+    <div id="${px}In" hidden>
+      <div class="seg" data-name="${px}setup" style="margin-top:6px"><button type="button" data-v="transport" class="on">Tunnels through the device</button><button type="button" data-v="upf">The device is the UPF</button></div>
+      <div class="row" style="margin-top:6px"><input type="number" id="${px}Tunnels" value="1000" min="1" max="1000000" style="width:120px"><span class="unit">subscribers, first UE address</span>
+        <input type="text" id="${px}Ue" value="10.45.0.1" style="width:130px"></div>
+      <div class="row" style="margin-top:6px"><span class="unit">First uplink TEID</span><input type="text" id="${px}Teid" value="1" style="width:110px">
+        <span class="unit">inner TCP MSS</span><input type="number" id="${px}Mss" value="1400" min="536" max="1460" style="width:90px"><span class="unit">B</span></div>
+      <div class="row ${px}-upf" style="margin-top:6px" hidden><span class="unit">The UPF's N3 address</span><input type="text" id="${px}Upf" placeholder="e.g. 10.100.0.1" style="width:150px"></div>
+      <p class="help" id="${px}Help"></p>
+    </div>
+  </div>`;
   return `<div class="field">
     <label style="font-weight:400"><input type="checkbox" id="${px}On"> Inside GTP-U tunnels <span class="muted">(mobile user plane, N3 / S1-U)</span></label>
     <div id="${px}In" hidden>
@@ -280,6 +294,11 @@ function gtpBoxHtml(px) {
 }
 function gtpBoxParams(px) {
   if (!$('#' + px + 'On').checked) return undefined;
+  if (gtpConn(px)) {
+    const g = {setup: segValue(px + 'setup'), tunnels: +$('#' + px + 'Tunnels').value, ue: $('#' + px + 'Ue').value.trim(), teid: $('#' + px + 'Teid').value.trim(), mss: +$('#' + px + 'Mss').value};
+    if (g.setup === 'upf') g.upf = $('#' + px + 'Upf').value.trim();
+    return g;
+  }
   const setup = segValue(px + 'setup'), g = {setup, tunnels: +$('#' + px + 'Tunnels').value, ue: $('#' + px + 'Ue').value.trim(), teid: $('#' + px + 'Teid').value.trim(),
     server: $('#' + px + 'Server').value.trim(), spread: $('#' + px + 'Spread').checked};
   if (setup === 'upf') g.upf = $('#' + px + 'Upf').value.trim();
@@ -291,6 +310,17 @@ function syncGtpBox(px) {
   $('#' + px + 'In').hidden = !on;
   $$(`.${px}-upf`).forEach((e) => { e.hidden = !upf; });
   $$(`.${px}-tr`).forEach((e) => { e.hidden = upf; });
+  if (gtpConn(px)) {
+    $('#' + px + 'Help').innerHTML = (upf
+      ? 'Every subscriber (UE address) opens its connections through its own uplink tunnel to the UPF\'s N3 address; the UPF sends them on to the servers on port 1 as plain packets (N6) and puts the answers into the subscriber\'s downlink tunnel (any downlink TEID is accepted). '
+        + 'The UPF needs a session for every subscriber beforehand (the tester speaks no PFCP). '
+      : 'TRex is both tunnel ends: the device on the path only sees GTP-U between the two ports, one tunnel per subscriber (UE address). ')
+      + 'Subscriber <i>n</i> has the first UE address + <i>n</i> and the first TEID + <i>n</i>; the UE addresses replace the client addresses.' + (upf ? ' Set both ports to <i>Router (L3)</i>.' : '') + ' '
+      + '<b>Before you start:</b> the device needs a static ARP entry for ' + (upf ? 'port 0\'s address' : 'both ports\' addresses') + ' (address and MAC: see <i>Change port settings</i>; the report lists them too): inside GTP-U TRex cannot answer ARP, so without them the device stops sending to the tester after its ARP entry runs out (with Linux after some 10 to 30 seconds). '
+      + 'The MSS keeps the TCP packets small enough for the 36 B of tunnel headers (1400: at most 1476 B on a 1500 B link). '
+      + 'TRex runs these tests in software mode: a few Gbit/s and some 10,000s of new connections per second at most. IPv4 only.';
+    return;
+  }
   $('#' + px + 'Help').innerHTML = upf
     ? 'Uplink: tunnels from port 0 to the UPF\'s N3 address; the UPF sends the inner packets out on N6 to port 1. Downlink: plain packets from port 1 to the UE addresses, which the UPF puts into tunnels to port 0. '
       + 'The UPF needs a session for every tunnel beforehand (the tester speaks no PFCP). Set both ports to <i>Router (L3)</i>. Delay is not measured: the UPF adds and removes the header TRex times.'
@@ -299,8 +329,8 @@ function syncGtpBox(px) {
 }
 $$('.gtpbox').forEach((el) => {
   const px = el.dataset.px;
-  el.innerHTML = gtpBoxHtml(px);
-  $('#' + px + 'On').addEventListener('change', () => { syncGtpBox(px); if (typeof updateRateHelp === 'function') updateRateHelp(); });
+  el.innerHTML = gtpBoxHtml(px, el.dataset.kind === 'conn');
+  $('#' + px + 'On').addEventListener('change', () => { syncGtpBox(px); if (typeof updateRateHelp === 'function') updateRateHelp(); if (typeof S !== 'undefined' && S) render(); });
   $(`[data-name="${px}setup"]`).addEventListener('click', () => setTimeout(() => syncGtpBox(px)));
   syncGtpBox(px);
 });
@@ -608,7 +638,7 @@ $('#astfForm').onsubmit = async (e) => {
       success_pct: +$('#cpsOk').value, precision: +$('#cpsPrec').value}
     : mode === 'concmax' ? {...base, target: +$('#concTarget').value, ramp: +$('#concRamp').value, hold: +$('#concHold').value}
     : mode === 'rfc9411' ? {...base, ...sbParams()}
-    : {...base, ...trafficParams(), duration: +$('#aDuration').value};
+    : {...base, ...trafficParams(), duration: +$('#aDuration').value, gtp: gtpBoxParams('astfGtp')};
   await startTest(mode, params, $('#astfMsg'));
 };
 // ------------------------------------------------------------------ security device benchmark (RFC 9411)
@@ -1114,7 +1144,7 @@ function renderAstfResult(T) {
   let v;
   const need = p.success_pct || 99.9, apps = r.apps || [];
   const bad = apps.length > 1 ? apps.filter((a) => a.tried && a.success_pct != null && a.success_pct < need).sort((a, b) => a.success_pct - b.success_pct) : [];
-  const ok = r.completed >= r.attempted * need / 100 && !r.dropped && !(r.errors || []).length && !bad.length;
+  const ok = r.completed >= r.attempted * need / 100 && !r.dropped && !(r.errors || []).filter((e) => !e.minor).length && !bad.length;
   const speed = p.rate_unit === 'gbps' ? `${num(p.gbps, 3)} Gbit/s (${int(p.cps)} new connections/s)` : `${int(p.cps)} new connections/s`;
   if (!r.attempted) v = verdict('warn', '!', 'No connections were started', 'The test was stopped before traffic started.');
   else if (!r.completed) v = verdict('bad', '✖', 'No connection could be made', 'The servers never answered. Check the cables, the port settings and (for a router or firewall) the routes and rules for the client and server address ranges.');
@@ -1136,7 +1166,7 @@ function renderAstfResult(T) {
     </tbody></table>
     ${(r.per_pair || []).length > 1 ? `<table><thead><tr><th>Port pair</th><th>Clients → servers</th><th>Servers → clients</th></tr></thead><tbody>
       ${r.per_pair.map((x) => `<tr><th>Pair ${x.pair + 1} (ports ${2 * x.pair} ↔ ${2 * x.pair + 1})</th><td>${gbps(x.up_bps)} Gbit/s</td><td>${gbps(x.down_bps)} Gbit/s</td></tr>`).join('')}</tbody></table>` : ''}
-    ${r.errors.length ? `<div class="explain"><b>Problems reported by TRex:</b><ul>${r.errors.map((e) => `<li>${esc(e.name)} (${e.side}): ${int(e.count)}</li>`).join('')}</ul></div>` : ''}
+    ${r.errors.length ? `<div class="explain"><b>Problems reported by TRex:</b><ul>${r.errors.map((e) => `<li>${esc(e.name)} (${e.side}): ${int(e.count)}${e.minor ? ' <span class="muted">(harmless, does not fail the test)</span>' : ''}</li>`).join('')}</ul></div>` : ''}
     <div class="explain"><b>What the numbers mean:</b><ul>
       <li><b>Resent TCP packets</b> and <b>timeouts</b> mean packets were lost or delayed on the way; a few are normal, many mean the device is overloaded.</li>
       <li>Connections still open when the test time ends are not counted as failed.</li></ul></div>`;
@@ -1241,7 +1271,8 @@ function renderConcResult(T) {
 }
 
 // ------------------------------------------------------------------ long test
-const tabMode = () => tab === 'soak' ? (segValue('soaktraffic') === 'connections' ? 'astf' : 'stl') : tab === 'sweep' && segValue('sweepmode') === 'emu' ? 'emu' : TAB_MODE[tab];
+const tabMode = () => tab === 'soak' ? (segValue('soaktraffic') === 'connections' ? ($('#soakCGtpOn').checked ? 'astfgtp' : 'astf') : 'stl')
+  : tab === 'astf' && segValue('astfmode') === 'astf' && $('#astfGtpOn').checked ? 'astfgtp' : tab === 'sweep' && segValue('sweepmode') === 'emu' ? 'emu' : TAB_MODE[tab];
 let SOAK = {minutes: [], events: []}, soakFetched = 0, soakKey = '';
 const clock = (t) => new Date(t * 1000).toLocaleString('en-GB', {weekday: 'short', hour: '2-digit', minute: '2-digit'});
 const hm = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')} min` : secs(s);
@@ -1263,7 +1294,7 @@ $('#soakForm').onsubmit = async (e) => {
   if (tr === 'packets') Object.assign(params, {direction: segValue('soakdir'), frame_size: fs === 'imix' ? 'imix' : +fs,
     rate_value: +$('#soakRate').value, rate_unit: $('#soakUnit').value, loss_pct: +$('#soakLoss').value || 0, lat_us: $('#soakLat').value || null, ...pktOpts('soak'), gtp: gtpBoxParams('soakGtp')});
   else Object.assign(params, {profile: segValue('soakprofile'), cps: +$('#soakCps').value, conn_ok_pct: +$('#soakConnOk').value,
-    client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim()});
+    client_range: $('#crange').value.trim(), server_range: $('#srange').value.trim(), gtp: gtpBoxParams('soakCGtp')});
   SOAK = {minutes: [], events: []};
   await startTest('soak', params, $('#soakMsg'));
 };

@@ -134,3 +134,46 @@ def between(lo, hi):
 
 def scale_steps_max(top):
     return len(scale_counts(top)) + SCALE_NARROW
+
+
+# ------------------------------------------------------------------ realistic traffic (TCP / UDP connections) inside GTP-U
+# TRex's ASTF tunnel mode: every client address is a subscriber (UE) with its own uplink tunnel. "transport": TRex is both
+# tunnel ends (loopback), the device on the path only sees GTP-U; "upf": uplink tunnels to the UPF's N3 address, the server
+# side sees plain packets (N6). Needs TRex in software mode with TSO off (its own engine mode, "astfgtp").
+CONN_MAX_TUNNELS = 1000000
+CONN_MSS = (536, 1460, 1400)           # inner TCP MSS: lowest, highest, default (1400: inner 1440 B, 1476 B on the N3 link)
+
+
+def conn_settings(prm):
+    """The tunnel settings of realistic traffic inside GTP-U; raises ValueError with a message for the user."""
+    setup = prm.get("setup", DEFAULTS["setup"])
+    if setup not in SETUPS:
+        raise ValueError("Choose where the device under test sits (transport or UPF)")
+    tunnels = _int(prm.get("tunnels", DEFAULTS["tunnels"]), "Number of subscribers", 1, CONN_MAX_TUNNELS)
+    teid = _int(prm.get("teid", DEFAULTS["teid"]), "First uplink TEID", 1, 0xFFFFFFFF)
+    if teid + tunnels - 1 > 0xFFFFFFFF:
+        raise ValueError("The uplink TEIDs run past 4294967295: lower the first TEID or the number of subscribers")
+    ue = _ipv4(prm.get("ue", DEFAULTS["ue"]), "The first UE address", required=True)
+    if int(ipaddress.IPv4Address(ue)) + tunnels - 1 > 0xFFFFFFFF:
+        raise ValueError("The UE addresses run past 255.255.255.255")
+    upf = _ipv4(prm.get("upf"), "The UPF's N3 address", required=setup == "upf")
+    mss = _int(prm.get("mss", CONN_MSS[2]), "Inner TCP MSS", CONN_MSS[0], CONN_MSS[1])
+    return {"setup": setup, "tunnels": tunnels, "teid": teid, "ue": ue, "upf": upf if setup == "upf" else "", "mss": mss}
+
+
+def conn_contexts(g, pairs, addr_of):
+    """TRex tunnel contexts, one per pair: the pair's UE range (shifted by 1.0.0.0 per pair, as TRex shifts the client
+    range), TEIDs continuing from pair to pair. addr_of(port) -> the port's IPv4 address."""
+    out = []
+    first = int(ipaddress.IPv4Address(g["ue"]))
+    for i, k in enumerate(pairs):
+        lo = first + (k << 24)
+        if lo + g["tunnels"] - 1 > 0xFFFFFFFF:
+            raise ValueError("Pair %d's UE addresses run past 255.255.255.255: use a lower first UE address" % k)
+        teid = g["teid"] + i * g["tunnels"]
+        if teid + g["tunnels"] - 1 > 0xFFFFFFFF:
+            raise ValueError("The uplink TEIDs of pair %d run past 4294967295: lower the first TEID" % k)
+        out.append({"pair": k, "src_start": str(ipaddress.IPv4Address(lo)), "src_end": str(ipaddress.IPv4Address(lo + g["tunnels"] - 1)),
+                    "initial_teid": teid, "teid_jump": 1, "sport": GTP_PORT, "version": 4, "tunnel_type": 1,
+                    "src_ip": addr_of(2 * k), "dst_ip": g["upf"] or addr_of(2 * k + 1), "activate": True})
+    return out

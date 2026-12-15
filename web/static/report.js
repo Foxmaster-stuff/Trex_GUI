@@ -99,6 +99,14 @@ function barChart(rows) {
 function txPorts(p) { const d = dirName(p.direction); return (p.pairs || [0]).flatMap((k) => d === 'ab' ? [2 * k] : d === 'ba' ? [2 * k + 1] : [2 * k, 2 * k + 1]); }
 function gtpRows(g) {
   const upf = g.setup === 'upf';
+  if (g.mss) {                                       // realistic traffic: one tunnel per subscriber
+    return [['Inside GTP-U', upf ? `to the UPF: uplink tunnels to its N3 address ${g.upf}, the servers see plain packets (N6); the answers come back in the subscribers' tunnels`
+      : 'tunnels through the device: TRex is both tunnel ends (the first port of each pair is the radio side)'],
+    ['Subscribers', `${int(g.tunnels)} per pair, one tunnel each: UE addresses ${g.ue_range}, uplink TEIDs from ${int(g.teid)} (any downlink TEID is accepted)`],
+    ['Inner TCP MSS', `${int(g.mss)} B (TCP packets up to ${int(g.mss) + 40} B inside the tunnel, ${int(g.mss) + 76} B outside)`]]
+      .concat((g.static_arp || []).length ? [['Static ARP entries needed on the device', g.static_arp.map((x) => `${esc(x.ip)} → ${esc(x.mac)} (port ${int(x.port)})`).join(', ')
+        + ' (TRex cannot answer ARP inside GTP-U)']] : []);
+  }
   return [['Inside GTP-U', upf ? `to the UPF: uplink tunnels to its N3 address ${g.upf}, inner packets out on N6; downlink plain packets to the UEs` : 'tunnels through the device (both sides send and receive GTP-U; the first port of each pair is the radio side)'],
     ['Tunnels', `${int(g.tunnels)}: UE addresses ${g.ue_range}, uplink TEIDs from ${int(g.teid)}${!upf && g.dl_teid ? `, downlink TEIDs from 0x${Number(g.dl_teid).toString(16).toUpperCase()}` : ''}`
       + `${g.server ? `, server ${g.server}` : ''}; outer UDP source port ${g.spread ? 'varied' : '2152'}`]];
@@ -188,7 +196,7 @@ function settings(kind, p) {
     if (p.rate_unit === 'gbps') rows.push(['Speed asked', `${num(p.gbps, 3)} Gbit/s, both ways`]);
     rows.push(['New connections per second', int(p.cps) + ((p.pairs || []).length > 1 ? ' (total)' : '') + (p.rate_unit === 'gbps' ? ` (from the Gbit/s, at ${num(p.bytes_per_conn / 1000, 1)} kB per connection)` : '')], ['Duration', secs(p.duration)]);
     if (p.success_pct != null) rows.push(['Passes when', `at least ${p.success_pct} % of connections work${p.apps && Object.keys(p.apps).length > 1 ? ', for every application' : ''}`]);
-    (p.per_pair || [{pair: 0, clients: p.client_range, servers: p.server_range}]).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}`]));
+    (p.per_pair || [{pair: 0, clients: p.client_range, servers: p.server_range}]).forEach((x) => rows.push([`Addresses, pair ${x.pair + 1}`, `clients ${x.clients}, servers ${x.servers}${x.teids ? `, uplink TEIDs ${x.teids}` : ''}`]));
   } else if (kind === 'cpsmax') {
     rows.push(['Rates tried', `from ${int(p.start_cps)} up to ${int(p.max_cps)} new connections/s`], ['Each step', secs(p.trial)],
       ['A step passes when', `at least ${p.success_pct} % of connections complete`], ['Accuracy', `within ${p.precision} %`]);
@@ -278,7 +286,7 @@ function settings(kind, p) {
     const vl = Object.entries(p.vlans || {});
     if (vl.length) rows.push(['VLAN tags', vl.map(([port, t]) => `port ${port}: ${t.length === 2 ? `${t[0]} / ${t[1]} (QinQ)` : t[0]}`).join(', ')]);
   }
-  if ((kind === 'stl' || kind === 'soak') && p.gtp) rows.push(...gtpRows(p.gtp));
+  if ((kind === 'stl' || kind === 'soak' || kind === 'astf') && p.gtp) rows.push(...gtpRows(p.gtp));
   if ((p.pairs || []).length) rows.push(['Port pairs', pairsText(p)]);
   return `<table class="kv"><tbody>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>`;
 }
@@ -671,7 +679,7 @@ function astfSection(p, r, samples) {
     <tr><th>Resent TCP packets / TCP timeouts</th><td>${int(r.retransmits)} / ${int(r.timeouts)}</td></tr></tbody></table>`;
   if ((r.per_pair || []).length > 1) o += `<table><thead><tr><th>Port pair</th><th class="n">Clients → servers</th><th class="n">Servers → clients</th></tr></thead><tbody>
     ${r.per_pair.map((x) => `<tr><td>Pair ${x.pair + 1} (ports ${2 * x.pair} ↔ ${2 * x.pair + 1})</td><td class="n">${g(x.up_bps)} Gbit/s</td><td class="n">${g(x.down_bps)} Gbit/s</td></tr>`).join('')}</tbody></table>`;
-  if ((r.errors || []).length) o += `<h3>Problems reported by TRex</h3><table><tbody>${r.errors.map((e) => `<tr><td>${esc(e.name)} (${esc(e.side)})</td><td class="n">${int(e.count)}</td></tr>`).join('')}</tbody></table>`;
+  if ((r.errors || []).length) o += `<h3>Problems reported by TRex</h3><table><tbody>${r.errors.map((e) => `<tr><td>${esc(e.name)} (${esc(e.side)})${e.minor ? ' <span class="muted">(harmless, does not fail the test)</span>' : ''}</td><td class="n">${int(e.count)}</td></tr>`).join('')}</tbody></table>`;
   if (samples && samples.length) {
     const cl = (p.pairs || [0]).map((k) => 2 * k), sv = cl.map((x) => x + 1);
     o += lineChart([{color: '#2b5fd9', label: 'New connections per second', pts: samples.map((s) => [s.t, s.cps || 0])}], 'conn/s');

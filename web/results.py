@@ -237,6 +237,15 @@ def _pkt_text(p):
     return (", " + ", ".join(out)) if out else ""
 
 
+def _conn_gtp_text(p):
+    """Realistic traffic / long test with connections inside GTP-U: ", inside GTP-U, 1,000 subscribers"."""
+    g = p.get("gtp")
+    if not isinstance(g, dict):
+        return ""
+    n = int(g.get("tunnels", 1))
+    return ", %s GTP-U, %s subscriber%s" % ("to a UPF over" if g.get("setup") == "upf" else "inside", format(n, ","), "" if n == 1 else "s")
+
+
 def title_of(kind, p, suite_name=None):
     return _title(kind, p, suite_name) + (_pkt_text(p) if kind in ("stl", "sweep", "burst", "qos", "soak", "failover", "rfc2544", "y1564", "mac", "vlan", "gtpu", "gtpmtu") else "")
 
@@ -326,10 +335,10 @@ def _title(kind, p, suite_name=None):
         return "Packet size sweep: %s (%d sizes), %s" % (rng, len(sz), _dir_text(p))
     if kind == "astf":
         if p.get("rate_unit") == "gbps" and p.get("gbps"):
-            return "Realistic traffic: %s, %g Gbit/s (%s new connections/s)" % (p.get("profile_name", p.get("profile")), p["gbps"],
-                                                                                format(int(p.get("cps", 0)), ","))
-        return "Realistic traffic: %s, %s new connections/s" % (p.get("profile_name", p.get("profile")),
-                                                               format(int(p.get("cps", 0)), ","))
+            return "Realistic traffic: %s, %g Gbit/s (%s new connections/s)%s" % (p.get("profile_name", p.get("profile")), p["gbps"],
+                                                                                  format(int(p.get("cps", 0)), ","), _conn_gtp_text(p))
+        return "Realistic traffic: %s, %s new connections/s%s" % (p.get("profile_name", p.get("profile")),
+                                                                 format(int(p.get("cps", 0)), ","), _conn_gtp_text(p))
     if kind == "suite":
         return "Test suite: %s" % (suite_name or p.get("suite_name") or p.get("suite"))
     if kind == "burst":
@@ -366,7 +375,7 @@ def _title(kind, p, suite_name=None):
         h = p.get("hours", 0)
         dur = ("%g h" % h) if h >= 1 else ("%d min" % round(h * 60))
         if p.get("traffic") == "connections":
-            return "Long test: %s, %s new connections/s" % (dur, format(int(p.get("cps", 0)), ","))
+            return "Long test: %s, %s new connections/s%s" % (dur, format(int(p.get("cps", 0)), ","), _conn_gtp_text(p))
         unit = {"percent": " %", "gbps": " Gbit/s", "mpps": " Mpps"}.get(p.get("rate_unit"), "")
         size = SIZE_NAMES.get(p.get("frame_size"), "%s B" % p.get("frame_size"))
         return "Long test: %s, %s at %g%s, %s" % (dur, size, p.get("rate_value", 0), unit, _dir_text(p))
@@ -630,7 +639,7 @@ def summarize(kind, p, r, error=None, stopped=False, crit=None):
             h = "%s: only %s of connections worked" % (bad[0]["name"], "%g %%" % round(bad[0]["success_pct"], 2))
             if len(bad) > 1:
                 h += ", and %d more application%s below %g %%" % (len(bad) - 1, "s" if len(bad) > 2 else "", need)
-        elif pct >= need and not r.get("dropped") and not r.get("errors"):
+        elif pct >= need and not r.get("dropped") and not [e for e in r.get("errors") or [] if not e.get("minor")]:
             what = "every application" if len(apps) > 1 else "all connections"
             h = "%s worked at %s new connections/s" % (what[0].upper() + what[1:], format(int(cps), ","))
             if p.get("rate_unit") == "gbps":
