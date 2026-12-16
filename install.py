@@ -42,8 +42,8 @@ TREX_URL = "https://trex-tgn.cisco.com/trex/release/{ver}.tar.gz"
 HELPER_DIR = "/usr/local/lib/trex-web"           # the update helper: outside the app folder, so web updates cannot change it
 # Raise when a version changes what only this installer sets up (services, sudo rules, web/updater.py):
 # the web page then refuses to install that version and asks for sudo ./install.sh instead.
-SYSTEM_SETUP = 5          # 3: the routing mode (trex-route.service, its sudo rule); 4: the emulated-clients mode (trex-emu.service);
-                          # 5: realistic traffic in GTP-U (trex-astfgtp.service)
+SYSTEM_SETUP = 6          # 3: the routing mode (trex-route.service, its sudo rule); 4: the emulated-clients mode (trex-emu.service);
+                          # 5: realistic traffic in GTP-U (trex-astfgtp.service); 6: blinking a port's light (identify.py, its sudo rule)
 TREX_ROOT = "/opt/trex"
 TREX_LINK = os.path.join(TREX_ROOT, "current")      # the TRex version in use; the web page switches it (through the helper)
 TREX_RELEASES = "https://trex-tgn.cisco.com/trex/release/"
@@ -964,20 +964,25 @@ def main():
     cmds = ", ".join("%s %s trex-%s.service" % (paths["systemctl"], a, m)
                      for a in ("start", "stop", "restart") for m in TREX_MODES)
     os.makedirs(HELPER_DIR, exist_ok=True)
-    shutil.copy2(os.path.join(APP_SRC, "updater.py"), os.path.join(HELPER_DIR, "updater.py"))
+    for f in ("updater.py", "identify.py"):
+        shutil.copy2(os.path.join(APP_SRC, f), os.path.join(HELPER_DIR, f))
     write(os.path.join(HELPER_DIR, "SETUP"), "%d\n" % SYSTEM_SETUP)
     write(os.path.join(HELPER_DIR, "config.json"), json.dumps(dict(
         paths, setup=SYSTEM_SETUP, trex_root=TREX_ROOT, allow_trex_upload=bool(args.allow_trex_upload), proxy=args.proxy), indent=2) + "\n")
     run(["chown", "-R", "root:root", HELPER_DIR])
     os.chmod(HELPER_DIR, 0o755)
     os.chmod(os.path.join(HELPER_DIR, "updater.py"), 0o755)
+    os.chmod(os.path.join(HELPER_DIR, "identify.py"), 0o755)
     helper = ", ".join("%s --unit=trex-web-update --collect --quiet %s %s/updater.py %s"
                        % (paths["systemd_run"], paths["python"], HELPER_DIR, a) for a in ("apply", "rollback", "trex"))
     sudo = "# Lets the TRex web interface switch the traffic engine mode, and nothing else.\n" \
            "%s ALL=(root) NOPASSWD: %s\n" % (user, cmds) + \
            "# Lets it install a tested version of its own files, and install or switch TRex versions, from the web page\n" \
            "# (the fixed helper in %s; it takes no arguments from the page).\n" \
-           "%s ALL=(root) NOPASSWD: %s\n" % (HELPER_DIR, user, helper)
+           "%s ALL=(root) NOPASSWD: %s\n" % (HELPER_DIR, user, helper) + \
+           "# Lets it blink one TRex port's light for 30 seconds (ethtool --identify), to find the port on the server.\n" \
+           "%s ALL=(root) NOPASSWD: %s\n" % (user, ", ".join("%s %s/identify.py %d" % (paths["python"], HELPER_DIR, n)
+                                                         for n in range(16)))
     write(SUDOERS_FILE + ".new", sudo, 0o440)
     if run(["visudo", "-cf", SUDOERS_FILE + ".new"], check=False).returncode != 0:
         os.remove(SUDOERS_FILE + ".new")

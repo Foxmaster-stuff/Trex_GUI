@@ -82,6 +82,8 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .topo { display: grid; grid-template-columns: 1fr 70px auto 70px 1fr; align-items: center; margin-top: 6px; }
 .port { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #fafbfd; min-height: 112px; }
 .port h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.port h3 .identbtn { margin-left: auto; font-weight: normal; padding: 2px 9px; font-size: 12.5px; }
+.identbtn[disabled] { opacity: 1; color: var(--warn); }
 .port .led { width: 11px; height: 11px; border-radius: 50%; background: #c2c8d2; box-shadow: 0 0 0 3px #eceff3; }
 .port .led.up { background: #2fb45a; box-shadow: 0 0 0 3px #d5f0de; }
 .port dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 13.5px; }
@@ -353,7 +355,7 @@ h3.evhead { font-size: 15px; margin: 14px 0 0; }
 
 /* read-only sign-in */
 body.ro .tplbtn, body.ro .tplact button:not([data-a="load"]), body.ro .queuebtn, body.ro .qctl button, body.ro .qact, body.ro #qAlert, body.ro .qhide, body.ro #btnAuto, body.ro #btnBackup, body.ro #btnUpdate, body.ro #btnPw, body.ro #btnEditPorts, body.ro #rpUpload, body.ro #rpDelete, body.ro #btnCheck, body.ro #btnAlerts, body.ro .schedbtn,
-body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
+body.ro .identbtn, body.ro button[id$="Start"], body.ro button[id$="Stop"], body.ro .linkbtn.del { display: none !important; }
 .ro-pill { background: #eef0f4; color: #3b4456; font-weight: 600; }
 #dlgAccess { width: min(760px, 96vw); }
 #dlgAccess h3 { margin: 18px 0 4px; font-size: 16px; display: flex; gap: 8px; align-items: center; }

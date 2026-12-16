@@ -728,6 +728,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/ports":
                 warns = self.engine.set_ports(body.get("ports", []))
                 return self._send(200, {"ok": True, "warnings": warns})
+            if p == "/api/ports/identify":
+                return self._send(200, {"ok": True, "seconds": self.engine.identify(body.get("port"))})
             if p == "/api/start":
                 self.engine.start(body.get("kind"), body.get("params", {}), body.get("device", ""), body.get("version", ""))
                 return self._send(200, {"ok": True})

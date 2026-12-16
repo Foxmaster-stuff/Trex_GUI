@@ -40,6 +40,7 @@ These need checking once cables or a device under test are connected.
 - [ ] **QoS / priority test:** run against a device with a priority queue on a slower egress (or a shaper). Expect voice and video to have no loss while normal traffic drops; then turn the QoS policy off and check that the test fails. Check that 10,000 timestamped packets/s per class is light enough at 25G and on the ConnectX-7 server.
 
 - [ ] **Check setup:** run it with a working device, then with a pulled cable, swapped cables, a missing VLAN on the trunk and a blocking firewall rule; check that each gives the right sentence. Check that ping through a router answers (TRex service mode on both ports) and that IPv6 test packets get through a dual-stack router.
+- [ ] **Identify (1.45.0):** press Identify on each port and check that the right socket on the slot 25 card blinks (port 0 = af:00.0, port 1 = af:00.1); ran live on the tester (ethtool ran, 30 s), but nobody has looked at the lights yet.
 - [ ] **Packet capture:** check that received packets show up in service mode on this NIC, and that the pcap opens in Wireshark with the right times.
 - [ ] **Failover test:** pull a cable on a device with a redundant path (or fail over a firewall pair) and compare the gap with the device's own logs. Check that background packets from the device (LLDP, STP) do not hide small losses, and that the gap windows show the right second.
 

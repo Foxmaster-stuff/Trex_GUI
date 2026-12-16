@@ -103,10 +103,10 @@ function renderHardware() {
     return `<tr><th>TRex port ${p}</th><td>Link ${Math.floor(p / 2) + 1}</td>
       <td><code>${esc(h.pci || i.pci || '?')}</code></td><td>${h.linux_name ? `<code>${esc(h.linux_name)}</code>` : esc(h.driver ? `(${h.driver})` : '–')}</td>
       <td>${esc(h.model || i.hw || '')}</td><td>${esc(h.mac || i.src_mac || '')}</td><td>${h.numa == null ? '–' : h.numa}</td>
-      <td>${esc(h.firmware || '–')}</td><td>${link}</td></tr>`;
+      <td>${esc(h.firmware || '–')}</td><td>${link}</td><td>${identBtn(p)}</td></tr>`;
   }).join('');
   const html = `<table><thead><tr><th></th><th></th><th>PCI address</th><th>Linux name</th><th>Card</th><th>MAC address</th>
-    <th>CPU socket</th><th>Firmware</th><th>Link</th></tr></thead><tbody>${rows}</tbody></table>`;
+    <th>CPU socket</th><th>Firmware</th><th>Link</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
   if ($('#hwTable').innerHTML !== html) $('#hwTable').innerHTML = html;
   const g = HW.generated;
   $('#hwFoot').innerHTML = `${HW.trex ? `Traffic engine: <b>TRex ${esc(HW.trex)}</b> (<a href="/whatsnew#trex" target="_blank">new releases, change version</a>). ` : ''}${g ? `Set up by the installer on ${esc(g.date)}. ` : ''}To use other ports or add more pairs, run
@@ -521,10 +521,28 @@ function portBox(p) {
     rows.push(['Sends to', cfg.dst_mac ? cfg.dst_mac : `TRex port ${p ^ 1}`]);
   }
   if (cfg.vlan) rows.push(['VLAN', cfg.vlan_outer ? `${cfg.vlan_outer} / ${cfg.vlan} (QinQ)` : String(cfg.vlan)]);
-  return `<h3><span class="led ${up ? 'up' : ''}"></span>TRex port ${p}</h3>
+  return `<h3><span class="led ${up ? 'up' : ''}"></span>TRex port ${p}${identBtn(p)}</h3>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${k === 'Gateway' ? v : esc(v)}</dd>`).join('')}</dl>
     ${warning ? `<div class="warn">${esc(warning)}</div>` : ''}`;
 }
+
+// "Identify": blink the port's light on the server for 30 s, to find which socket to cable
+function identBtn(p) {
+  const left = (S.ports[p] && S.ports[p].blink) || 0;
+  return `<button type="button" class="small identbtn" data-port="${p}" ${left ? 'disabled' : ''}
+    title="Blink this port's light on the server for 30 seconds, to find which socket to cable">${left ? `Blinking… ${left} s` : 'Identify'}</button>`;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('.identbtn'); if (!b || b.disabled) return;
+  const p = +b.dataset.port;
+  b.disabled = true; b.textContent = 'Starting…';
+  try {
+    const r = await api('/api/ports/identify', {port: p});
+    if (S.ports[p]) S.ports[p].blink = r.seconds || 0;
+    b.textContent = r.seconds ? `Blinking… ${r.seconds} s` : 'Identify';
+    if (!r.seconds) b.disabled = false;
+  } catch (x) { b.disabled = false; b.textContent = 'Identify'; alert(`TRex port ${p}: ${x.message}`); }
+});
 
 const DUT_SVG = '<svg viewBox="0 0 48 32" aria-hidden="true"><rect x="2" y="6" width="44" height="20" rx="3" fill="#eef2f8" stroke="#8a94a6" stroke-width="2"/><circle cx="10" cy="16" r="2.4" fill="#3aa65a"/><circle cx="17" cy="16" r="2.4" fill="#3aa65a"/><rect x="26" y="12" width="14" height="8" rx="1.5" fill="#c9d0dc"/></svg>';
 function renderLinks() {

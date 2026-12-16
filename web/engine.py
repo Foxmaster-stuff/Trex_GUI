@@ -28,6 +28,8 @@ import sysconf  # noqa: E402
 SYS = sysconf.load()
 TREX_DIR = os.environ.get("TREX_DIR") or sysconf.TREX_LINK
 TREX_CFG = os.environ.get("TREX_CFG", "/etc/trex_cfg.yaml")
+IDENTIFY = os.path.join(sysconf.HELPER_DIR, "identify.py")       # blinks a port's light (root helper, own sudo rule)
+IDENTIFY_SECONDS = 30
 sys.path.insert(0, os.path.join(TREX_DIR, "automation/trex_control_plane/interactive"))
 
 from trex.stl.api import (STLClient, STLStream, STLPktBuilder, STLTXCont, STLTXSingleBurst,  # noqa: E402
@@ -394,6 +396,8 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         self.samples = []
         self.sample_base = 0                 # index of samples[0] (for incremental polling)
         self._stop_req = threading.Event()
+        self.identify_cmd = ["sudo", "-n", SYS["python"], IDENTIFY]   # the tests point this at a fake helper
+        self._blink = {}                     # port -> time its light stops blinking
         threading.Thread(target=self._boot, daemon=True).start()
         threading.Thread(target=self._idle_poller, daemon=True).start()
 
@@ -687,6 +691,40 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
         except Exception as e:
             self._set("error", "Traffic engine problem: %s" % e)
 
+    # ------------------------------------------------------------------ port light
+    def _blink_left(self, port):
+        return max(0, int(round(self._blink.get(port, 0) - time.time())))
+
+    def identify(self, port):
+        """Blink a port's light for IDENTIFY_SECONDS, to find it on the server. Returns the seconds it blinks."""
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port < self.nports:
+            raise ValueError("No such port")
+        if self._blink_left(port):
+            return self._blink_left(port)
+        if self.identify_cmd[:2] == ["sudo", "-n"] and not os.path.exists(IDENTIFY):
+            raise ValueError("Blinking a port's light is not installed on this tester yet: run sudo ./install.sh once more")
+        proc = subprocess.Popen(self.identify_cmd + [str(port)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True)
+        try:
+            out, _ = proc.communicate(timeout=2)            # errors come at once; a blinking light takes 30 s
+        except subprocess.TimeoutExpired:
+            self._blink[port] = time.time() + IDENTIFY_SECONDS
+            threading.Thread(target=self._reap_blink, args=(proc, port), daemon=True).start()
+            return IDENTIFY_SECONDS
+        if proc.returncode == 0:
+            return 0
+        out = (out or "").strip()
+        if "password is required" in out or "not allowed" in out or "sudo:" in out:
+            raise ValueError("The tester may not blink port lights yet: run sudo ./install.sh once more")
+        raise ValueError(out.splitlines()[-1] if out else "Could not blink the port's light")
+
+    def _reap_blink(self, proc, port):
+        try:
+            proc.communicate(timeout=IDENTIFY_SECONDS + 30)
+        except subprocess.TimeoutExpired:
+            pass
+        self._blink.pop(port, None)
+
     # ------------------------------------------------------------------ public API
     def status(self, since=0):
         since = max(int(since), self.sample_base)
@@ -696,7 +734,7 @@ class Engine(ChecksMixin, RoutingMixin, SecBenchMixin, Nat64Mixin, OverlayMixin,
             "message": self.message,
             "mode": self.mode,
             "ports": [dict(cfg=self.port_cfg[p], info=self.port_info[p], warning=self.port_warn[p],
-                           speed=self.port_info[p].get("speed")) for p in range(self.nports)],
+                           speed=self.port_info[p].get("speed"), blink=self._blink_left(p)) for p in range(self.nports)],
             "pairs": self.npairs,
             "test": self.test,
             "job": self.job,

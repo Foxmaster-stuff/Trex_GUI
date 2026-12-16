@@ -219,6 +219,8 @@ class Updater:
             reasons.append("it changes the system setup (services, sudo rules or the update helper)")
         elif _sha(os.path.join(root, "web", "updater.py")) != _sha(self.helper):
             reasons.append("it comes with a different update helper")
+        elif _sha(os.path.join(root, "web", "identify.py")) != _sha(os.path.join(os.path.dirname(self.helper), "identify.py")):
+            reasons.append("it comes with a different port-light helper")
         cur = self.version
         return {"version": new, "folder": top, "installed": cur,
                 "direction": "newer" if vkey(new) > vkey(cur) else "same" if vkey(new) == vkey(cur) else "older",

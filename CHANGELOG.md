@@ -9,6 +9,19 @@ the checks still to do with cables are in [TODO.md](TODO.md).
 
 ---
 
+## 1.45.0 (2026-12-16): find a port on the server
+
+**Added**
+- **Identify** on each port (under *Your test setup* and in the Hardware panel): blinks that port's light on the
+  server for 30 seconds, so you can see which socket to cable. The button counts down while it blinks. It works on
+  cards that keep their Linux interface while TRex runs (Mellanox / NVIDIA ConnectX); on cards TRex takes over
+  completely the page says why it cannot. Full access only.
+
+**Note:** this needs `sudo ./install.sh` once more (a small root helper, `identify.py`, with its own sudo rule that
+allows only a port number); the web page's updater says so.
+
+---
+
 ## 1.44.0 (2026-12-15): subscriber traffic inside GTP-U
 
 **Added**

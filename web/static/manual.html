@@ -88,7 +88,9 @@
   <li><b>Open the page</b> in a browser: <code>http://&lt;tester&gt;/</code> (or <code>https://</code> if https is turned on) and sign in with the password.
     There is a full-access password and, if set up, a read-only password for colleagues (see <a href="#access">Access</a>).</li>
   <li><b>Cable it up.</b> Connect TRex port 0 and port 1 to the device. The two dots under <i>Your test setup</i> turn green when the links are up.
-    Not sure which socket is port 0? Open <i>Hardware: which network port is which</i>, plug a cable in and watch which port shows a link.</li>
+    Not sure which socket is port 0? Press <b>Identify</b> next to the port: its light on the server blinks for 30 seconds
+    (cards that keep their Linux interface while TRex runs, such as Mellanox / NVIDIA ConnectX; on cards TRex takes over
+    completely the page says so). Or open <i>Hardware: which network port is which</i>, plug a cable in and watch which port shows a link.</li>
   <li><b>Tell the tester what the device is</b> with <i>Change port settings</i>: a switch needs nothing more; a router or firewall needs an IP address and a gateway on each port (<a href="#ports">details</a>).</li>
   <li><b>Name the device</b> under <i>What are you testing?</i>, for example <code>FW-01</code>, and its firmware under <i>Version</i>. Both are saved with every result,
     and each result is compared with the previous run of the same test on the same device.</li>
@@ -871,7 +873,7 @@ sudo ./install.sh             # asks how many pairs, which ports, and a password
   <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
   <tbody>
     <tr><td>A port has no link (grey dot)</td><td>Check the cable and the optics (SFP/QSFP) on both ends, and that the device port is enabled and at the same speed.
-      <i>Hardware: which network port is which</i> shows the live link state per port.</td></tr>
+      <i>Hardware: which network port is which</i> shows the live link state per port, and <b>Identify</b> blinks a port's light so you can check the cable is in the right socket.</td></tr>
     <tr><td>"Gateway did not answer"</td><td>On a routed port: check the device's IP on that cable and the TRex port's IP and gateway under <i>Change port settings</i>. Run <i>Check setup</i>.</td></tr>
     <tr><td>Everything is lost, but links are up</td><td>Run <i>Check setup</i>: it shows whether packets arrive at the wrong port, come back on the sending port, or carry the wrong VLAN.
       On a switch, both ports must be in the same VLAN.</td></tr>
